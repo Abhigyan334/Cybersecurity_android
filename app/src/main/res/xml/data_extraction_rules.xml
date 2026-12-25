@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- D23, D37. Exclude the credential container from backup and device transfer. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="credential_container" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="credential_container" />
+    </device-transfer>
+</data-extraction-rules>

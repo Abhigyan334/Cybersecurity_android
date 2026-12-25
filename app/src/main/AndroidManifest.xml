@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- LDAH harness (app/) - manifest stubs only. Slice 2 part B; manifest hygiene per D34, D37. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Overlay indicator (D2, D16). -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Typed foreground services for a session (D2, D16, D34). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- HarnessSessionService: specialUse has no runtime prerequisite. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- HarnessProjectionService: started only after a granted screen-capture consent (D12 fallback). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- Requested at runtime; the FGS notification is the session indicator. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Granted later by shell (pm grant), not at install. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- No QUERY_ALL_PACKAGES. App inventory goes through `pm list packages` on the shell session. -->
+
+    <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:label="LDAH"
+        android:supportsRtl="true">
+
+        <!-- Harness Settings screen. Reachable in every state (D22). -->
+        <activity
+            android:name=".settings.SettingsActivity"
+            android:exported="false" />
+
+        <!-- Toggleable launcher entry (C6, D22). The harness Settings screen shows state and has an un-hide control. -->
+        <activity-alias
+            android:name=".settings.LauncherAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:targetActivity=".settings.SettingsActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Accessibility service declaration (C5 item 4, D22). Scoped to the OS uninstall dialog for this package only. -->
+        <service
+            android:name=".persistence.HarnessAccessibilityService"
+            android:exported="false"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service" />
+        </service>
+
+        <!-- Device admin receiver stub (C5, D22). Back interception stays scoped to this admin component's screen. -->
+        <receiver
+            android:name=".persistence.HarnessDeviceAdminReceiver"
+            android:exported="false"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+        </receiver>
+
+        <!-- Harness session foreground service (D2, D16, D34). specialUse: no runtime prerequisite. -->
+        <service
+            android:name=".session.HarnessSessionService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="lab device automation harness session" />
+        </service>
+
+        <!-- Projection fallback service (D12, D34). Started ONLY after a granted createScreenCaptureIntent() consent. -->
+        <service
+            android:name=".session.HarnessProjectionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+    </application>
+
+</manifest>

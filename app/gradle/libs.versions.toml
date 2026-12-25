@@ -1,0 +1,17 @@
+[versions]
+# D35: compileSdk 37 needs AGP >= 9.1.1 and Gradle >= 9.3.1.
+# Pinned: AGP 9.5.0, Gradle 9.6.0 (wrapper), JDK 17, compileSdk/targetSdk 37.
+# Provenance: Android Gradle plugin release notes (AGP 9.5.0 compatibility table).
+agp = "9.5.0"
+kadb = "2.1.4"
+conscrypt = "2.5.2"
+# AGP 9 has built-in Kotlin and a runtime dependency on KGP 2.2.10 (floor).
+# No standalone Kotlin plugin pin here; org.jetbrains.kotlin.android is not applied.
+
+[libraries]
+kadb = { module = "com.flyfishxu:kadb", version.ref = "kadb" }
+# org.conscrypt:conscrypt-android is the Android artifact (not conscrypt-openjdk-uber) (D36).
+conscrypt-android = { module = "org.conscrypt:conscrypt-android", version.ref = "conscrypt" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }

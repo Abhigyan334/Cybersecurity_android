@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- D23, D37. Full backup rules for API < 31: exclude the credential container. -->
+<full-backup-content>
+    <exclude domain="file" path="credential_container" />
+</full-backup-content>
