@@ -55,12 +55,18 @@ class SelfPairer(private val context: Context) {
      */
     fun localWlanIpv4(): String? {
         return runCatching {
-            java.net.NetworkInterface.getNetworkInterfaces().asSequence()
+            val candidates = java.net.NetworkInterface.getNetworkInterfaces().toList()
                 .filter { it.isUp && !it.isLoopback }
-                .flatMap { it.inetAddresses.asSequence() }
-                .filterIsInstance<java.net.Inet4Address>()
-                .firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }
-                ?.hostAddress
+                .flatMap { iface ->
+                    iface.inetAddresses.toList()
+                        .filterIsInstance<java.net.Inet4Address>()
+                        .filter { !it.isLoopbackAddress && it.isSiteLocalAddress }
+                        .map { iface.name to it.hostAddress }
+                }
+            // Prefer the Wi-Fi interface (wlan0, swlan0, ...); other interfaces such as
+            // the emulator's cellular interface can hold a different private address.
+            candidates.firstOrNull { it.first.startsWith("wlan") || it.first.startsWith("swlan") }?.second
+                ?: candidates.firstOrNull()?.second
         }.getOrNull()
     }
 
