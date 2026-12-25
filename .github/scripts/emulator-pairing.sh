@@ -32,9 +32,17 @@ PAIR_CODE="${PAIRING%% *}"
 PAIR_PORT="${PAIRING##* }"
 echo "pairing code: read (6 digits, masked); pairing port: $PAIR_PORT"
 
-say "clear logcat and start PairingSpikeActivity"
+say "clear logcat and start PairingSpikeActivity in a freeform window"
+# Android 15 Settings removes the pairing dialog in WirelessDebuggingFragment.onPause(),
+# which calls disablePairing() and stops the pairing server. A normal activity launch
+# would pause Settings and the app would get ECONNREFUSED. Android 10+ multi-resume
+# keeps a visible multi-window activity RESUMED, so launch the spike activity in a
+# freeform window: Settings stays resumed and the pairing dialog stays open.
+adb shell settings put global enable_freeform_support 1
+adb shell settings put global development_enable_freeform_windows_support 1
+adb shell settings put global force_resizable_activities 1
 adb logcat -c
-adb shell am start -n dev.ldah.harness/.pairing.PairingSpikeActivity \
+adb shell am start --windowingMode 5 -n dev.ldah.harness/.pairing.PairingSpikeActivity \
   --ei pair_port "$PAIR_PORT" --es pair_code "$PAIR_CODE"
 echo "am start exit: $?"
 
