@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # D46 step 2: self-pairing spike on the CI emulator (non-gating).
-# Host-side uiautomator reads the pairing dialog; the debug-only PairingSpikeActivity
-# pairs the harness with its own device and runs `id` over loopback.
+# Host-side uiautomator reads the pairing dialog (stand-in for the Accessibility
+# service); the debug-only PairingSpikeActivity pairs the harness with its own
+# device and runs `id` over the wireless debugging connection.
 set -uo pipefail
 
 cd "${GITHUB_WORKSPACE:-.}"
@@ -14,12 +15,20 @@ exec > >(tee -a "$POLL") 2>&1
 
 say() { echo; echo "=== $* ==="; }
 
-say "enable wireless debugging (no-op when the probe left it on)"
+say "normal shell user (uid 2000), then enable wireless debugging"
+adb unroot >/dev/null 2>&1 || true
+sleep 2
+adb wait-for-device
+echo "adb shell id: $(adb shell id | tr -d '\r')"
 wireless_enable
-echo "adb_wifi_enabled: $(adb shell settings get global adb_wifi_enabled)"
-echo "adb_wifi_port: $(adb shell settings get global adb_wifi_port)"
+echo "adb_wifi_enabled: $(wireless_enabled)"
+echo "adb_wifi_port: $(wireless_port_setting)"
 
-say "read pairing code and port from the Settings dialog (uiautomator)"
+say "adb root (needed to start the non-exported activity), then read the pairing dialog"
+adb root
+sleep 3
+adb wait-for-device
+echo "adb shell id: $(adb shell id | tr -d '\r')"
 PAIRING="$(wireless_open_pairing_dialog)"
 if [ -z "$PAIRING" ]; then
   echo "could not read pairing code/port from the dialog"
@@ -32,7 +41,7 @@ PAIR_CODE="${PAIRING%% *}"
 PAIR_PORT="${PAIRING##* }"
 echo "pairing code: read (6 digits, masked); pairing port: $PAIR_PORT"
 
-say "clear logcat and start PairingSpikeActivity in a freeform window"
+say "start PairingSpikeActivity in a freeform window"
 # Android 15 Settings removes the pairing dialog in WirelessDebuggingFragment.onPause(),
 # which calls disablePairing() and stops the pairing server. A normal activity launch
 # would pause Settings and the app would get ECONNREFUSED. Android 10+ multi-resume
@@ -45,6 +54,13 @@ adb logcat -c
 adb shell am start --windowingMode 5 -n dev.ldah.harness/.pairing.PairingSpikeActivity \
   --ei pair_port "$PAIR_PORT" --es pair_code "$PAIR_CODE"
 echo "am start exit: $?"
+
+say "adb unroot right away so the wireless shell runs as uid 2000"
+adb unroot
+sleep 2
+adb wait-for-device
+echo "adb shell id: $(adb shell id | tr -d '\r')"
+echo "adb_wifi_enabled: $(wireless_enabled); service.adb.tls.port: $(adb shell getprop service.adb.tls.port | tr -d '\r')"
 
 say "poll logcat up to 60s for LDAH_PAIR_OK uid=2000"
 FOUND=0
@@ -67,7 +83,7 @@ sleep 2
 $UI dump > artifacts/pairing-ui-02-after-pair.xml 2>/dev/null || true
 $UI texts 2>/dev/null || true
 if ! $UI texts 2>/dev/null | grep -q "ldah-admin@"; then
-  # The dialog may still cover the Wireless debugging screen; go back once and look again.
+  # The freeform activity may still cover the list; dismiss it and look again.
   adb shell input keyevent KEYCODE_BACK
   sleep 2
   $UI dump > artifacts/pairing-ui-03-wireless.xml 2>/dev/null || true

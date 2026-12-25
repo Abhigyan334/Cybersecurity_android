@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared host-side helpers for wireless debugging on the CI emulator (D46 step 0/2).
 # Source this file; it expects to run from the repo root with adb on PATH.
+# Everything here runs as the normal adb shell user (uid 2000): no adb root.
 
 UI="python3 .github/scripts/ui.py"
 
@@ -24,7 +25,6 @@ wireless_open_screen() {
     sleep 1
   done
   if [ "$tapped" = "0" ]; then
-    # Fallback: launch the fragment directly (needs root on some images).
     adb shell am start -n com.android.settings/.SubSettings \
       -e :settings:show_fragment com.android.settings.development.AdbWirelessDebuggingFragment >/dev/null 2>&1 || true
   fi
@@ -35,31 +35,24 @@ wireless_open_screen() {
   fi
 }
 
-# Enable developer options and wireless debugging on the emulator, and accept the
-# network dialog. Returns 0; check `wireless_enabled` afterwards.
+# Enable developer options and wireless debugging, and accept the network dialog.
+# Runs as the normal shell user; returns 0. Check `wireless_enabled` afterwards.
 wireless_enable() {
-  adb root >/dev/null 2>&1 || true
-  sleep 3
-  adb wait-for-device
   adb shell settings put global development_settings_enabled 1
   wireless_open_screen
   if [ "$(wireless_enabled)" != "1" ]; then
     $UI tap-text "Use wireless debugging" 6 >/dev/null 2>&1 || true
     sleep 3
   fi
-  # Network confirmation dialog: tick "Always allow on this network", then Allow.
+  if [ "$(wireless_enabled)" != "1" ]; then
+    # Fallback when the row tap did not toggle: write the global setting while the
+    # Wireless debugging screen is open, then accept the confirmation dialog.
+    adb shell settings put global adb_wifi_enabled 1
+    sleep 3
+  fi
   $UI tap-text "Always allow on this network" 5 >/dev/null 2>&1 || true
   $UI tap-text --exact "Allow" 5 >/dev/null 2>&1 || true
   sleep 4
-  if [ "$(wireless_enabled)" != "1" ]; then
-    # The dialog may have appeared after the toggle settled; try the UI toggle once more.
-    $UI tap-text "Use wireless debugging" 5 >/dev/null 2>&1 || true
-    sleep 3
-    $UI tap-text "Always allow on this network" 5 >/dev/null 2>&1 || true
-    $UI tap-text --exact "Allow" 5 >/dev/null 2>&1 || true
-    sleep 4
-  fi
-  # Make sure the Wireless debugging screen is in front for the caller.
   wireless_open_screen
 }
 

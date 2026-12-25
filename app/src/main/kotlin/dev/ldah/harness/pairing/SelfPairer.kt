@@ -147,6 +147,6 @@ class SelfPairer(private val context: Context) {
     companion object {
         const val SETTING_ADB_WIFI_PORT = "adb_wifi_port"
         const val SERVICE_TYPE = "_adb-tls-connect._tcp"
-        const val DISCOVERY_TIMEOUT_MS = 10_000L
+        const val DISCOVERY_TIMEOUT_MS = 6_000L
     }
 }

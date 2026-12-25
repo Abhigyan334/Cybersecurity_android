@@ -1,6 +1,7 @@
 package dev.ldah.harness.pairing
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import dev.ldah.harness.audit.AuditLedger
 import dev.ldah.harness.audit.JsonValue
@@ -77,6 +78,8 @@ object PairingSpike {
     const val MARKER_OK = "LDAH_PAIR_OK uid=2000"
     const val MARKER_FAIL = "LDAH_PAIR_FAIL"
     private const val LOOPBACK = "127.0.0.1"
+    private const val SHELL_VERIFY_TIMEOUT_MS = 25_000L
+    private const val RETRY_DELAY_MS = 1_000L
 
     /** Returns true when pairing and the `id` shell check both succeeded. */
     fun run(context: Context, pairingPort: Int, pairingCode: String): Boolean {
@@ -106,36 +109,51 @@ object PairingSpike {
 
         Log.i(TAG, "LDAH_PAIR_PAIRED name=$hostName")
 
-        val connectPort = pairer.connectPort()
-        if (connectPort == null) {
-            audit.record("shell_verified", "pairing.shell_verify", commandId, "failed", errorCode = "no_connect_port")
-            Log.i(TAG, "$MARKER_FAIL step=connect_port error=no_connect_port")
-            return false
+        // The connect port can change while the wireless debugging server restarts, so
+        // retry port discovery plus the `id` check until the timeout.
+        val deadline = SystemClock.elapsedRealtime() + SHELL_VERIFY_TIMEOUT_MS
+        var verified = false
+        var lastError = "no_connect_port"
+        var attempt = 0
+        while (SystemClock.elapsedRealtime() < deadline && !verified) {
+            attempt++
+            val connectPort = pairer.connectPort()
+            if (connectPort == null) {
+                lastError = "no_connect_port"
+                Log.i(TAG, "LDAH_PAIR_TRY step=connect_port attempt=$attempt error=no_connect_port")
+                Thread.sleep(RETRY_DELAY_MS)
+                continue
+            }
+            try {
+                val check = pairer.connect(connectPort)
+                if (check.verified) {
+                    verified = true
+                    break
+                }
+                lastError = "unexpected_uid"
+                val seen = check.output.take(120).replace('\n', ' ')
+                Log.i(TAG, "LDAH_PAIR_TRY step=verify attempt=$attempt error=unexpected_uid output=$seen")
+            } catch (t: Throwable) {
+                lastError = t.javaClass.simpleName
+                Log.i(TAG, "LDAH_PAIR_TRY step=verify attempt=$attempt error=$lastError")
+            }
+            Thread.sleep(RETRY_DELAY_MS)
         }
 
-        val check = try {
-            pairer.connect(connectPort)
-        } catch (t: Throwable) {
-            val code = t.javaClass.simpleName
-            audit.record("shell_verified", "pairing.shell_verify", commandId, "failed", errorCode = code)
-            Log.i(TAG, "$MARKER_FAIL step=connect error=$code")
-            return false
+        if (verified) {
+            audit.record(
+                "shell_verified",
+                "pairing.shell_verify",
+                commandId,
+                "success",
+                after = mapOf("uid" to JsonValue.Num(2000.0)),
+            )
+            Log.i(TAG, MARKER_OK)
+            return true
         }
 
-        if (!check.verified) {
-            audit.record("shell_verified", "pairing.shell_verify", commandId, "failed", errorCode = "unexpected_uid")
-            Log.i(TAG, "$MARKER_FAIL step=shell_verify error=unexpected_uid")
-            return false
-        }
-
-        audit.record(
-            "shell_verified",
-            "pairing.shell_verify",
-            commandId,
-            "success",
-            after = mapOf("uid" to JsonValue.Num(2000.0)),
-        )
-        Log.i(TAG, MARKER_OK)
-        return true
+        audit.record("shell_verified", "pairing.shell_verify", commandId, "failed", errorCode = lastError)
+        Log.i(TAG, "$MARKER_FAIL step=shell_verify error=$lastError")
+        return false
     }
 }
