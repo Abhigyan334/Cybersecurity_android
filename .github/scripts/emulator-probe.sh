@@ -59,6 +59,7 @@ $UI listen-ports 2>/dev/null || true
 adb shell ip -4 addr show wlan0 2>/dev/null | grep -E 'inet ' || true
 
 say "step 0.4: Settings -> Wireless debugging -> Pair device with pairing code"
+wireless_open_screen
 $UI tap-text "Pair device with pairing code" 15 2>/dev/null || echo "could not tap 'Pair device with pairing code'"
 sleep 5
 $UI dump > artifacts/probe-ui-04-pairing-dialog.xml 2>/dev/null || true
