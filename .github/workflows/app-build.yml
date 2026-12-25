@@ -121,7 +121,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Emulator smoke (install, launch, screenshot, crash check)
+      - name: Emulator smoke (install, launch, screenshots, crash check)
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 35
@@ -129,14 +129,36 @@ jobs:
           arch: x86_64
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
-          # The runner executes each line of an inline script in its own shell,
-          # so the smoke steps live in a script file.
-          script: bash .github/scripts/emulator-smoke.sh
+          # The runner executes each line of an inline script in its own shell.
+          # emulator-all.sh runs the smoke, the D46 wireless probe and the pairing spike.
+          script: bash .github/scripts/emulator-all.sh
 
-      - name: Upload boot.png (also on failure)
+      - name: Upload screenshots (also on failure)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: emulator-boot
-          path: artifacts/boot.png
+          path: |
+            artifacts/boot.png
+            artifacts/screen.png
+          if-no-files-found: warn
+
+      - name: Upload D46 probe output (also on failure)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wireless-probe
+          path: |
+            artifacts/probe.txt
+            artifacts/probe-ui-*.xml
+          if-no-files-found: warn
+
+      - name: Upload D46 pairing poll output (also on failure)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pairing-poll
+          path: |
+            artifacts/pairing-poll.txt
+            artifacts/pairing-ui-*.xml
           if-no-files-found: warn

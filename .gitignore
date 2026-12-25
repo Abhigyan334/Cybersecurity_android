@@ -12,3 +12,4 @@ local.properties
 # Token hygiene (D41c)
 .env
 *.token
+__pycache__/
