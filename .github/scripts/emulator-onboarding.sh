@@ -24,6 +24,18 @@ sleep 2
 adb wait-for-device
 echo "adb shell id: $(adb shell id | tr -d '\r')"
 
+say "seed a valid enrollment record with asset_tag LAB-01 before the app process starts (D47c, D52 A)"
+# D52: EnrollmentStore validates the record at process startup (HarnessApplication), so the
+# record must exist before any app process starts. The smoke launch already started one;
+# force-stop it first.
+adb shell am force-stop dev.ldah.harness
+sleep 1
+echo "process after force-stop: $(adb shell pidof dev.ldah.harness 2>/dev/null | tr -d '\r')"
+# Valid against enrollment.schema.json (draft 5): all required fields, TEST_TARGET class.
+RECORD='{"enrollment_id":"11111111-1111-4111-8111-111111111111","device_id":"emulator-5554","asset_tag":"LAB-01","device_class":"TEST_TARGET","campaign_id":"campaign-ci","lab_networks":[{"ssid":"LabNet"}],"enrolled_at":"2026-01-01T00:00:00Z"}'
+printf '%s' "$RECORD" | adb shell "run-as dev.ldah.harness sh -c 'mkdir -p files/enrollment; cat > files/enrollment/record.json'"
+echo "record.json: $(adb shell run-as dev.ldah.harness cat files/enrollment/record.json 2>&1 | tr -d '\r')"
+
 say "enable developer options, Accessibility service and the overlay app-op (D49)"
 adb shell settings put global development_settings_enabled 1
 # Start from wireless debugging OFF so onboarding step 3 exercises the switch and the Allow dialog.
@@ -37,12 +49,6 @@ echo "enabled_accessibility_services: $(adb shell settings get secure enabled_ac
 echo "accessibility_enabled: $(adb shell settings get secure accessibility_enabled | tr -d '\r')"
 echo "appops SYSTEM_ALERT_WINDOW: $(adb shell appops get dev.ldah.harness SYSTEM_ALERT_WINDOW 2>&1 | tr -d '\r')"
 
-say "seed a valid enrollment record with asset_tag LAB-01 (D47c, D52 A)"
-# Valid against enrollment.schema.json (draft 5): all required fields, TEST_TARGET class.
-RECORD='{"enrollment_id":"11111111-1111-4111-8111-111111111111","device_id":"emulator-5554","asset_tag":"LAB-01","device_class":"TEST_TARGET","campaign_id":"campaign-ci","lab_networks":[{"ssid":"LabNet"}],"enrolled_at":"2026-01-01T00:00:00Z"}'
-printf '%s' "$RECORD" | adb shell "run-as dev.ldah.harness sh -c 'mkdir -p files/enrollment; cat > files/enrollment/record.json'"
-echo "record.json: $(adb shell run-as dev.ldah.harness cat files/enrollment/record.json 2>&1 | tr -d '\r')"
-
 say "wait for the Accessibility service to connect"
 CONNECTED=0
 for _ in $(seq 1 20); do
@@ -54,6 +60,8 @@ for _ in $(seq 1 20); do
 done
 echo "service connected: $CONNECTED"
 adb logcat -d -s LdahAccessibility:I 2>/dev/null | tail -5 || true
+echo "guardrails at process start (D52):"
+adb logcat -d -s LdahGuardrails:I 2>/dev/null | tail -5 || true
 
 say "seed an old audit row? no: start the debug entry point (exported=false, adb root), then unroot at once"
 adb logcat -c
@@ -92,8 +100,6 @@ fi
 
 say "audit ledger written by the app, pulled off-device (D52 B)"
 adb shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/onboarding-ledger.jsonl 2>/dev/null || true
-echo "enrollment / guardrails logcat:"
-adb logcat -d -s LdahGuardrails:I 2>/dev/null | tail -5 || true
 
 say "off-device re-verification of the pulled ledger (D52 B: chain + D50 ledger read)"
 VERIFIED=0
