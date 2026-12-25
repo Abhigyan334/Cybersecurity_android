@@ -17,3 +17,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ldah-harness"
+
+include(":app")
+// Add include(":controller") when the operator app module starts (D39).

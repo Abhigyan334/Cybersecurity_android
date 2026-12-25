@@ -2,7 +2,7 @@
 
 Shared schemas for the harness (`app/`), the operator app (`controller/`), and the server (`relay/`).
 
-Slice 1a revises the two schemas from slice 1. Draft 3 adds the C1-C7 and R1-R3 items from attachment01 and attachment02. Draft 4 adds D21-D29 from attachment 03. Draft 4 (baseline tag `v0.4-contracts`) adds D28-D33 from attachment04. D34-D37 (attachment05) are build fixes for the `app/` skeleton. No `controller/` or `relay/` code exists yet; `app/` is a skeleton only.
+Slice 1a revises the two schemas from slice 1. Draft 3 adds the C1-C7 and R1-R3 items from attachment01 and attachment02. Draft 4 adds D21-D29 from attachment 03. Draft 4 (baseline tag `v0.4-contracts`) adds D28-D33 from attachment04. D34-D37 (attachment05) are build fixes for the `app/` skeleton. D39-D41 (attachment06) move the Gradle build to the repo root, add dependency verification, and add the slice 4 audit ledger (pure Kotlin in `app/`). No `controller/` or `relay/` code exists yet; `app/` is still a skeleton plus the audit ledger.
 
 Terms (D26): "console" is retired. Controller = operator app. Relay = server. This rename applies to all text. JSON field names and enum values from draft 3 are unchanged.
 
@@ -59,14 +59,26 @@ Terms (D26): "console" is retired. Controller = operator app. Relay = server. Th
 - The harness verifies the envelope against the pinned server key.
 - `signing_key_id` in an audit row names the server key that signed the command envelope. It is null only for local harness events that have no server-signed command.
 
-## Audit hash chain (D20c)
+## Audit hash chain (D20c, slice 4)
 
-- The server keeps one append-only audit ledger.
+- The server keeps one append-only audit ledger. The harness keeps an append-only local store (slice 4, `dev.ldah.harness.audit.AuditLedger`).
 - `seq` starts at 1 and increases by 1 for each row.
 - `prev_hash` is null only for `seq` 1. For every later row it equals `this_hash` of the row before it.
-- `this_hash` is the lowercase hex SHA-256 of the UTF-8 canonical JSON of the row with `this_hash` removed. Canonical JSON means sorted keys and no extra whitespace.
+- Exact hash rule:
+
+      this_hash = lowercase_hex( SHA-256( prev_material || canonical_row ) )
+      prev_material = 32 raw bytes of the previous row's this_hash,
+                      or 32 zero bytes for seq 1 (schema prev_hash is null)
+      canonical_row = RFC 8785 canonical JSON of the row object EXCLUDING
+                      this_hash and the relay-assigned fields
+                      (relay_chain, ingest_status)
+
+  `||` is byte concatenation. `canonical_row` is encoded as UTF-8. RFC 8785 (JCS) means keys sorted by UTF-16 code units, minimal string escaping, ECMAScript number formatting, and no whitespace.
+- The audit schema does not nest these fields as `origin_chain` or `relay_chain`. The row object is flat. `relay_chain` and `ingest_status` are local-store/relay-assigned envelope fields, not contract row fields; they are excluded from `canonical_row`. So the same origin row has the same `this_hash` whether `ingest_status` is `pending` (offline row, `relay_chain` null) or `accepted` (relay chain link filled in).
+- The local store appends rows only and never mutates them. It has no update or delete path. Offline rows keep `ingest_status = pending` and `relay_chain = null`.
 - A missing row, a changed row, or a broken link is detectable by recomputing the chain.
 - No component has a delete path for audit rows.
+- Origin signing uses the `OriginSigner` interface. `NoopOriginSigner` is used until the real key is provisioned in the enrolment slice.
 
 ## Ingest validation (D20d)
 
@@ -117,7 +129,10 @@ One rule applies to all events: `options_hash` is the lowercase hex SHA-256 of t
 ## Platform decisions (attachment01, attachment02, attachment 03, D21-D37)
 
 - Harness language: Kotlin (confirmed).
-- Toolchain pin (D35): AGP 9.5.0, Gradle 9.6.0 (wrapper), JDK 17, `compileSdk = 37`, `targetSdk = 37`. `compileSdk 37` needs AGP >= 9.1.1 and Gradle >= 9.3.1. AGP 9.5.0 needs Gradle >= 9.6.0, JDK 17, and build-tools 36.0.0. Provenance: Android Gradle plugin release notes, AGP 9.5.0 compatibility table and the "About Android Gradle plugin" compatibility table (`developer.android.com/build/releases/about-agp`). AGP 9 has built-in Kotlin: the app does not apply `org.jetbrains.kotlin.android`. AGP 9.0 through 9.5 have a runtime dependency on KGP 2.2.10, the floor for built-in Kotlin. There is no standalone Kotlin plugin pin; build files keep only a note. Note on KGP: Kadb 2.1.4 is built with Kotlin 2.4.0 (metadata 2.4.0). KGP 2.2.10 cannot read that metadata. So the app raises KGP to 2.5.0 through a `buildscript` classpath entry in `app/build.gradle.kts`, which is the supported way to choose a KGP version with built-in Kotlin. The `org.jetbrains.kotlin.android` plugin is still not applied. JitPack (`https://jitpack.io`) is added to the repositories because Kadb 2.1.4 depends on `com.github.Flyfish233:spake2-java:1.1.1`. CI workflow: `.github/workflows/app-build.yml` (JDK 17, `assembleDebug`, `testDebugUnitTest`, APK upload).
+- Toolchain pin (D35): AGP 9.5.0, Gradle 9.6.0 (wrapper), JDK 17, `compileSdk = 37`, `targetSdk = 37`. `compileSdk 37` needs AGP >= 9.1.1 and Gradle >= 9.3.1. AGP 9.5.0 needs Gradle >= 9.6.0, JDK 17, and build-tools 36.0.0. Provenance: Android Gradle plugin release notes, AGP 9.5.0 compatibility table and the "About Android Gradle plugin" compatibility table (`developer.android.com/build/releases/about-agp`). AGP 9 has built-in Kotlin: the app does not apply `org.jetbrains.kotlin.android`. AGP 9.0 through 9.5 have a runtime dependency on KGP 2.2.10, the floor for built-in Kotlin. There is no standalone Kotlin plugin pin; build files keep only a note. Note on KGP: Kadb 2.1.4 is built with Kotlin 2.4.0 (metadata 2.4.0). KGP 2.2.10 cannot read that metadata. So the app raises KGP to 2.5.0 through a `buildscript` classpath entry in `app/build.gradle.kts`, which is the supported way to choose a KGP version with built-in Kotlin. The `org.jetbrains.kotlin.android` plugin is still not applied. JitPack (`https://jitpack.io`) is added to the repositories because Kadb 2.1.4 depends on `com.github.Flyfish233:spake2-java:1.1.1`. CI workflow: `.github/workflows/app-build.yml` (JDK 17, `:app:assembleDebug`, `:app:testDebugUnitTest`, APK upload).
+- Root Gradle build (D39): the wrapper, `settings.gradle.kts`, `gradle.properties` and the version catalog (`gradle/libs.versions.toml`) live at the repo root. `settings.gradle.kts` contains `include(":app")`; add `include(":controller")` when that module starts. Task paths run from the repo root, for example `./gradlew :app:assembleDebug`.
+- Dependency verification (D41b): `gradle/verification-metadata.xml` pins SHA-256 checksums of every resolved artifact. The reason: Kadb resolves `com.github.Flyfish233:spake2-java:1.1.1` from JitPack, which builds from a GitHub repo on demand; the checksum pin is what makes that dependency reproducible. Any future change to a resolved artifact fails verification until the metadata is updated on purpose.
+- Build outputs are never committed (`.gitignore` ignores `build/`, `.gradle/`, `.kotlin/`, `artifacts/`). The CI artifact upload is the delivery path. `.gitignore` also covers `.env`, `local.properties` and `*.token`. CI uses the automatic `GITHUB_TOKEN`, never a personal access token.
 - `minSdk` is 24 (D36). Conscrypt stays because `minSdk < 28`: the Android artifact is `org.conscrypt:conscrypt-android` (not the JVM artifact `conscrypt-openjdk-uber`), pinned at 2.5.2. It is used only for the pairing `SSLContext` with an explicit provider, never installed globally. If `minSdk` moves to 28 or higher, drop Conscrypt; platform TLS 1.3 suffices for pairing.
 - Foreground services (D34): `HarnessSessionService` is `foregroundServiceType="specialUse"` with `FOREGROUND_SERVICE_SPECIAL_USE` and the `android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE` property (value `lab device automation harness session`). `specialUse` has no runtime prerequisite. `HarnessProjectionService` is `foregroundServiceType="mediaProjection"` with `FOREGROUND_SERVICE_MEDIA_PROJECTION`, and starts only after a granted `createScreenCaptureIntent()` consent (the D12 fallback path).
 - Evidence for D2 and D12 (Android 15 QPR1 and later): a status bar chip appears for any active projection. The user can stop the projection from that chip. Projection stops automatically when the screen locks. The fallback path can never be silent. The `os_indicator` exemption is not optional; every fallback session sets `os_indicator: true`.

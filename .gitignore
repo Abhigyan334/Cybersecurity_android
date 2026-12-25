@@ -1,1 +1,14 @@
+# Build outputs (never commit; CI artifact upload is the delivery path)
+.gradle/
+.kotlin/
+build/
 artifacts/
+
+# Local machine files
+local.properties
+*.iml
+.idea/
+
+# Token hygiene (D41c)
+.env
+*.token

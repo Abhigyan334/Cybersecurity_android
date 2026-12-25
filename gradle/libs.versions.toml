@@ -5,6 +5,7 @@
 agp = "9.5.0"
 kadb = "2.1.4"
 conscrypt = "2.5.2"
+junit = "4.13.2"
 # AGP 9 has built-in Kotlin and a runtime dependency on KGP 2.2.10 (floor).
 # No standalone Kotlin plugin pin here; org.jetbrains.kotlin.android is not applied.
 
@@ -12,6 +13,8 @@ conscrypt = "2.5.2"
 kadb = { module = "com.flyfishxu:kadb", version.ref = "kadb" }
 # org.conscrypt:conscrypt-android is the Android artifact (not conscrypt-openjdk-uber) (D36).
 conscrypt-android = { module = "org.conscrypt:conscrypt-android", version.ref = "conscrypt" }
+# Local JVM unit tests (slice 4 audit ledger).
+junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
