@@ -89,14 +89,17 @@ object PairingSpike {
         val commandId = UUID.randomUUID().toString()
 
         audit.record("pairing_attempted", "pairing.pair", commandId, "queued")
+        // The pairing dialog shows the device's WLAN IP; pair to it. Loopback is the fallback.
+        val pairingHost = pairer.localWlanIpv4() ?: LOOPBACK
         val paired = try {
-            runBlocking { pairer.pair(LOOPBACK, pairingPort, pairingCode, asset) }
+            runBlocking { pairer.pair(pairingHost, pairingPort, pairingCode, asset) }
             audit.record("pairing_succeeded", "pairing.pair", commandId, "success")
             true
         } catch (t: Throwable) {
             val code = t.javaClass.simpleName
+            val detail = t.message?.takeIf { it.isNotBlank() }?.let { "$code: $it" } ?: code
             audit.record("pairing_failed", "pairing.pair", commandId, "failed", errorCode = code)
-            Log.i(TAG, "$MARKER_FAIL step=pair error=$code")
+            Log.i(TAG, "$MARKER_FAIL step=pair error=$detail")
             false
         }
         if (!paired) return false

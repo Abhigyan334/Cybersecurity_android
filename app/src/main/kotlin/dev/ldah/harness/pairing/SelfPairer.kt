@@ -48,6 +48,22 @@ class SelfPairer(private val context: Context) {
         Kadb.pair(host, pairingPort, code, AssetIdentity.hostName(asset))
     }
 
+    /**
+     * The device's own WLAN IPv4 address, the address shown in the pairing dialog.
+     * The pairing server may be bound to the Wi-Fi interface only, so the self-pair
+     * uses this address. Returns null when no non-loopback IPv4 address exists.
+     */
+    fun localWlanIpv4(): String? {
+        return runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces().asSequence()
+                .filter { it.isUp && !it.isLoopback }
+                .flatMap { it.inetAddresses.asSequence() }
+                .filterIsInstance<java.net.Inet4Address>()
+                .firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }
+                ?.hostAddress
+        }.getOrNull()
+    }
+
     /** Connects to the device's own wireless debugging port and runs `id`. */
     fun connect(port: Int): ShellCheck {
         Kadb.create("127.0.0.1", port).use { kadb ->

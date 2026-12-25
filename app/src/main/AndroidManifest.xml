@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Granted later by shell (pm grant), not at install. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- ADB sockets to the device's own wireless debugging port (D46). Loopback sockets need this too. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- No QUERY_ALL_PACKAGES. App inventory goes through `pm list packages` on the shell session. -->
 
     <application

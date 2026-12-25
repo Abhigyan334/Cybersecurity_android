@@ -146,7 +146,7 @@ def cmd_listen_ports():
             if ":" not in local:
                 continue
             port = int(local.rsplit(":", 1)[1], 16)
-            print(f"LISTEN {path} port {port}")
+            print(f"LISTEN {path} port {port} local={local}")
 
 
 def main():

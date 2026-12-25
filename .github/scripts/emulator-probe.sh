@@ -113,7 +113,11 @@ fi
 echo "pairing address: ${ADDR:-NOT read}"
 
 say "paired devices screen (close the pairing dialog first)"
-adb shell input keyevent KEYCODE_BACK
+# Cancel the pairing dialog and dismiss the resulting 'Pairing unsuccessful' notice
+# (closing the dialog disables pairing), then show the Wireless debugging screen.
+$UI tap-text --exact "Cancel" 4 2>/dev/null || adb shell input keyevent KEYCODE_BACK
+sleep 2
+$UI tap-text --exact "OK" 4 2>/dev/null || true
 sleep 2
 $UI dump > artifacts/probe-ui-09-wireless-final.xml 2>/dev/null || true
 $UI texts 2>/dev/null || true
