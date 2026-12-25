@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.ldah.internal/enrollment.schema.json",
+  "title": "LDAH Enrollment Record",
+  "description": "Enrollment record for one lab-owned inventoried device. Draft 4 (slice 1a, baseline v0.4-contracts). Covers §0, D18, D24, D32. Minimal record; more fields follow with the enrollment command family.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "enrollment_id",
+    "device_id",
+    "device_class",
+    "campaign_id",
+    "lab_networks",
+    "enrolled_at"
+  ],
+  "properties": {
+    "enrollment_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unique enrollment record identifier."
+    },
+    "device_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Inventory device identifier. A seat is never a target device (D11)."
+    },
+    "device_class": {
+      "type": "string",
+      "enum": ["LAB_INFRA", "TEST_TARGET"],
+      "description": "Device class. LAB_INFRA devices never get port 5555 (D24)."
+    },
+    "campaign_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required campaign identifier (D18)."
+    },
+    "lab_networks": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ssid"],
+        "properties": {
+          "ssid": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "Lab network SSID."
+          },
+          "bssid": {
+            "type": "string",
+            "pattern": "^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$",
+            "description": "Optional access point BSSID as aa:bb:cc:dd:ee:ff. Same SSID+BSSID pair form as Android 17 trusted networks (D32)."
+          }
+        }
+      },
+      "description": "Allow-list of lab networks. Port 5555 is pinned only when the connected network matches an entry (D32)."
+    },
+    "enrolled_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Time the enrollment record was created."
+    }
+  }
+}

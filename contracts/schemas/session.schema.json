@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.ldah.internal/session.schema.json",
+  "title": "LDAH Session",
+  "description": "One observing or fixture operation. Draft 4 (slice 1a, baseline v0.4-contracts). Covers D2, D3, D4, D6, D7, D12, D16, D18, D19, D21, D31, C1, C2, C3.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "session_id",
+    "device_id",
+    "device_class",
+    "session_type",
+    "campaign_id",
+    "initiator",
+    "trigger",
+    "indicator_location",
+    "os_indicator",
+    "fallback_mode",
+    "media_projection_opt_in",
+    "started_at",
+    "ended_at",
+    "status"
+  ],
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unique session identifier."
+    },
+    "device_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Inventory device identifier of the target. A seat is never a target (D11)."
+    },
+    "device_class": {
+      "type": "string",
+      "enum": ["LAB_INFRA", "TEST_TARGET"],
+      "description": "Device class at session start. OPERATOR_SEAT is a seat-registry class, not a target device class (D11)."
+    },
+    "session_type": {
+      "type": "string",
+      "enum": [
+        "mirror",
+        "screenshot",
+        "sensor",
+        "text_capture",
+        "notification_capture",
+        "media_read",
+        "camera",
+        "fixture",
+        "test_page_fixture",
+        "credential_capture",
+        "adb_tunnel"
+      ],
+      "description": "Session category from D19, C2, C3, and D21. Screen fixtures and launch/notification fixtures use fixture. An allow-listed WebView fixture uses test_page_fixture (C2). Unlock credential capture uses credential_capture (C3). An ADB tunnel to one device is a session, adb_tunnel (D21)."
+    },
+    "campaign_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required campaign identifier (D18)."
+    },
+    "initiator": {
+      "type": "string",
+      "enum": ["host", "controller"],
+      "description": "Endpoint that started the session. host = person at the phone; controller = operator app (remote operator) (D26)."
+    },
+    "trigger": {
+      "type": "string",
+      "enum": ["manual", "launch"],
+      "description": "manual for an operator action; launch for a D7 fixture armed by an operator."
+    },
+    "operator_id": {
+      "type": ["string", "null"],
+      "description": "Operator identity in the operator app. Required for controller-initiated sessions. Null for host-initiated sessions."
+    },
+    "rule_id": {
+      "type": ["string", "null"],
+      "description": "Launch rule identifier when trigger is launch."
+    },
+    "indicator_location": {
+      "type": "string",
+      "enum": ["phone", "controller"],
+      "description": "Single-valued location of the one harness-drawn indicator (D2, D16)."
+    },
+    "os_indicator": {
+      "type": "boolean",
+      "default": false,
+      "description": "True when Android's own MediaProjection indicator appears on the phone (D2, D12)."
+    },
+    "fallback_mode": {
+      "type": "string",
+      "enum": ["remote_optin", "host_only", "never"],
+      "description": "MediaProjection fallback mode recorded for this session (D12)."
+    },
+    "media_projection_opt_in": {
+      "type": "boolean",
+      "default": false,
+      "description": "True only after the operator app shows the D12 prompt and the operator opts in. Applies only to controller-initiated sessions with os_indicator."
+    },
+    "fixture_fidelity": {
+      "type": "string",
+      "enum": ["watermarked", "exact"],
+      "default": "watermarked",
+      "description": "Valid only when session_type is fixture or test_page_fixture (D6, D19). Omitted means watermarked."
+    },
+    "fixture_content": {
+      "type": "string",
+      "enum": ["blank", "update", "low_battery", "allowlisted_url"],
+      "description": "Content shown by a fixture session (C1). test_page_fixture requires allowlisted_url (C2)."
+    },
+    "fixture_url": {
+      "type": "string",
+      "format": "uri",
+      "description": "URL for fixture_content allowlisted_url. The server URL allow-list is checked at command validation, not by this schema (C1, C2)."
+    },
+    "credential_retention": {
+      "type": "string",
+      "enum": ["campaign_end"],
+      "description": "Retention for captured unlock credentials (C3). Valid only when session_type is credential_capture."
+    },
+    "credential_id": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "description": "Opaque UUIDv7 or ULID assigned at capture time, not derived from the credential value (D31). Required when session_type is credential_capture. Fixture sessions must not carry it."
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "ended_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "Null while active."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["active", "ended"]
+    },
+    "command_id": {
+      "type": ["string", "null"],
+      "description": "Command that opened the session, when one exists."
+    },
+    "audit_row_id": {
+      "type": ["string", "null"],
+      "description": "Audit row written when the session starts."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "initiator": { "const": "host" } },
+        "required": ["initiator"]
+      },
+      "then": {
+        "properties": {
+          "indicator_location": { "const": "phone" },
+          "operator_id": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "initiator": { "const": "controller" } },
+        "required": ["initiator"]
+      },
+      "then": {
+        "properties": {
+          "indicator_location": { "const": "controller" },
+          "operator_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["operator_id"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "trigger": { "const": "launch" } },
+        "required": ["trigger"]
+      },
+      "then": {
+        "properties": {
+          "initiator": { "const": "controller" },
+          "operator_id": { "type": "string", "minLength": 1 },
+          "rule_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["operator_id", "rule_id"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "session_type": { "enum": ["fixture", "test_page_fixture"] } },
+        "required": ["session_type"]
+      },
+      "then": {},
+      "else": {
+        "not": {
+          "anyOf": [
+            { "required": ["fixture_fidelity"] },
+            { "required": ["fixture_content"] },
+            { "required": ["fixture_url"] }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "session_type": { "const": "test_page_fixture" } },
+        "required": ["session_type"]
+      },
+      "then": {
+        "properties": { "fixture_content": { "const": "allowlisted_url" } },
+        "required": ["fixture_content", "fixture_url"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "fixture_content": { "const": "allowlisted_url" } },
+        "required": ["fixture_content"]
+      },
+      "then": {
+        "required": ["fixture_url"]
+      },
+      "else": {
+        "not": { "required": ["fixture_url"] }
+      }
+    },
+    {
+      "if": {
+        "properties": { "session_type": { "const": "credential_capture" } },
+        "required": ["session_type"]
+      },
+      "then": {
+        "properties": {
+          "device_class": { "const": "TEST_TARGET" },
+          "credential_retention": { "const": "campaign_end" },
+          "credential_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["credential_retention", "credential_id"]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            { "required": ["credential_retention"] },
+            { "required": ["credential_id"] }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "os_indicator": { "const": true } },
+        "required": ["os_indicator"]
+      },
+      "then": {
+        "properties": {
+          "fallback_mode": { "enum": ["remote_optin", "host_only"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "initiator": { "const": "controller" },
+          "os_indicator": { "const": true }
+        },
+        "required": ["initiator", "os_indicator"]
+      },
+      "then": {
+        "properties": {
+          "fallback_mode": { "const": "remote_optin" },
+          "media_projection_opt_in": { "const": true }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "media_projection_opt_in": { "const": true } },
+        "required": ["media_projection_opt_in"]
+      },
+      "then": {
+        "properties": {
+          "initiator": { "const": "controller" },
+          "os_indicator": { "const": true },
+          "fallback_mode": { "const": "remote_optin" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "active" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": { "ended_at": { "type": "null" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "ended" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": { "ended_at": { "type": "string", "format": "date-time" } }
+      }
+    }
+  ]
+}

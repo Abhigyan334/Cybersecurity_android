@@ -1,0 +1,141 @@
+# Contracts
+
+Shared schemas for the harness (`app/`), the operator app (`controller/`), and the server (`relay/`).
+
+Slice 1a revises the two schemas from slice 1. Draft 3 adds the C1-C7 and R1-R3 items from attachment01 and attachment02. Draft 4 adds D21-D29 from attachment 03. Draft 4 (baseline tag `v0.4-contracts`) adds D28-D33 from attachment04. No `app/`, `controller/`, or `relay/` code exists yet.
+
+Terms (D26): "console" is retired. Controller = operator app. Relay = server. This rename applies to all text. JSON field names and enum values from draft 3 are unchanged.
+
+## Scope
+
+- Every observing operation is a session (D4).
+- A session has one harness-drawn indicator at the endpoint that initiated it (D2, D16).
+- A host-initiated session has its indicator on the phone. An operator-app-initiated session has its indicator in the operator app.
+- `indicator_location` is single-valued. Operator app row badges and banners are status labels, not indicators (D16).
+- An OS-managed indicator (MediaProjection fallback) is allowed only per `fallback_mode` (D12) and must set `os_indicator: true` (D2).
+- Launch-fired fixtures are sessions, with the operator who armed the rule as initiator (D7).
+- Every session and audit row carries a required `campaign_id` (D18).
+- `fixture_fidelity` is valid only for fixture session types (`fixture`, `test_page_fixture`); omitted means `watermarked` (D6, D19).
+- Audit rows are append-only. The contract has no delete operation (D8, D20c).
+- Uninstall of an enrolled app, factory reset, disarm persistence, revoke `WRITE_SECURE_SETTINGS`, and forget ADB pairing need two approvals (D8). Release requests also need two approvals (D13).
+- `operator_seats` is a separate registry. A seat is never a target device (D11).
+- Fixture sessions show content `blank`, `update`, `low_battery`, or an allow-listed URL (C1). `test_page_fixture` is an allow-listed WebView fixture for login-flow tests (C2). `fixture_fidelity` applies to both fixture types.
+- `credential_capture` is valid only on `TEST_TARGET`, keeps captured data in a Keystore-sealed container, and sets `credential_retention` to `campaign_end` (C3).
+- Keep-alive activation rows use `keepalive_activated`; the 1% media loop uses `media_loop_activated` (C4).
+- Self-repair uses `self_heal_activated` (C5). A launcher visibility change uses `launcher_visibility_changed` (C6).
+- An action plan applied on an unknown screen uses `ai_plan_applied` (C7). Actions use element ids from the uploaded UI tree, never blind coordinates.
+- Campaign end destroys captured credentials and writes `credential_capture_destroyed` (C3, D18).
+
+## §0 addition (D22, verbatim)
+
+  "The harness may block removal of itself and the visibility of its own launcher
+   entry, and may never block: Settings navigation, the dialer and emergency
+   dialer, reboot, safe mode, the harness's own Settings screen, or entry of a
+   release code. Any block action is: (a) scoped to the harness package only,
+   (b) bounded — it arms for at most 5 minutes after a removal attempt and then
+   stands down, (c) recorded as an audit row, (d) disabled the moment a release
+   code is entered."
+
+- The Accessibility Cancel/Home action on the uninstall dialog (C5 item 4) may act only when the foreground dialog is the OS uninstall dialog for the harness package name, and the label matches the harness package label. Nothing else.
+- Device-admin Back interception stays scoped to the harness admin component's screen only.
+- Launcher hiding uses the activity-alias toggle (C6). The harness Settings screen always shows the current state and has an un-hide control.
+- Block audit rows (D22, D29): `block_budget_armed` (requires `block_expires_at`, `device_id`), `block_budget_expired` (deadline reached, guard stands down), `block_budget_exhausted` (attempts used up), `uninstall_prompt_blocked`, `device_admin_back_intercepted`. `block_budget_expired` and `block_budget_exhausted` are different outcomes. Both are written even when nothing was blocked.
+
+## §12 non-goal addition (D24)
+
+- No persistent open ADB port. Port 5555 exists only for the duration of an enrolled session.
+
+## Files
+
+- `schemas/session.schema.json`
+- `schemas/audit.schema.json`
+- `schemas/enrollment.schema.json`
+
+## Signing and verification (D20b)
+
+- The server (relay) is the only command signer.
+- The operator app authenticates to the server with its seat token and client certificate.
+- The server signs the command envelope.
+- The harness verifies the envelope against the pinned server key.
+- `signing_key_id` in an audit row names the server key that signed the command envelope. It is null only for local harness events that have no server-signed command.
+
+## Audit hash chain (D20c)
+
+- The server keeps one append-only audit ledger.
+- `seq` starts at 1 and increases by 1 for each row.
+- `prev_hash` is null only for `seq` 1. For every later row it equals `this_hash` of the row before it.
+- `this_hash` is the lowercase hex SHA-256 of the UTF-8 canonical JSON of the row with `this_hash` removed. Canonical JSON means sorted keys and no extra whitespace.
+- A missing row, a changed row, or a broken link is detectable by recomputing the chain.
+- No component has a delete path for audit rows.
+
+## Ingest validation (D20d)
+
+- The server validates every inbound message against the contracts at ingest.
+- A malformed message is rejected and writes a `validation_rejected` audit row.
+- The phone may omit a local schema validator.
+- The cloud build runs a contract validation step before any module builds against the contracts.
+
+## `options_hash` rule (D28, D30)
+
+One rule applies to all events: `options_hash` is the lowercase hex SHA-256 of the RFC 8785 (JCS) canonical JSON of the event's option or argument object, UTF-8, no whitespace.
+
+- scrcpy-server events and ADB tunnel events hash `{ "args": [ <exact argument strings in the order passed to scrcpy-server> ], "scrcpy_server_version": "<pinned version, for example 5.2>" }`.
+- Helper calls hash `{ "method": "<name>", "args": { <canonical argument object> } }`.
+- Arguments are hashed, never stored. No sensitive value can leak through an `options_hash`.
+
+## Credential audit fields (D31)
+
+- There is no `credential_hash` and no salt. The credential space is small (4-6 digits, 3x3 pattern). A hash is brute-forceable in milliseconds. A hash would be security theatre and would add a key-management problem.
+- Credential audit rows carry `credential_id` only: an opaque UUIDv7 or ULID assigned at capture time. It is not derived from the credential value.
+- `credential_id` is required on the `credential_capture` session row, and on `credential_capture_destroyed` and `credential_capture_expired` audit rows.
+- Fixture sessions (C2) must not carry `credential_id`. The session schema enforces this. Audit rows have no `session_type` field, so the server checks `credential_id` against the referenced `session_id`.
+- Future option only: correlation verification would use an HMAC with a server-held key, not a device salt. Nothing is built for this now.
+
+## Helper auditing (D25, D30)
+
+- Event types: `helper_session_started`, `helper_call_accepted`, `helper_call_rejected`, `helper_session_ended`.
+- Event type: `helper_session_ended` with `reason: "idle"` for an idle exit. No separate event.
+- `command_family` value: `helper`.
+- Every accepted call row carries `options_hash` (D28 rule), `duration_ms`, `result_status`, and `caller_uid`. Every rejected call row carries `caller_uid`.
+- Volume rule: if the caller exceeds 60 accepted calls per minute, the harness throttles the caller with backpressure. It does not drop rows. The ledger stays complete.
+
+## Lab network allow-list (D32)
+
+- An enrollment record has `lab_networks`: a list of `{ ssid, bssid? }` entries, at most 8. The SSID plus BSSID pair is the same form Android 17 uses for trusted networks.
+- Port 5555 is pinned only when the current network matches an allow-list entry.
+- If the SSID cannot be read, the harness fails closed. It does not pin. It writes `adb_tcp_unpinned` with `reason: "ssid_unreadable"` and reports it to the server.
+- The harness reads the SSID through the shell (`cmd wifi status`), not through WifiManager. The app needs no location permission.
+
+## Phase 0 checks (D33)
+
+- PHASE0-01: ws-scrcpy-web can disable input/control, ADB shell, file manager, and mDNS scan by configuration, without a patch.
+- PHASE0-02: ws-scrcpy-web is reachable from the operator-app origin over HTTPS with `frame-ancestors` set.
+- PHASE0-03: a LAN with no internet is accepted as a trusted network by ADB Wi-Fi 2.0 on the lab phones.
+- PHASE0-04: `cmd wifi status` returns the SSID as the shell user on each model.
+- PHASE0-01 fallback is agreed and does not block: patch `build.config` and record the patch under `tools/`; or run ws-scrcpy-web as a browser video renderer only and drive scrcpy-server from the harness.
+
+## Platform decisions (attachment01, attachment02, attachment 03, D21-D33)
+
+- Harness language: Kotlin (confirmed).
+- ADB client: the app uses a maintained client library, not a bundled `libspake2.so` (R1). Kotlin/Java uses `com.flyfishxu:kadb` (Kadb), pinned at version 2.1.4, with Conscrypt for Android below 9. Kadb licence: Apache License 2.0. Flutter uses `flutter_adb`.
+- After first pairing, read `service.adb.tls.port` (or `settings get global adb_wifi_port`) before any mDNS attempt. mDNS is used only for the pairing port, once (R1).
+- Port 5555 is pinned only while a device is enrolled and connected to a network in the enrollment `lab_networks` allow-list (D24, D32). It is unpinned on `disarm_persistence`, release, campaign end, and removal from the lab network. It is never enabled on `LAB_INFRA` devices. Port 5555 stays ADB-key authenticated (`adb_keys`); it is not anonymous. Audit events: `adb_tcp_pinned`, `adb_tcp_unpinned` (with `reason`).
+- The device keeps exactly one ADB entry: the harness (D21).
+- The server exposes a per-device local tunnel endpoint on the server host (`127.0.0.1:<per-device port>`). It forwards a raw ADB byte stream down the harness channel to the device's own `127.0.0.1:5555`. The ws-scrcpy-web bundled adb connects only to that endpoint and is never given the device LAN IP.
+- ws-scrcpy-web reduced profile (D21): input/control disabled (mirror-only; input goes server -> harness -> Accessibility node action or UID-2000 `input tap`, D15); ADB shell disabled; file manager disabled; mDNS scan disabled (device list comes from the server); bound to `127.0.0.1` only; login enabled; one operator session per device. If its config cannot express a switch, patch `build.config` and record the patch in `tools/` (see PHASE0-01).
+- Every tunnel open/close and every scrcpy-server start/stop is a server-visible audit row: `adb_tunnel_opened`, `adb_tunnel_closed`, `scrcpy_server_started`, `scrcpy_server_stopped`. Rows carry `session_id` and `options_hash`.
+- A tunnel is a session: initiator, indicator at initiator, starts and stops with the session, closes on `hold_campaign`, `disarm_persistence`, release, and campaign end. Session type: `adb_tunnel`.
+- ws-scrcpy-web deployment (D27): HTTPS with a real certificate on the server host (WebCodecs needs a secure context), no plaintext. CSP `frame-ancestors` set to the operator-app origin only. Login enabled, one operator session per device, loopback bind behind the reverse proxy. Attribution: scrcpy (Apache-2.0) and ws-scrcpy-web notices in the About panel.
+- Credential hygiene (D23, D31): credential values never appear in audit rows, logcat, crash reports, session state, UI, clipboard, or server logs. Audit rows carry `credential_id` only. Encryption at rest uses a Keystore-derived key (AES-GCM). The container is in device-protected storage. `allowBackup=false`; backup and data-extraction rules exclude the container. On a `test_page_fixture` session, the credential capture service ignores input and the WebView does no keystroke logging; the audit row marks the session type. Destroyed on release, campaign end, and `disarm_persistence`. Event: `credential_capture_destroyed`; `credential_capture_expired` when a TTL is used.
+- UID-2000 helper (D25): Binder-only, no listening socket, no network. Every entry point checks `Binder.getCallingUid()` equals the harness UID and the caller package signature matches the harness. One audit row per accepted call; rejected calls also get an audit row. Lifetime: starts on the first command, idle-exits after 10 minutes with no call, stops on session end, campaign end, `disarm_persistence`, and release.
+- The operator app embeds ws-scrcpy-web for device cards and the stream, using `WsScrcpy.startStream` or `embed.html`. Indicator and session logic stay in the operator app (R2).
+
+## Open points
+
+- Offline rows: the phone writes local audit rows while offline. The server assigns `seq`, `prev_hash`, and `this_hash` at ingest. A provisional local row shape is not yet defined.
+- A malformed message may arrive without a valid `campaign_id` or `device_id`. `device_id` may be null in a `validation_rejected` row, but `campaign_id` is required. The server needs a sentinel campaign id for such rows.
+- The command envelope, seat registry, and approval schemas are not written yet. `enrollment.schema.json` is a first minimal record: `enrollment_id`, `device_id`, `device_class`, `campaign_id`, `lab_networks`, `enrolled_at`. More enrollment fields follow when the enrollment command family is specified.
+- Audit rows have no `session_type` field. The rule "fixture sessions must not carry `credential_id`" is enforced on the session row and checked by the server through `session_id`.
+- D13 changes the §0 release path from an admin release token to an operator-app-requested 6-digit one-time code entered in the harness Settings screen. The §0 and §5 wording must be updated to match.
+- D17 retires media write/delete in v1. The old D10 sentence that points media writes and deletes to §9.2 must be struck.
+- C5 item 4 and C6: the release-code path must stay reachable in every state. C5 item 1 says the device admin is existing. The uninstall block and the Accessibility uninstall block need to be listed under the disarm and release paths too.

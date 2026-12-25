@@ -1,0 +1,507 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.ldah.internal/audit.schema.json",
+  "title": "LDAH Audit Row",
+  "description": "Append-only, hash-chained audit row. Draft 4 (slice 1a, baseline v0.4-contracts). Covers §0, §7, §11, D2, D8, D9, D11, D13, D14, D16, D18, D20, D21, D22, D23, D24, D28, D29, D30, D31, C1-C7.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "audit_id",
+    "seq",
+    "prev_hash",
+    "this_hash",
+    "command_id",
+    "device_id",
+    "campaign_id",
+    "operator_id",
+    "timestamp",
+    "event_type",
+    "action",
+    "command_family",
+    "actor_type",
+    "actor_id",
+    "signing_key_id",
+    "approval_refs",
+    "before_state",
+    "after_state",
+    "result",
+    "destructive_action"
+  ],
+  "properties": {
+    "audit_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic position in the server audit ledger. Starts at 1."
+    },
+    "prev_hash": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "this_hash of the previous row. Null only for seq 1."
+    },
+    "this_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of canonical JSON of this row with this_hash removed. Lowercase hex."
+    },
+    "command_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "device_id": {
+      "type": ["string", "null"],
+      "description": "Target device. Null for events that have no target device, such as seat events. A seat is never a target (D11)."
+    },
+    "seat_id": {
+      "type": ["string", "null"],
+      "description": "Operator seat identifier for seat_enrolled and seat_revoked rows (D11)."
+    },
+    "campaign_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required campaign identifier (D18)."
+    },
+    "operator_id": {
+      "type": ["string", "null"],
+      "description": "Operator identity for §11. String for operator and approver actors; null allowed for server and harness events."
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "command",
+        "session_started",
+        "session_ended",
+        "hold_campaign",
+        "resume_campaign",
+        "disarm_persistence",
+        "release_requested",
+        "release_code_entered",
+        "release_completed",
+        "campaign_ended",
+        "seat_enrolled",
+        "seat_revoked",
+        "enrollment_created",
+        "approval_requested",
+        "approval_granted",
+        "approval_denied",
+        "validation_rejected",
+        "self_heal_activated",
+        "keepalive_activated",
+        "media_loop_activated",
+        "launcher_visibility_changed",
+        "ai_plan_applied",
+        "credential_capture_destroyed",
+        "credential_capture_expired",
+        "adb_tunnel_opened",
+        "adb_tunnel_closed",
+        "scrcpy_server_started",
+        "scrcpy_server_stopped",
+        "uninstall_prompt_blocked",
+        "device_admin_back_intercepted",
+        "block_budget_armed",
+        "block_budget_exhausted",
+        "block_budget_expired",
+        "adb_tcp_pinned",
+        "adb_tcp_unpinned",
+        "helper_session_started",
+        "helper_call_accepted",
+        "helper_call_rejected",
+        "helper_session_ended"
+      ]
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Dotted action name, for example session.start, media.list, app.uninstall."
+    },
+    "command_family": {
+      "type": "string",
+      "enum": [
+        "enrollment",
+        "seat_registry",
+        "campaign",
+        "session",
+        "state_inventory",
+        "app_management",
+        "input_automation",
+        "screen",
+        "sensor_probes",
+        "text_notification_capture",
+        "credential_vault",
+        "notification_launch_fixtures",
+        "media_browser",
+        "persistence",
+        "recovery",
+        "approval",
+        "validation",
+        "helper"
+      ]
+    },
+    "actor_type": {
+      "type": "string",
+      "enum": ["operator", "approver", "relay", "harness"],
+      "description": "D20e actor classification."
+    },
+    "actor_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Operator id, approver id, server id, or harness/device id."
+    },
+    "signing_key_id": {
+      "type": ["string", "null"],
+      "description": "Server signing key that signed the command envelope. Null only for local harness events with no server-signed command."
+    },
+    "approval_refs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 },
+      "default": [],
+      "description": "Approval record ids. At least two distinct ids for a D8 destructive action or release_requested."
+    },
+    "before_state": {
+      "type": ["object", "null"],
+      "description": "State before the action. Null only when no prior state exists."
+    },
+    "after_state": {
+      "type": ["object", "null"],
+      "description": "State after the action. Null when the action failed before a change."
+    },
+    "result": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["success", "failed", "denied", "queued", "cancelled"]
+        },
+        "summary": { "type": "string" },
+        "error_code": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "session_id": {
+      "type": ["string", "null"],
+      "description": "Session this row belongs to, when the action is session-scoped."
+    },
+    "initiator": {
+      "type": ["string", "null"],
+      "enum": ["host", "controller", null]
+    },
+    "indicator_location": {
+      "type": ["string", "null"],
+      "enum": ["phone", "controller", null]
+    },
+    "os_indicator": {
+      "type": ["boolean", "null"],
+      "description": "Mirrors the session row when an OS-managed indicator appears on the phone."
+    },
+    "fallback_mode": {
+      "type": ["string", "null"],
+      "enum": ["remote_optin", "host_only", "never", null],
+      "description": "Optional mirror of the session fallback_mode."
+    },
+    "options_hash": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "D28 canonical hash of the event option/argument object: lowercase hex SHA-256 of RFC 8785 (JCS) canonical JSON, UTF-8, no whitespace. scrcpy and tunnel events: {args:[...], scrcpy_server_version}. Helper calls: {method, args}. Required for adb_tunnel_opened, adb_tunnel_closed, scrcpy_server_started, scrcpy_server_stopped, helper_call_accepted. Arguments are hashed, never stored."
+    },
+    "reason": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "description": "Reason text. Required for adb_tcp_pinned, adb_tcp_unpinned (D24), and helper_session_ended (D30, for example \"idle\")."
+    },
+    "block_expires_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "ISO-8601 UTC deadline of the block budget: armed_at + 5 minutes. Required on block_budget_armed (D29)."
+    },
+    "credential_id": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "description": "Opaque UUIDv7 or ULID assigned at capture time, not derived from the credential value (D31). Required on credential_capture_destroyed and credential_capture_expired. Never on rows of a fixture session."
+    },
+    "duration_ms": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "description": "Helper call duration in milliseconds. Required on helper_call_accepted (D30)."
+    },
+    "result_status": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "description": "Helper call result status. Required on helper_call_accepted (D30)."
+    },
+    "caller_uid": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "description": "UID of the helper caller, from Binder.getCallingUid(). Required on helper_call_accepted and helper_call_rejected (D30)."
+    },
+    "destructive_action": {
+      "type": ["string", "null"],
+      "enum": [
+        null,
+        "uninstall_enrolled_app",
+        "factory_reset",
+        "disarm_persistence",
+        "revoke_write_secure_settings",
+        "forget_adb_pairing"
+      ],
+      "description": "Exact destructive list from D8. Null for all other actions."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "seq": { "const": 1 } },
+        "required": ["seq"]
+      },
+      "then": {
+        "properties": { "prev_hash": { "type": "null" } }
+      },
+      "else": {
+        "properties": { "prev_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "destructive_action": { "type": "string" }
+        },
+        "required": ["destructive_action"]
+      },
+      "then": {
+        "properties": {
+          "approval_refs": { "minItems": 2 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "release_requested" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "approval_refs": { "minItems": 2 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "disarm_persistence" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "destructive_action": { "const": "disarm_persistence" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "enum": ["seat_enrolled", "seat_revoked"] } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "seat_id": { "type": "string", "minLength": 1 },
+          "device_id": { "type": "null" }
+        },
+        "required": ["seat_id"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "enum": ["approval_granted", "approval_denied"] } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "actor_type": { "const": "approver" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "hold_campaign" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "actor_type": { "const": "operator" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "actor_type": { "enum": ["operator", "approver"] } },
+        "required": ["actor_type"]
+      },
+      "then": {
+        "properties": {
+          "operator_id": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "adb_tcp_pinned" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "reason": { "type": "string", "minLength": 1 },
+          "device_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["reason", "device_id"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "adb_tcp_unpinned" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "reason": { "type": "string", "minLength": 1 },
+          "device_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["reason", "device_id"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "enum": [
+              "adb_tunnel_opened",
+              "adb_tunnel_closed",
+              "scrcpy_server_started",
+              "scrcpy_server_stopped"
+            ]
+          }
+        },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "options_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "session_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["options_hash", "session_id"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "block_budget_armed" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "block_expires_at": { "type": "string", "format": "date-time" },
+          "device_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["block_expires_at", "device_id"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "block_budget_expired" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "device_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["device_id"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "enum": ["credential_capture_destroyed", "credential_capture_expired"]
+          }
+        },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "session_id": { "type": "string", "minLength": 1 },
+          "credential_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["session_id", "credential_id"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "helper_call_accepted" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "options_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "duration_ms": { "type": "integer", "minimum": 0 },
+          "result_status": { "type": "string", "minLength": 1 },
+          "caller_uid": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["options_hash", "duration_ms", "result_status", "caller_uid"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "helper_call_rejected" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "caller_uid": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["caller_uid"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "helper_session_ended" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "reason": { "type": "string", "minLength": 1 }
+        },
+        "required": ["reason"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "const": "block_budget_exhausted" } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "device_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["device_id"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "session_id": { "type": "string" } },
+        "required": ["session_id"]
+      },
+      "then": {
+        "properties": {
+          "initiator": { "type": "string" },
+          "indicator_location": { "type": "string" }
+        },
+        "required": ["initiator", "indicator_location"]
+      }
+    }
+  ]
+}
