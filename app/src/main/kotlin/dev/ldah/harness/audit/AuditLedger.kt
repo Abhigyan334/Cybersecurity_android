@@ -12,13 +12,16 @@ class AuditLedger(
     private val sink: AuditRowSink,
     private val signer: OriginSigner = NoopOriginSigner(),
     initialRows: List<JsonValue.Obj> = emptyList(),
+    requireValidInitialRows: Boolean = true,
 ) {
     private val entries = ArrayList(initialRows)
 
     init {
         if (initialRows.isNotEmpty()) {
             val check = AuditChain.verify(initialRows)
-            require(check.valid) { "cannot resume ledger: ${check.reason} at seq ${check.brokenAtSeq}" }
+            if (requireValidInitialRows) {
+                require(check.valid) { "cannot resume ledger: ${check.reason} at seq ${check.brokenAtSeq}" }
+            }
         }
     }
 

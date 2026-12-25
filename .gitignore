@@ -5,6 +5,7 @@ build/
 artifacts/
 
 # Local machine files
+ci-run/
 local.properties
 *.iml
 .idea/

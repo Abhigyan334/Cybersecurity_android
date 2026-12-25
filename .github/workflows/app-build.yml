@@ -133,7 +133,8 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
           # The runner executes each line of an inline script in its own shell.
-          # emulator-all.sh runs the smoke, the D46 wireless probe and the pairing spike.
+          # emulator-all.sh runs the smoke, the D49 probes and the D50 onboarding run
+          # (which also re-verifies the pulled audit ledger off-device, D52 B).
           script: bash .github/scripts/emulator-all.sh
 
       - name: Upload screenshots (also on failure)

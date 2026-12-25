@@ -19,8 +19,10 @@ import java.util.UUID
  *   Activity. Progress UI is an overlay; all interaction is Accessibility node
  *   actions or gestures.
  * - D47b: node lookup follows the phrasebook and exact-text rules in [AccessibilityUi].
- * - One audit row per step; a failed step writes its row and stops.
- * - Step 7 writes the pairing_succeeded and shell_verified rows.
+ * - D50: steps 1-6 each write one `onboarding_step` row (top-level step, step_name,
+ *   result). `pairing_attempted` is kept for the Kadb.pair call only. On success the
+ *   ledger reads: 6 onboarding_step rows, then pairing_attempted, pairing_succeeded,
+ *   shell_verified. A failed step writes its row and stops.
  */
 class OnboardingController(
     private val app: Context,
@@ -75,16 +77,19 @@ class OnboardingController(
             Outcome.fail(t.javaClass.simpleName)
         }
         val after = LinkedHashMap<String, JsonValue>()
-        after["step"] = JsonValue.Str(name)
         outcome.detail?.takeIf { it.isNotBlank() }?.let { after["detail"] = JsonValue.Str(it) }
         after.putAll(outcome.extras)
         audit.record(
-            eventType = "pairing_attempted",
+            eventType = "onboarding_step",
             action = "onboarding.step$n.$name",
             commandId = commandId,
             status = if (outcome.ok) "success" else "failed",
             errorCode = if (outcome.ok) null else outcome.error,
             after = after,
+            extraFields = mapOf(
+                "step" to JsonValue.Num(n.toDouble()),
+                "step_name" to JsonValue.Str(name),
+            ),
         )
         if (!outcome.ok) {
             val detail = outcome.detail?.takeIf { it.isNotBlank() }?.let { " detail=$it" } ?: ""
@@ -216,6 +221,8 @@ class OnboardingController(
             Outcome.ok(detail = "host=${v.host} pairing_port=${v.pairingPort}")
         } catch (t: Throwable) {
             val err = t.javaClass.simpleName
+            // D50: pairing_attempted is for the Kadb.pair call only.
+            audit.record("pairing_attempted", "pairing.pair", commandId, "failed", errorCode = err)
             audit.record("pairing_failed", "pairing.pair", commandId, "failed", errorCode = err)
             Log.i(TAG, "${OnboardingLauncher.MARKER_FAIL} step=pair error=$err")
             Outcome.fail("pair_failed", err)
@@ -292,9 +299,21 @@ class OnboardingController(
         )
     }
 
-    /** Step 7: write pairing_succeeded + shell_verified and log LDAH_ONBOARD_OK. */
+    /**
+     * Step 7: write pairing_attempted (the Kadb.pair call from step 5),
+     * pairing_succeeded and shell_verified, then log LDAH_ONBOARD_OK.
+     *
+     * D50: these rows follow the 6 onboarding_step rows so the ledger reads:
+     * 6 onboarding_step rows, then pairing_attempted, pairing_succeeded, shell_verified.
+     */
     private fun finalizeSuccess() {
         overlay.show("LDAH setup complete")
+        audit.record(
+            eventType = "pairing_attempted",
+            action = "pairing.pair",
+            commandId = commandId,
+            status = "success",
+        )
         audit.record(
             eventType = "pairing_succeeded",
             action = "pairing.pair",

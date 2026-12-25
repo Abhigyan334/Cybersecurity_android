@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.ldah.internal/enrollment.schema.json",
   "title": "LDAH Enrollment Record",
-  "description": "Enrollment record for one lab-owned inventoried device. Draft 4 (slice 1a, baseline v0.4-contracts). Covers §0, D18, D24, D32. Minimal record; more fields follow with the enrollment command family.",
+  "description": "Enrollment record for one lab-owned inventoried device. Draft 5 (Slice 7, baseline v0.5-contracts). Covers §0, D18, D24, D32, D47c, D52. Draft 5 records asset_tag. The record contains no secrets; sealing at rest (D23) is deferred to the vault slice.",
   "type": "object",
   "additionalProperties": false,
   "required": [

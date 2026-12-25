@@ -37,8 +37,10 @@ echo "enabled_accessibility_services: $(adb shell settings get secure enabled_ac
 echo "accessibility_enabled: $(adb shell settings get secure accessibility_enabled | tr -d '\r')"
 echo "appops SYSTEM_ALERT_WINDOW: $(adb shell appops get dev.ldah.harness SYSTEM_ALERT_WINDOW 2>&1 | tr -d '\r')"
 
-say "seed the enrollment record with asset_tag LAB-01 (D47c product path)"
-printf '%s' '{"asset_tag":"LAB-01"}' | adb shell "run-as dev.ldah.harness sh -c 'mkdir -p files/enrollment; cat > files/enrollment/record.json'"
+say "seed a valid enrollment record with asset_tag LAB-01 (D47c, D52 A)"
+# Valid against enrollment.schema.json (draft 5): all required fields, TEST_TARGET class.
+RECORD='{"enrollment_id":"11111111-1111-4111-8111-111111111111","device_id":"emulator-5554","asset_tag":"LAB-01","device_class":"TEST_TARGET","campaign_id":"campaign-ci","lab_networks":[{"ssid":"LabNet"}],"enrolled_at":"2026-01-01T00:00:00Z"}'
+printf '%s' "$RECORD" | adb shell "run-as dev.ldah.harness sh -c 'mkdir -p files/enrollment; cat > files/enrollment/record.json'"
 echo "record.json: $(adb shell run-as dev.ldah.harness cat files/enrollment/record.json 2>&1 | tr -d '\r')"
 
 say "wait for the Accessibility service to connect"
@@ -88,27 +90,17 @@ if ! adb logcat -d -s LdahOnboarding:I 2>/dev/null | grep -q "LDAH_ONBOARD_OK"; 
   echo "foreground window: $(adb shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | tr -d '\r')"
 fi
 
-say "audit ledger written by the app"
+say "audit ledger written by the app, pulled off-device (D52 B)"
 adb shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/onboarding-ledger.jsonl 2>/dev/null || true
-if [ -s artifacts/onboarding-ledger.jsonl ]; then
-  python3 - <<'EOF'
-import json
-rows = []
-for line in open("artifacts/onboarding-ledger.jsonl"):
-    line = line.strip()
-    if not line:
-        continue
-    try:
-        rows.append(json.loads(line))
-    except Exception as e:
-        print("unparsed ledger line:", e)
-print(f"ledger rows: {len(rows)}")
-for r in rows:
-    res = r.get("result", {})
-    print(f"seq={r.get('seq')} event={r.get('event_type')} action={r.get('action')} status={res.get('status')} error={res.get('error_code')} step={r.get('after_state', {}).get('step') if isinstance(r.get('after_state'), dict) else None}")
-EOF
+echo "enrollment / guardrails logcat:"
+adb logcat -d -s LdahGuardrails:I 2>/dev/null | tail -5 || true
+
+say "off-device re-verification of the pulled ledger (D52 B: chain + D50 ledger read)"
+VERIFIED=0
+if [ -s artifacts/onboarding-ledger.jsonl ] && python3 .github/scripts/verify_ledger.py artifacts/onboarding-ledger.jsonl --expect-onboarding; then
+  VERIFIED=1
 else
-  echo "(no ledger file read)"
+  echo "(ledger file missing, unreadable, or verification failed)"
 fi
 
 say "final screen and paired-device name"
@@ -124,9 +116,12 @@ if $UI texts 2>/dev/null | grep -q "ldah-admin@"; then
   echo "RESULT: paired-device name visible on screen"
 fi
 
-if [ "$FOUND" = "1" ]; then
-  echo "RESULT: onboarding completed (LDAH_ONBOARD_OK found)"
+if [ "$FOUND" = "1" ] && [ "$VERIFIED" = "1" ]; then
+  echo "RESULT: onboarding completed (LDAH_ONBOARD_OK found) and pulled ledger verified off-device"
   exit 0
+elif [ "$FOUND" = "1" ]; then
+  echo "RESULT: onboarding completed but the pulled ledger FAILED off-device verification"
+  exit 1
 else
   echo "RESULT: onboarding did NOT complete (LDAH_ONBOARD_OK not found within 120s)"
   exit 1

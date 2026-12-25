@@ -3,8 +3,7 @@ package dev.ldah.harness.onboarding
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
-import dev.ldah.harness.audit.LocalAuditLog
-import dev.ldah.harness.pairing.AssetIdentity
+import dev.ldah.harness.HarnessGuardrails
 import dev.ldah.harness.pairing.PairingAudit
 import dev.ldah.harness.pairing.SelfPairer
 import dev.ldah.harness.persistence.HarnessAccessibilityService
@@ -15,6 +14,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Starts the D49 onboarding run on a worker thread. Called by the debug-only
  * OnboardingDebugActivity (or any in-app trigger). Waits for the bound Accessibility
  * service, then runs the state machine. No Activity is started here.
+ *
+ * D52: enrollment and ledger come from the startup guardrails (validated enrollment
+ * supplies the asset tag and campaign; a broken ledger is recorded before any row).
  */
 object OnboardingLauncher {
     const val TAG = "LdahOnboarding"
@@ -29,9 +31,10 @@ object OnboardingLauncher {
         Thread({
             var audit: PairingAudit? = null
             try {
-                val asset = AssetIdentity.assetTag(app)
-                val hostName = AssetIdentity.hostName(asset)
-                audit = PairingAudit(LocalAuditLog.open(app), asset, hostName)
+                val guard = HarnessGuardrails.init(app)
+                val asset = guard.asset
+                val hostName = guard.hostName
+                audit = PairingAudit(guard.ledger, asset, hostName, guard.campaignId)
 
                 val service = waitForService(SERVICE_WAIT_MS)
                 if (service == null) {
