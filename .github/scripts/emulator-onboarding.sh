@@ -63,6 +63,24 @@ adb logcat -d -s LdahAccessibility:I 2>/dev/null | tail -5 || true
 echo "guardrails at process start (D52):"
 adb logcat -d -s LdahGuardrails:I 2>/dev/null | tail -5 || true
 
+say "settle the emulator and dismiss any system ANR dialog (boot flake)"
+# The boot-time Pixel Launcher ANR dialog can cover Settings during step 1. Dismiss it
+# with its "Wait" button (host-side view only; the app itself never touches it).
+CLEAN=0
+for _ in $(seq 1 20); do
+  if $UI texts 2>/dev/null | grep -q "isn't responding"; then
+    echo "ANR dialog present; tapping Wait"
+    $UI tap-text "Wait" 8 >/dev/null 2>&1 || true
+    CLEAN=0
+    sleep 3
+  else
+    CLEAN=$((CLEAN + 1))
+    [ "$CLEAN" -ge 2 ] && break
+    sleep 4
+  fi
+done
+echo "settle done: clean=$CLEAN"
+
 say "seed an old audit row? no: start the debug entry point (exported=false, adb root), then unroot at once"
 adb logcat -c
 adb root
