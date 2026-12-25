@@ -153,6 +153,16 @@ jobs:
             artifacts/probe-ui-*.xml
           if-no-files-found: warn
 
+      - name: Upload D49 accessibility probe output (also on failure)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: accessibility-probe
+          path: |
+            artifacts/a11y-probe.txt
+            artifacts/a11y-dumpsys.txt
+          if-no-files-found: warn
+
       - name: Upload D46 pairing poll output (also on failure)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
