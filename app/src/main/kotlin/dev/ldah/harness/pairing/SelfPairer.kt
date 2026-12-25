@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
-import android.provider.Settings
 import com.flyfishxu.kadb.Kadb
 import com.flyfishxu.kadb.cert.KadbCert
 import com.flyfishxu.kadb.cert.KadbCertPolicy
@@ -48,28 +47,6 @@ class SelfPairer(private val context: Context) {
         Kadb.pair(host, pairingPort, code, AssetIdentity.hostName(asset))
     }
 
-    /**
-     * The device's own WLAN IPv4 address, the address shown in the pairing dialog.
-     * The pairing server may be bound to the Wi-Fi interface only, so the self-pair
-     * uses this address. Returns null when no non-loopback IPv4 address exists.
-     */
-    fun localWlanIpv4(): String? {
-        return runCatching {
-            val candidates = java.net.NetworkInterface.getNetworkInterfaces().toList()
-                .filter { it.isUp && !it.isLoopback }
-                .flatMap { iface ->
-                    iface.inetAddresses.toList()
-                        .filterIsInstance<java.net.Inet4Address>()
-                        .filter { !it.isLoopbackAddress && it.isSiteLocalAddress }
-                        .map { iface.name to it.hostAddress }
-                }
-            // Prefer the Wi-Fi interface (wlan0, swlan0, ...); other interfaces such as
-            // the emulator's cellular interface can hold a different private address.
-            candidates.firstOrNull { it.first.startsWith("wlan") || it.first.startsWith("swlan") }?.second
-                ?: candidates.firstOrNull()?.second
-        }.getOrNull()
-    }
-
     /** Connects to the device's own wireless debugging port and runs `id`. */
     fun connect(port: Int): ShellCheck {
         Kadb.create("127.0.0.1", port).use { kadb ->
@@ -80,14 +57,14 @@ class SelfPairer(private val context: Context) {
     }
 
     /**
-     * Connect port: Settings.Global `adb_wifi_port` first (D46, R1). Falls back to
-     * NsdManager discovery of `_adb-tls-connect._tcp` only when the setting is absent.
+     * Connect port (D47.4). PRIMARY: the port read from the "IP address & Port"
+     * summary row on the Wireless debugging screen (passed in as [screenPort]).
+     * FALLBACK: NsdManager discovery of `_adb-tls-connect._tcp`.
+     * `Settings.Global adb_wifi_port` was null on the API 35 emulator and
+     * `getprop service.adb.tls.port` is not readable as shell.
      */
-    fun connectPort(timeoutMs: Long = DISCOVERY_TIMEOUT_MS): Int? {
-        val fromSettings = runCatching {
-            Settings.Global.getInt(context.contentResolver, SETTING_ADB_WIFI_PORT, 0)
-        }.getOrDefault(0)
-        if (fromSettings > 0) return fromSettings
+    fun connectPort(screenPort: Int? = null, timeoutMs: Long = DISCOVERY_TIMEOUT_MS): Int? {
+        if (screenPort != null && screenPort > 0) return screenPort
         return discoverConnectPort(timeoutMs)
     }
 
@@ -145,7 +122,6 @@ class SelfPairer(private val context: Context) {
     }
 
     companion object {
-        const val SETTING_ADB_WIFI_PORT = "adb_wifi_port"
         const val SERVICE_TYPE = "_adb-tls-connect._tcp"
         const val DISCOVERY_TIMEOUT_MS = 6_000L
     }

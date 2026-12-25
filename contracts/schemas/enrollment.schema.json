@@ -24,6 +24,11 @@
       "minLength": 1,
       "description": "Inventory device identifier. A seat is never a target device (D11)."
     },
+    "asset_tag": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "description": "Optional inventory asset tag (D47c). The product paired-device name is ldah-admin@<asset_tag>. Without it the harness uses the unenrolled fallback (Android ID)."
+    },
     "device_class": {
       "type": "string",
       "enum": ["LAB_INFRA", "TEST_TARGET"],

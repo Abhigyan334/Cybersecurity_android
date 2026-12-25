@@ -55,8 +55,16 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
+      # D48: one retry on transient Maven Central errors (for example HTTP 429). Shell retry, no extra action.
       - name: Assemble debug APK
-        run: ./gradlew --no-daemon :app:assembleDebug
+        run: |
+          ok=0
+          for attempt in 1 2; do
+            if ./gradlew --no-daemon :app:assembleDebug; then ok=1; break; fi
+            echo "assembleDebug failed (attempt $attempt); retrying once after a transient repository error (D48)"
+            sleep 20
+          done
+          [ "$ok" = "1" ]
 
       # D42 rung 1b: verify the debug APK signature and summarize it.
       - name: Verify APK signature (rung 1b)
@@ -76,7 +84,14 @@ jobs:
 
       # D42 rung 1a (merged manifest assertions read from the APK) and rung 1c (Robolectric runner).
       - name: Unit tests
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
+        run: |
+          ok=0
+          for attempt in 1 2; do
+            if ./gradlew --no-daemon :app:testDebugUnitTest; then ok=1; break; fi
+            echo "testDebugUnitTest failed (attempt $attempt); retrying once after a transient repository error (D48)"
+            sleep 20
+          done
+          [ "$ok" = "1" ]
 
       - name: Upload debug APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -113,7 +128,14 @@ jobs:
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Assemble debug APK
-        run: ./gradlew --no-daemon :app:assembleDebug
+        run: |
+          ok=0
+          for attempt in 1 2; do
+            if ./gradlew --no-daemon :app:assembleDebug; then ok=1; break; fi
+            echo "assembleDebug failed (attempt $attempt); retrying once after a transient repository error (D48)"
+            sleep 20
+          done
+          [ "$ok" = "1" ]
 
       - name: Enable KVM
         run: |
@@ -163,12 +185,14 @@ jobs:
             artifacts/a11y-dumpsys.txt
           if-no-files-found: warn
 
-      - name: Upload D46 pairing poll output (also on failure)
+      - name: Upload D49 onboarding poll output (also on failure)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: pairing-poll
+          name: onboarding-poll
           path: |
-            artifacts/pairing-poll.txt
-            artifacts/pairing-ui-*.xml
+            artifacts/onboarding-poll.txt
+            artifacts/onboarding-ledger.jsonl
+            artifacts/onboarding-ui-*.xml
+            artifacts/onboarding-final.png
           if-no-files-found: warn

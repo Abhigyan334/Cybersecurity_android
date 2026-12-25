@@ -7,7 +7,7 @@ cd "${GITHUB_WORKSPACE:-.}"
 mkdir -p artifacts
 
 rc=0
-for name in emulator-smoke emulator-probe emulator-a11y-probe emulator-pairing; do
+for name in emulator-smoke emulator-probe emulator-a11y-probe emulator-onboarding; do
   script=".github/scripts/$name.sh"
   [ -f "$script" ] || continue
   echo "=== running $script ==="

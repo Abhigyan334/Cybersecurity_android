@@ -2,9 +2,9 @@
 <!-- Debug-only additions. Not merged into release builds. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
-        <!-- D46 debug-only pairing hook. Exported=false. -->
+        <!-- D49 debug-only onboarding hook. Exported=false. -->
         <activity
-            android:name=".pairing.PairingSpikeActivity"
+            android:name=".onboarding.OnboardingDebugActivity"
             android:exported="false" />
     </application>
 </manifest>
