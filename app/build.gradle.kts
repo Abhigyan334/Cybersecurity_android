@@ -48,4 +48,26 @@ dependencies {
 
     // Slice 4: audit ledger unit tests.
     testImplementation(libs.junit)
+    // D42 rung 1c: Robolectric runner smoke test. Test-only.
+    testImplementation(libs.robolectric)
+}
+
+// D42 rung 1c: the JVM unit tests use Robolectric's JVM Conscrypt (conscrypt-openjdk-uber).
+// conscrypt-android has no desktop native library, so keep it off the unit-test classpath.
+configurations.configureEach {
+    if (name.endsWith("UnitTestRuntimeClasspath") || name.endsWith("UnitTestCompileClasspath")) {
+        exclude(group = "org.conscrypt", module = "conscrypt-android")
+    }
+}
+
+// D42 rung 1a: the manifest assertions read the merged manifest from the built APK
+// (aapt2), so the debug APK must exist before testDebugUnitTest runs.
+tasks.withType<Test>().configureEach {
+    if (name == "testDebugUnitTest") {
+        dependsOn("assembleDebug")
+        systemProperty(
+            "ldah.apk",
+            layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile.absolutePath,
+        )
+    }
 }
