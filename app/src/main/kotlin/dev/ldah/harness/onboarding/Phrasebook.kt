@@ -25,6 +25,9 @@ data class Phrasebook(
     fun regex(key: String): Regex = Regex(regexes[key] ?: error("phrasebook regex missing: $key"))
 
     companion object {
+        const val LABEL_DEVELOPER_OPTIONS = "developer_options"
+        const val LABEL_USE_DEVELOPER_OPTIONS = "use_developer_options"
+        const val LABEL_USB_DEBUGGING = "usb_debugging"
         const val LABEL_WIRELESS_DEBUGGING = "wireless_debugging"
         const val LABEL_USE_WIRELESS_DEBUGGING = "use_wireless_debugging"
         const val LABEL_PAIR_WITH_CODE = "pair_with_code"

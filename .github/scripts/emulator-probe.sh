@@ -12,6 +12,9 @@ exec > >(tee -a "$REPORT") 2>&1
 
 . .github/scripts/wireless-lib.sh
 
+adb wait-for-device
+sleep 3
+
 say() { echo; echo "=== $* ==="; }
 enabled() { wireless_enabled; }
 port_setting() { wireless_port_setting; }

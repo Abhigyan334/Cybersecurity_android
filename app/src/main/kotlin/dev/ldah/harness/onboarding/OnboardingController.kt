@@ -106,6 +106,7 @@ class OnboardingController(
     /** Step 2: click "Wireless debugging" (exact text) through its first clickable ancestor. */
     private fun openWirelessDebugging(): Outcome {
         repeat(3) {
+            ui.scrollToTop()
             val node = ui.findExactWithScroll(pb.label(Phrasebook.LABEL_WIRELESS_DEBUGGING), scrolls = 4)
             if (node != null) {
                 ui.click(node)

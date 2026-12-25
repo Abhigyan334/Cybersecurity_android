@@ -9,6 +9,9 @@
     "switch_label": "Use wireless debugging"
   },
   "labels": {
+    "developer_options": "Developer options",
+    "use_developer_options": "Use developer options",
+    "usb_debugging": "USB debugging",
     "wireless_debugging": "Wireless debugging",
     "use_wireless_debugging": "Use wireless debugging",
     "pair_with_code": "Pair device with pairing code",

@@ -144,6 +144,21 @@ class AccessibilityUi(
         return service.dispatchGesture(gesture, null, null)
     }
 
+    private fun swipe(up: Boolean): Boolean {
+        val dm = service.resources.displayMetrics
+        val x = dm.widthPixels / 2f
+        val y1 = if (up) dm.heightPixels * 0.75f else dm.heightPixels * 0.35f
+        val y2 = if (up) dm.heightPixels * 0.35f else dm.heightPixels * 0.75f
+        val path = Path().apply {
+            moveTo(x, y1)
+            lineTo(x, y2)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 250))
+            .build()
+        return service.dispatchGesture(gesture, null, null)
+    }
+
     /** Scroll the Settings RecyclerView forward; gesture swipe fallback if the action is refused. */
     fun scrollForward(): Boolean {
         val root = root() ?: return false
@@ -151,20 +166,30 @@ class AccessibilityUi(
         if (recycler != null && recycler.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
             return true
         }
-        val dm = service.resources.displayMetrics
-        val x = dm.widthPixels / 2f
-        val path = Path().apply {
-            moveTo(x, dm.heightPixels * 0.75f)
-            lineTo(x, dm.heightPixels * 0.35f)
+        return swipe(up = true)
+    }
+
+    /** Scroll the Settings RecyclerView backward; gesture swipe fallback if the action is refused. */
+    fun scrollBackward(): Boolean {
+        val root = root() ?: return false
+        val recycler = findById(root, pb.viewId(Phrasebook.ID_RECYCLER_VIEW))
+        if (recycler != null && recycler.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+            return true
         }
-        val swipe = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 250))
-            .build()
-        return service.dispatchGesture(swipe, null, null)
+        return swipe(up = false)
+    }
+
+    /** Brings the Settings list back to its first rows before a lookup. */
+    fun scrollToTop(scrolls: Int = 5) {
+        repeat(scrolls) {
+            if (!scrollBackward()) return
+            Thread.sleep(350)
+        }
     }
 
     /**
      * Finds an exact label, scrolling the list forward and re-reading if it is not in the tree yet.
+     * Also tries from the top of the list, because Settings can restore an old scroll position.
      * Text nodes are preferred over content-desc nodes so a switch label never shadows a row title.
      */
     fun findExactWithScroll(label: String, scrolls: Int = 4): AccessibilityNodeInfo? {
@@ -172,15 +197,19 @@ class AccessibilityUi(
             val r = root() ?: return null
             return findExact(r, label, includeDesc = false) ?: findExact(r, label, includeDesc = true)
         }
-        val first = lookup()
-        if (first != null) return first
+        lookup()?.let { return it }
         repeat(scrolls) {
             scrollForward()
             Thread.sleep(900)
-            val again = lookup()
-            if (again != null) return again
+            lookup()?.let { return it }
         }
-        return null
+        scrollToTop()
+        repeat(scrolls) {
+            lookup()?.let { return it }
+            scrollForward()
+            Thread.sleep(900)
+        }
+        return lookup()
     }
 
     /** Screen confirm rule (D47b): package com.android.settings + content-desc "Wireless debugging". */
@@ -200,9 +229,10 @@ class AccessibilityUi(
     fun isDeveloperOptionsScreen(): Boolean {
         val root = root() ?: return false
         if (currentRootPackage(root) != pb.settingsPackage) return false
-        val texts = allTexts(root)
-        return texts.contains(pb.label(Phrasebook.LABEL_WIRELESS_DEBUGGING)) &&
-            texts.contains("USB debugging")
+        if (hasContentDesc(root, pb.label(Phrasebook.LABEL_DEVELOPER_OPTIONS))) return true
+        if (findExact(root, pb.label(Phrasebook.LABEL_USE_DEVELOPER_OPTIONS)) != null) return true
+        return findExact(root, pb.label(Phrasebook.LABEL_WIRELESS_DEBUGGING)) != null &&
+            findExact(root, pb.label(Phrasebook.LABEL_USB_DEBUGGING)) != null
     }
 
     /** Toggle state is on android:id/switch_widget. */

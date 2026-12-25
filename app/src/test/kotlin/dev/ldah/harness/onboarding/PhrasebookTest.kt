@@ -36,6 +36,9 @@ class PhrasebookTest {
         )
         assertEquals("IP address & Port", pb.label(Phrasebook.LABEL_IP_ADDRESS_AND_PORT))
         assertEquals("Settings", pb.label(Phrasebook.LABEL_SETTINGS_GEAR))
+        assertEquals("Developer options", pb.label(Phrasebook.LABEL_DEVELOPER_OPTIONS))
+        assertEquals("Use developer options", pb.label(Phrasebook.LABEL_USE_DEVELOPER_OPTIONS))
+        assertEquals("USB debugging", pb.label(Phrasebook.LABEL_USB_DEBUGGING))
     }
 
     @Test

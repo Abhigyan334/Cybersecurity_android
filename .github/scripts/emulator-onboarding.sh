@@ -14,6 +14,8 @@ exec > >(tee -a "$POLL") 2>&1
 UI="python3 .github/scripts/ui.py"
 SVC="dev.ldah.harness/.persistence.HarnessAccessibilityService"
 
+adb wait-for-device
+
 say() { echo; echo "=== $* ==="; }
 
 say "normal shell user (uid 2000)"
@@ -32,7 +34,7 @@ echo "accessibility_enabled: $(adb shell settings get secure accessibility_enabl
 echo "appops SYSTEM_ALERT_WINDOW: $(adb shell appops get dev.ldah.harness SYSTEM_ALERT_WINDOW 2>&1 | tr -d '\r')"
 
 say "seed the enrollment record with asset_tag LAB-01 (D47c product path)"
-adb shell run-as dev.ldah.harness sh -c 'mkdir -p files/enrollment && printf "%s" "{\"asset_tag\":\"LAB-01\"}" > files/enrollment/record.json'
+printf '%s' '{"asset_tag":"LAB-01"}' | adb shell "run-as dev.ldah.harness sh -c 'mkdir -p files/enrollment; cat > files/enrollment/record.json'"
 echo "record.json: $(adb shell run-as dev.ldah.harness cat files/enrollment/record.json 2>&1 | tr -d '\r')"
 
 say "wait for the Accessibility service to connect"
