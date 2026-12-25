@@ -62,7 +62,7 @@ jobs:
           for attempt in 1 2; do
             if ./gradlew --no-daemon :app:assembleDebug; then ok=1; break; fi
             echo "assembleDebug failed (attempt $attempt); retrying once after a transient repository error (D48)"
-            sleep 20
+            sleep 45
           done
           [ "$ok" = "1" ]
 
@@ -89,7 +89,7 @@ jobs:
           for attempt in 1 2; do
             if ./gradlew --no-daemon :app:testDebugUnitTest; then ok=1; break; fi
             echo "testDebugUnitTest failed (attempt $attempt); retrying once after a transient repository error (D48)"
-            sleep 20
+            sleep 45
           done
           [ "$ok" = "1" ]
 
