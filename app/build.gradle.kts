@@ -1,5 +1,5 @@
-// LDAH harness (app/) - skeleton only. No logic.
-// Slice 2 part B; toolchain pin per D35.
+// LDAH harness (:app module). Root build per D39: run from the repo root,
+// for example ./gradlew :app:assembleDebug.
 // AGP 9 has built-in Kotlin: do NOT apply org.jetbrains.kotlin.android.
 // KGP floor is 2.2.10; AGP 9.5.0 brings in KGP 2.2.10 at runtime. No Kotlin plugin is applied.
 // Kadb 2.1.4 is built with Kotlin 2.4.0 (metadata 2.4.0), which KGP 2.2.10 cannot read.
@@ -45,4 +45,7 @@ dependencies {
     // Conscrypt for the pairing SSLContext on Android below API 28 only (D36).
     // Explicit provider in the pairing code, never installed globally.
     implementation(libs.conscrypt.android)
+
+    // Slice 4: audit ledger unit tests.
+    testImplementation(libs.junit)
 }
