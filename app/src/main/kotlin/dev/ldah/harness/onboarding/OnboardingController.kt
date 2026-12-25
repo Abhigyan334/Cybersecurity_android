@@ -93,13 +93,36 @@ class OnboardingController(
         return outcome.ok
     }
 
-    /** Step 1: open Settings developer options via Intent. FLAG_ACTIVITY_NEW_TASK from app context. */
+    /**
+     * Step 1: open Settings developer options via Intent.
+     * The overlay window is attached first, so the app has a visible window with the
+     * SYSTEM_ALERT_WINDOW app-op and the background launch of Settings is allowed.
+     * CLEAR_TASK removes a leftover Settings screen (for example the Wireless debugging
+     * screen left open by the probe) so Developer options is the visible screen.
+     */
     private fun openDeveloperOptions(): Outcome {
-        val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        app.startActivity(intent)
+        overlay.show("LDAH setup: 1/7")
+        val base = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            .setPackage(pb.settingsPackage)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val launched = runCatching { app.startActivity(base) }
+        if (launched.isFailure && launched.exceptionOrNull() !is android.content.ActivityNotFoundException) {
+            runCatching {
+                app.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
         val shown = ui.waitFor(20_000, 400) { ui.isDeveloperOptionsScreen() }
-        if (!shown) return Outcome.fail("developer_options_not_shown", "package=${ui.activePackage()}")
+        if (!shown) {
+            val root = ui.root()
+            val preview = root?.let { ui.allTexts(it).take(4).joinToString("|") } ?: ""
+            return Outcome.fail(
+                "developer_options_not_shown",
+                "package=${ui.activePackage()} texts=$preview",
+            )
+        }
         return Outcome.ok()
     }
 

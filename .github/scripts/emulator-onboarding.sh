@@ -26,6 +26,10 @@ echo "adb shell id: $(adb shell id | tr -d '\r')"
 
 say "enable developer options, Accessibility service and the overlay app-op (D49)"
 adb shell settings put global development_settings_enabled 1
+# Start from wireless debugging OFF so onboarding step 3 exercises the switch and the Allow dialog.
+adb shell settings put global adb_wifi_enabled 0
+sleep 2
+echo "adb_wifi_enabled reset: $(adb shell settings get global adb_wifi_enabled | tr -d '\r')"
 adb shell settings put secure enabled_accessibility_services "$SVC"; echo "put enabled_accessibility_services exit: $?"
 adb shell settings put secure accessibility_enabled 1; echo "put accessibility_enabled exit: $?"
 adb shell appops set dev.ldah.harness SYSTEM_ALERT_WINDOW allow; echo "appops exit: $?"
@@ -77,6 +81,12 @@ for _ in $(seq 1 60); do
 done
 echo "--- logcat (LdahOnboarding) ---"
 adb logcat -d -s LdahOnboarding:I 2>/dev/null | tee -a "$POLL" || true
+if ! adb logcat -d -s LdahOnboarding:I 2>/dev/null | grep -q "LDAH_ONBOARD_OK"; then
+  echo "--- diagnostics: ActivityTaskManager / window state ---"
+  adb logcat -d -s ActivityTaskManager:W ActivityTaskManager:I 2>/dev/null | grep -iE "ldah|background activity|bal|settings" | tail -40 || true
+  echo "adb_wifi_enabled: $(adb shell settings get global adb_wifi_enabled | tr -d '\r')"
+  echo "foreground window: $(adb shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | tr -d '\r')"
+fi
 
 say "audit ledger written by the app"
 adb shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/onboarding-ledger.jsonl 2>/dev/null || true

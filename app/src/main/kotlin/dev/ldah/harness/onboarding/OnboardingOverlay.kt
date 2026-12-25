@@ -9,19 +9,26 @@ import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * D47.3 / D49: the onboarding progress UI is an overlay (TYPE_APPLICATION_OVERLAY),
  * never an Activity. Starting an Activity while the Settings pairing dialog is open
  * stops the pairing server on API 35.
  *
- * Not focusable and not touchable, so it never takes input from Settings.
+ * The overlay is not focusable and not touchable. A visible overlay window with the
+ * SYSTEM_ALERT_WINDOW app-op also lets the app start the Settings intent from a
+ * background thread (background activity start exemption).
  */
 class OnboardingOverlay(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
+    @Volatile
     private var view: TextView? = null
 
+    /** Adds or updates the overlay and waits until the window is attached. */
     fun show(text: String) {
+        val latch = CountDownLatch(1)
         main.post {
             try {
                 val tv = view
@@ -60,17 +67,26 @@ class OnboardingOverlay(private val context: Context) {
                 }
             } catch (t: Throwable) {
                 Log.i(OnboardingLauncher.TAG, "overlay unavailable: ${t.javaClass.simpleName}")
+            } finally {
+                latch.countDown()
             }
         }
+        latch.await(2, TimeUnit.SECONDS)
     }
 
     fun close() {
+        val latch = CountDownLatch(1)
         main.post {
-            val v = view ?: return@post
-            runCatching {
-                (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v)
+            try {
+                val v = view ?: return@post
+                runCatching {
+                    (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v)
+                }
+                view = null
+            } finally {
+                latch.countDown()
             }
-            view = null
         }
+        latch.await(1, TimeUnit.SECONDS)
     }
 }
