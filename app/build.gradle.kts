@@ -42,6 +42,9 @@ android {
 dependencies {
     // ADB client (R1, D-confirmed): Kadb pinned at 2.1.4. Apache-2.0.
     implementation(libs.kadb)
+    // Kadb.pair is suspend. Kadb declares coroutines only on its runtime classpath, so add it
+    // explicitly to make runBlocking compile-visible (D46). Same version Kadb brings in.
+    implementation(libs.kotlinx.coroutines.core)
     // Conscrypt for the pairing SSLContext on Android below API 28 only (D36).
     // Explicit provider in the pairing code, never installed globally.
     implementation(libs.conscrypt.android)

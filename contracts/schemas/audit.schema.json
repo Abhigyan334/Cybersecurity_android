@@ -113,7 +113,11 @@
         "helper_session_started",
         "helper_call_accepted",
         "helper_call_rejected",
-        "helper_session_ended"
+        "helper_session_ended",
+        "pairing_attempted",
+        "pairing_succeeded",
+        "pairing_failed",
+        "shell_verified"
       ]
     },
     "action": {

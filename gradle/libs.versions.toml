@@ -6,6 +6,8 @@ agp = "9.5.0"
 kadb = "2.1.4"
 conscrypt = "2.5.2"
 junit = "4.13.2"
+# Coroutines for Kadb.pair (suspend). Kadb brings 1.11.0 at runtime only; this makes it compile-visible.
+coroutines = "1.11.0"
 # D42 rung 1c: Robolectric runner. Test-only.
 robolectric = "4.18.1"
 # AGP 9 has built-in Kotlin and a runtime dependency on KGP 2.2.10 (floor).
@@ -18,6 +20,8 @@ conscrypt-android = { module = "org.conscrypt:conscrypt-android", version.ref = 
 # Local JVM unit tests (slice 4 audit ledger).
 junit = { module = "junit:junit", version.ref = "junit" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+# Kotlinx coroutines (runBlocking for the suspend Kadb.pair call).
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

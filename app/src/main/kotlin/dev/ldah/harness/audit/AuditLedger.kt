@@ -11,8 +11,16 @@ package dev.ldah.harness.audit
 class AuditLedger(
     private val sink: AuditRowSink,
     private val signer: OriginSigner = NoopOriginSigner(),
+    initialRows: List<JsonValue.Obj> = emptyList(),
 ) {
-    private val entries = ArrayList<JsonValue.Obj>()
+    private val entries = ArrayList(initialRows)
+
+    init {
+        if (initialRows.isNotEmpty()) {
+            val check = AuditChain.verify(initialRows)
+            require(check.valid) { "cannot resume ledger: ${check.reason} at seq ${check.brokenAtSeq}" }
+        }
+    }
 
     /** Number of appended rows. */
     val size: Int
