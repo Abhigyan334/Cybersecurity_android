@@ -1461,6 +1461,9 @@ async function handleCampaignCommand(
   const command = action === "hold" ? "campaign.hold" : "campaign.resume";
   const params: Record<string, Json> = {};
   const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
+  // D68 A: hold ends the open controller session on the relay side before the command is sent,
+  // so the relay session_ended row records reason campaign_held (not the later tunnel close).
+  if (action === "hold" && device.session) closeSessionRelay(device, "campaign_held");
   const commandId = sendSignedCommand(
     device,
     command,
@@ -1478,8 +1481,7 @@ async function handleCampaignCommand(
   if (outcome.status === "ok") {
     if (action === "hold") {
       // D68 A: the hold ends the open controller session and stops tunnel opens on the relay side too.
-      if (device.session) closeSessionRelay(device, "campaign_held");
-      else stopScrcpyWatch(device, "campaign_held");
+      stopScrcpyWatch(device, "campaign_held");
     }
     logRow({
       event_type: action === "hold" ? "hold_campaign" : "resume_campaign",

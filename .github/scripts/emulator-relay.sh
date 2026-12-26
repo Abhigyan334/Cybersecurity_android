@@ -805,11 +805,7 @@ if [ -n "$UNINSTALL_PKG" ]; then
     sleep 2
     if $ADB shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$UNINSTALL_PKG"; then UNINSTALL_RESTORE_OK=1; fi
     echo "package restored with cmd package install-existing: $UNINSTALL_RESTORE_OK"
-    # D66 A: a revoked seat token is rejected immediately.
-    node relay/dist/seats.js --seats "$SEATS" revoke --seat-id "$SEAT_B_ID" > artifacts/seat-b-revoked.json
-    REVOKED_CODE="$(curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $APPROVER_B_TOKEN" "https://127.0.0.1:$RELAY_PORT/v1/devices" || true)"
-    echo "revoked seat B token http=$REVOKED_CODE"
-    if [ "$REVOKED_CODE" = "401" ]; then SEAT_REVOKE_OK=1; fi
+    # D66 A (revoke moved after D68 release so approver B can still approve the release):
   fi
   # D66 C negative: a signed app.uninstall without two approval_refs is rejected by the harness.
   if [ -n "$DEVICE_ID" ]; then
@@ -857,7 +853,7 @@ if [ -n "$CTL_TUNNEL_PORT" ] && [ -x "$WSSW_ADB" ] && [ -n "$DEVICE_ID" ]; then
   OPENED_BEFORE="$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || true)"
   ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" connect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
   for _ in $(seq 1 40); do
-    if [ "$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || echo 0)" -gt "${OPENED_BEFORE:-0}" ]; then break; fi
+    if [ "$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || true)" -gt "${OPENED_BEFORE:-0}" ]; then break; fi
     sleep 0.5
   done
   HOLD_START="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -X POST "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/sessions" || true)"
@@ -879,7 +875,7 @@ if [ -n "$CTL_TUNNEL_PORT" ] && [ -x "$WSSW_ADB" ] && [ -n "$DEVICE_ID" ]; then
     BEFORE_DENY="$(grep -c '^RELAY_TUNNEL_DENIED ' "$RELAY_STDOUT" 2>/dev/null || true)"
     ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" connect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
     for _ in $(seq 1 20); do
-      if [ "$(grep -c '^RELAY_TUNNEL_DENIED ' "$RELAY_STDOUT" 2>/dev/null || echo 0)" -gt "${BEFORE_DENY:-0}" ]; then break; fi
+      if [ "$(grep -c '^RELAY_TUNNEL_DENIED ' "$RELAY_STDOUT" 2>/dev/null || true)" -gt "${BEFORE_DENY:-0}" ]; then break; fi
       sleep 0.5
     done
     if grep -q '^RELAY_TUNNEL_DENIED .*error_code=campaign_held' "$RELAY_STDOUT" 2>/dev/null; then HOLD_DENIED_OK=1; fi
@@ -893,7 +889,7 @@ if [ -n "$CTL_TUNNEL_PORT" ] && [ -x "$WSSW_ADB" ] && [ -n "$DEVICE_ID" ]; then
     OPENED_BEFORE="$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || true)"
     ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" connect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
     for _ in $(seq 1 40); do
-      if [ "$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || echo 0)" -gt "${OPENED_BEFORE:-0}" ]; then break; fi
+      if [ "$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || true)" -gt "${OPENED_BEFORE:-0}" ]; then break; fi
       sleep 0.5
     done
     RESUME_START="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -X POST "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/sessions" || true)"
@@ -993,6 +989,7 @@ PY
       if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q 'LDAH_RELEASE_CODE_REJECTED'; then break; fi
       sleep 0.5
     done
+    sleep 1
     settings_dump > artifacts/release-settings-wrong.xml
     echo "settings after wrong code: $(grep -o 'RESULT=[^<]*' artifacts/release-settings-wrong.xml 2>/dev/null | head -1)"
     if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q 'LDAH_RELEASE_CODE_REJECTED reason=wrong_code' && grep -q 'RESULT=wrong code' artifacts/release-settings-wrong.xml 2>/dev/null; then RELEASE_WRONG_OK=1; fi
@@ -1038,6 +1035,14 @@ else
   RELEASE_REQ="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -X POST "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/release" || true)"
   echo "release request response: $RELEASE_REQ"
   printf '%s' "$RELEASE_REQ" > artifacts/release-request.json
+fi
+
+say "D66 A: revoked seat token is rejected immediately (after the release approvals)"
+if [ -n "$SEAT_B_ID" ] && [ -n "$APPROVER_B_TOKEN" ]; then
+  node relay/dist/seats.js --seats "$SEATS" revoke --seat-id "$SEAT_B_ID" > artifacts/seat-b-revoked.json 2>/dev/null || true
+  REVOKED_CODE="$(curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $APPROVER_B_TOKEN" "https://127.0.0.1:$RELAY_PORT/v1/devices" || true)"
+  echo "revoked seat B token http=$REVOKED_CODE"
+  if [ "$REVOKED_CODE" = "401" ]; then SEAT_REVOKE_OK=1; fi
 fi
 
 say "Slice 11: pull the ledger and verify sessions + scrcpy rows off-device"
