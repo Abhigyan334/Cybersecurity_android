@@ -1,6 +1,6 @@
 # relay
 
-LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11, D62/D63 Slice 12). Node + TypeScript, zero runtime dependencies. Not part of the Android build.
+LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11, D62/D63 Slice 12, D66 Slice 13). Node + TypeScript, zero runtime dependencies. Not part of the Android build.
 
 - `src/main.ts`: wss server, device registration (optional `display: {w, h}`), signed
   commands (Ed25519), one local TCP tunnel listener per registered device
@@ -8,7 +8,7 @@ LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11, D62/D63 Slice 12).
   `adb_tunnel_closed`), registry map that keeps offline devices (`online: false`,
   `last_seen`) for the controller device list.
   - Operator API on the same HTTPS server: `POST /v1/devices/{device_id}/commands`
-    (`Authorization: Bearer <operator token>`, body `{"family":"input","action":"tap|swipe|key","args":{...}}`)
+    (`Authorization: Bearer <seat token>`, body `{"family":"input","action":"tap|swipe|key","args":{...}}`; D66: the static `--operator-token` is gone, every request authenticates a seat from `--seats <file>`).
     signs an `input.*` envelope, pushes it down the device channel and waits for the
     harness result. Inside an open session the command carries the session id.
   - Controller API: `GET /v1/devices`; `POST /v1/devices/{id}/sessions` signs
@@ -18,10 +18,12 @@ LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11, D62/D63 Slice 12).
     `session_already_open`; `DELETE /v1/devices/{id}/sessions/{session_id}` signs
     `session.end` (`{"reason":"controller_closed"}`), `404 session_not_found`, `502` when
     the device result is not ok.
-  -     Controller page at `GET /`, `/controller.js`, `/controller.css` (no auth; token box,
+  -     Controller page at `GET /`, `/controller.js`, `/controller.css` (no auth; seat token box,
     token in `sessionStorage`): device list, Tools panel (D63: state block, searchable app
-    list with Force stop / Clear data / Enable / Disable / Grant CAMERA / Revoke CAMERA,
-    last command result), session chip (device, elapsed, End session, last result),
+    list with Force stop / Clear data / Enable / Disable / Grant CAMERA / Revoke CAMERA and
+    D66 Uninstall; last command result), Pending approvals screen (D66: list from
+    `GET /v1/approvals`, Approve / Deny per pending request -> `POST /v1/approvals/{id}/decisions`),
+    session chip (device, elapsed, End session, last result),
     ws-scrcpy embed iframe, touch overlay (tap < 8 px move, else swipe).
     CSP `frame-src` allows the `--wssw-origin` origin; `frame-ancestors 'none'`.
   - Relay-side scrcpy observation: while a session is open, polls the bundled adb
@@ -32,8 +34,10 @@ LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11, D62/D63 Slice 12).
     session, options_hash from the observed argv).
   - Heartbeat timeout loop checks only online channels; offline registry records stay in
     the list without timing out.
-- `src/commands.ts`: operator request validation (`validateOperatorCommand`: families `input`, `state`, `app`, `perm` -> `input.*`, `state.get`, `app.list`, `app.action`, `perm.action`; wire families `input_automation`, `state_inventory`, `app_management`) and the D28 options hash. Package and permission names must be dotted identifiers; unsafe names are rejected with 400 `invalid_request`. `command_result.data` carries the D63 payload (state fields, app list); the HTTP response includes `data`.
+- `src/commands.ts`: operator request validation (`validateOperatorCommand`: families `input`, `state`, `app`, `perm` -> `input.*`, `state.get`, `app.list`, `app.action`, `perm.action`, and D66 `app.uninstall` -> plan `{command: app.uninstall, wireFamily: app_management, destructive: uninstall_enrolled_app}`; wire families `input_automation`, `state_inventory`, `app_management`) and the D28 options hash. Package and permission names must be dotted identifiers; unsafe names are rejected with 400 `invalid_request`. `command_result.data` carries the D63 payload (state fields, app list); the HTTP response includes `data`.
   - D62: when the device channel or tunnel is gone during an open session the relay signs `session.end` with reason `device_disconnected` so the harness writes `session_ended` (`RELAY_SESSION_DISCONNECT_END`).
+- `src/seats.ts` (D66 A): seat registry file `{seats: [...]}` with `token_sha256` only (never the token). Token format `<token_id>.<secret>`. CLI: `node dist/seats.js --seats seats.json create --name <name> --operator-id <id> --role operator|approver`, `revoke --seat-id <id>`, `list`. The relay reloads the file when its mtime changes, so revocation is immediate.
+- `src/approvals.ts` (D66 B): approval requests for D8 destructive actions (`app.uninstall` -> `uninstall_enrolled_app`), two distinct approver seats required, requester self-approval forbidden, 15 min TTL. Approval endpoints: `GET /v1/approvals`, `POST /v1/approvals/{id}/decisions {decision: granted|denied, note?}`. `POST .../commands` with `app/uninstall` returns `202 {status: pending, approval_id, required_approvals: 2, ...}` and sends nothing to the device; the second grant pushes the signed `app.uninstall` with two `approval_refs`. CI-only `--test-hooks` adds `POST /v1/devices/{id}/_test/unapproved-uninstall {package}` (no `approval_refs`) for the harness negative check.
 - `src/scrcpy.ts`: `ps` parsing for scrcpy-server, scrcpy and session options hashes,
   display validation, scrcpy params.
 - `src/ws.ts`: minimal RFC 6455 server connection.
@@ -48,19 +52,38 @@ Run:
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
       -keyout key.pem -out cert.pem -days 2 -subj "/CN=ldah-relay-ci" \
       -addext "subjectAltName=IP:10.0.2.2,IP:127.0.0.1,DNS:localhost"
+    node dist/seats.js --seats seats.json create --name "Requester A" --operator-id op-a --role operator
+    node dist/seats.js --seats seats.json create --name "Approver B" --operator-id op-b --role approver
     node dist/main.js --port 8443 --cert cert.pem --key key.pem --log relay-log.jsonl \
-      --operator-token <token> --wssw-origin https://127.0.0.1:8444 \
+      --seats seats.json --wssw-origin https://127.0.0.1:8444 \
       --adb-bin <path-to-adb> --adb-server-port 5038
+
+    # optional CI-only negative hook: add --test-hooks
 
 The relay prints `RELAY_SPKI_PIN`, `RELAY_PUBKEY`, `RELAY_READY`, `RELAY_DEVICE_REGISTERED`,
 `RELAY_TUNNEL_PORT`, `RELAY_TUNNEL_OPENED`, `RELAY_TUNNEL_CLOSED`, `RELAY_OPERATOR_COMMAND`,
 `RELAY_OPERATOR_RESULT`, `RELAY_SESSION_STARTED`, `RELAY_SESSION_ENDED`,
 `RELAY_SESSION_DISCONNECT_END`,
 `RELAY_SCRCPY_POLL_START`, `RELAY_SCRCPY_SERVER_STARTED`, `RELAY_SCRCPY_SERVER_STOPPED`,
-`RELAY_SCRCPY_POLL_STOP`. The operator token is a static per-run token (temporary; seat
-identity later). See `contracts/README.md` (Slice 8 to Slice 12) for the wire protocol.
+`RELAY_SCRCPY_POLL_STOP`, `RELAY_SEATS_LOADED`, `RELAY_SEAT_AUTH_REJECTED`,
+`RELAY_APPROVAL_REQUESTED`, `RELAY_APPROVAL_GRANTED`, `RELAY_APPROVAL_DENIED`,
+`RELAY_APPROVAL_DECISION_REJECTED`, `RELAY_APPROVED_COMMAND_SENT`,
+`RELAY_APPROVED_COMMAND_RESULT`, `RELAY_TEST_UNAPPROVED_UNINSTALL`.
+Auth uses per-seat tokens from the seat file (D66 A). See `contracts/README.md`
+(Slice 8 to Slice 13) for the wire protocol and the approval flow.
 
 CI result (run 51913996358): `state.get` / `app.list` / `app.action` / `perm.action`
 returned their `data` payloads, the Tools panel showed the state block and 243 apps with
 the search filter, and a dropped tunnel produced `RELAY_SESSION_DISCONNECT_END` +
 `RELAY_SESSION_ENDED ... reason=device_disconnected`.
+
+D66 CI result (run 51919133543): three seats from `artifacts/seats.json` (hashes only);
+the Tools panel Uninstall button posted `app.uninstall` -> `202` pending approval
+`8d6daf23-31d6-4c26-a39f-030008a72c41` and the Pending approvals screen listed it; seat A
+self-approval `403 self_approval_forbidden`; seat B `200` pending (1 of 2); seat C `200`
+granted with `command_status: ok`, two distinct `approval_refs`, and `com.android.camera2`
+gone from `pm list packages` (restored afterwards); revoked seat token `401`; the
+`--test-hooks` unapproved uninstall returned `denied approval_required`; the ledger verified
+`approval_requested` -> two `approval_granted` -> `command_received`/`command_finished`
+`app.uninstall` with `destructive_action: uninstall_enrolled_app` and the
+`approval_required` `command_rejected` row.
