@@ -88,6 +88,23 @@ UNINSTALL_GONE_OK=0
 UNINSTALL_RESTORE_OK=0
 SEAT_REVOKE_OK=0
 UNAPPROVED_OK=0
+# D68: campaign lifecycle and D13 release flow.
+RELEASE_APPROVAL_ID=""
+HOLD_OK=0
+HOLD_SESSION_ENDED_OK=0
+HOLD_DENIED_OK=0
+RESUME_OK=0
+RESUME_SESSION_OK=0
+HOLD_SESSION_ID=""
+RELEASE_APPROVAL_B_OK=0
+RELEASE_APPROVAL_C_OK=0
+RELEASE_CODE_SHOWN_OK=0
+RELEASE_WRONG_OK=0
+RELEASE_STILL_ENROLLED_OK=0
+RELEASE_DONE_OK=0
+RELEASE_UNENROLLED_OK=0
+RELEASE_DENIED_OK=0
+RELEASE_EFFECTS_OK=0
 
 say() { echo; echo "=== $* ==="; }
 
@@ -640,6 +657,9 @@ if [ -n "$CTL_TUNNEL_PORT" ] && [ -f "$WSSW_DIR/dist/index.js" ]; then
   # D66: approval request opened from the Tools panel Uninstall button (202 pending).
   APPROVAL_ID="$(python3 -c 'import json; print(json.load(open("artifacts/controller-driver.json")).get("approvalId") or "")' 2>/dev/null || true)"
   echo "controller approval request id: ${APPROVAL_ID:-none}"
+  # D68: release request opened from the controller "Request release" button.
+  RELEASE_APPROVAL_ID="$(python3 -c 'import json; print(json.load(open("artifacts/controller-driver.json")).get("releaseApprovalId") or "")' 2>/dev/null || true)"
+  echo "controller release request id: ${RELEASE_APPROVAL_ID:-none}"
   say "Slice 11: bundled adb disconnect -> controller-stream tunnel closes; ledger pull"
   CLOSED_BEFORE="$(grep -c '^RELAY_TUNNEL_CLOSED ' "$RELAY_STDOUT" 2>/dev/null || true)"
   ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" disconnect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
@@ -832,6 +852,194 @@ if [ -n "$CTL_TUNNEL_PORT" ] && [ -x "$WSSW_ADB" ]; then
   fi
 fi
 
+say "D68 (Slice 14): hold_campaign -> sessions end, tunnel opens denied -> resume_campaign -> sessions come back"
+if [ -n "$CTL_TUNNEL_PORT" ] && [ -x "$WSSW_ADB" ] && [ -n "$DEVICE_ID" ]; then
+  OPENED_BEFORE="$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || true)"
+  ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" connect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
+  for _ in $(seq 1 40); do
+    if [ "$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || echo 0)" -gt "${OPENED_BEFORE:-0}" ]; then break; fi
+    sleep 0.5
+  done
+  HOLD_START="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -X POST "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/sessions" || true)"
+  echo "pre-hold session start response: $HOLD_START"
+  HOLD_SESSION_ID="$(printf '%s' "$HOLD_START" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("session_id",""))' 2>/dev/null || true)"
+  sleep 1
+  if [ -n "$HOLD_SESSION_ID" ]; then
+    HOLD_CODE="$(curl -sk -o artifacts/campaign-hold.json -w '%{http_code}' -H "Authorization: Bearer $OP_TOKEN" -X POST "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/campaign/hold" || true)"
+    echo "hold_campaign http=$HOLD_CODE body=$(cat artifacts/campaign-hold.json 2>/dev/null || true)"
+    if grep -q '"status":"ok"' artifacts/campaign-hold.json 2>/dev/null && grep -q '"campaign_state":"hold"' artifacts/campaign-hold.json 2>/dev/null; then HOLD_OK=1; fi
+    for _ in $(seq 1 30); do
+      if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q 'LDAH_CAMPAIGN_HELD'; then break; fi
+      sleep 0.5
+    done
+    echo "harness logcat after hold: $($ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_CAMPAIGN_HELD|LDAH_SESSION_ENDED' | tail -4 | tr '\n' ' ')"
+    if grep -q "^RELAY_SESSION_ENDED device_id=$DEVICE_ID session_id=$HOLD_SESSION_ID .*reason=campaign_held" "$RELAY_STDOUT" 2>/dev/null; then HOLD_SESSION_ENDED_OK=1; fi
+    echo "session ended on hold: $HOLD_SESSION_ENDED_OK"
+    # Tunnel opens are refused while held (campaign_held).
+    BEFORE_DENY="$(grep -c '^RELAY_TUNNEL_DENIED ' "$RELAY_STDOUT" 2>/dev/null || true)"
+    ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" connect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
+    for _ in $(seq 1 20); do
+      if [ "$(grep -c '^RELAY_TUNNEL_DENIED ' "$RELAY_STDOUT" 2>/dev/null || echo 0)" -gt "${BEFORE_DENY:-0}" ]; then break; fi
+      sleep 0.5
+    done
+    if grep -q '^RELAY_TUNNEL_DENIED .*error_code=campaign_held' "$RELAY_STDOUT" 2>/dev/null; then HOLD_DENIED_OK=1; fi
+    echo "tunnel open during hold denied with campaign_held: $HOLD_DENIED_OK ($(grep '^RELAY_TUNNEL_DENIED ' "$RELAY_STDOUT" 2>/dev/null | tail -1))"
+    ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" disconnect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
+    sleep 1
+    RESUME_CODE="$(curl -sk -o artifacts/campaign-resume.json -w '%{http_code}' -H "Authorization: Bearer $OP_TOKEN" -X POST "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/campaign/resume" || true)"
+    echo "resume_campaign http=$RESUME_CODE body=$(cat artifacts/campaign-resume.json 2>/dev/null || true)"
+    if grep -q '"status":"ok"' artifacts/campaign-resume.json 2>/dev/null && grep -q '"campaign_state":"active"' artifacts/campaign-resume.json 2>/dev/null; then RESUME_OK=1; fi
+    sleep 1
+    OPENED_BEFORE="$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || true)"
+    ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" connect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
+    for _ in $(seq 1 40); do
+      if [ "$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || echo 0)" -gt "${OPENED_BEFORE:-0}" ]; then break; fi
+      sleep 0.5
+    done
+    RESUME_START="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -X POST "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/sessions" || true)"
+    echo "post-resume session start response: $RESUME_START"
+    RESUME_SESSION_ID="$(printf '%s' "$RESUME_START" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("session_id",""))' 2>/dev/null || true)"
+    if [ -n "$RESUME_SESSION_ID" ]; then
+      RESUME_SESSION_OK=1
+      curl -sk -o /dev/null -H "Authorization: Bearer $OP_TOKEN" -X DELETE "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/sessions/$RESUME_SESSION_ID" || true
+      sleep 1
+    fi
+    ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" disconnect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
+    for _ in $(seq 1 30); do
+      if grep -q "^RELAY_SESSION_ENDED device_id=$DEVICE_ID session_id=$RESUME_SESSION_ID " "$RELAY_STDOUT" 2>/dev/null; then break; fi
+      sleep 0.5
+    done
+    sleep 1
+  fi
+fi
+
+say "D68 (Slice 14): D13 release - two approvals -> 6-digit code -> typed into the harness Settings screen"
+# uiautomator dump helper for the harness Settings screen (D68 B).
+settings_dump() {
+  $ADB shell uiautomator dump /sdcard/ldah-settings.xml >/dev/null 2>&1 || true
+  $ADB shell cat /sdcard/ldah-settings.xml 2>/dev/null | tr -d '\r' || true
+}
+settings_pick() { # label -> x y on one line
+  local target x y
+  target="$(python3 tools/relay/ui.py pick artifacts/release-settings.xml "$1" 2>/dev/null || true)"
+  x="$(printf '%s' "$target" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("x",""))' 2>/dev/null || true)"
+  y="$(printf '%s' "$target" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("y",""))' 2>/dev/null || true)"
+  echo "$x $y"
+}
+settings_open() {
+  $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias >/dev/null 2>&1 || true
+  for _ in $(seq 1 20); do
+    settings_dump > artifacts/release-settings.xml
+    if grep -q 'release_code_input' artifacts/release-settings.xml 2>/dev/null; then return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+settings_submit() { # digits (never echoes the digits)
+  settings_open || true
+  settings_dump > artifacts/release-settings.xml
+  read -r SX SY <<< "$(settings_pick release_code_input)"
+  if [ -n "${SX:-}" ] && [ -n "${SY:-}" ]; then
+    $ADB shell input tap "$SX" "$SY" >/dev/null 2>&1 || true
+    sleep 0.5
+  fi
+  $ADB shell input text "$1" >/dev/null 2>&1 || true
+  sleep 0.7
+  settings_dump > artifacts/release-settings.xml
+  read -r SX SY <<< "$(settings_pick release_code_submit)"
+  if [ -n "${SX:-}" ] && [ -n "${SY:-}" ]; then
+    $ADB shell input tap "$SX" "$SY" >/dev/null 2>&1 || true
+  fi
+}
+RELEASE_CODE=""
+if [ -n "$RELEASE_APPROVAL_ID" ]; then
+  RELEASE_B_CODE="$(approval_decision "$APPROVER_B_TOKEN" "$RELEASE_APPROVAL_ID" granted artifacts/release-approval-b.json)"
+  echo "release approval seat B http=$RELEASE_B_CODE body=$(cat artifacts/release-approval-b.json 2>/dev/null || true)"
+  if [ "$RELEASE_B_CODE" = "200" ] && grep -q '"status":"pending"' artifacts/release-approval-b.json 2>/dev/null && ! grep -q '"release_code":"[0-9]' artifacts/release-approval-b.json 2>/dev/null; then RELEASE_APPROVAL_B_OK=1; fi
+  RELEASE_C_CODE="$(approval_decision "$APPROVER_C_TOKEN" "$RELEASE_APPROVAL_ID" granted artifacts/release-approval-c.json)"
+  echo "release approval seat C http=$RELEASE_C_CODE granted=$(grep -c '"status":"granted"' artifacts/release-approval-c.json 2>/dev/null || true) code_present=$(grep -c '"release_code":"[0-9]' artifacts/release-approval-c.json 2>/dev/null || true)"
+  RELEASE_CODE="$(python3 -c 'import json; print(json.load(open("artifacts/release-approval-c.json")).get("release_code") or "")' 2>/dev/null || true)"
+  if [ "$RELEASE_C_CODE" = "200" ] && grep -q '"status":"granted"' artifacts/release-approval-c.json 2>/dev/null && printf '%s' "$RELEASE_CODE" | grep -qE '^[0-9]{6}$'; then RELEASE_APPROVAL_C_OK=1; fi
+  # The operator (requester) approvals view must not contain the code; the approver view does.
+  curl -sk -H "Authorization: Bearer $OP_TOKEN" "https://127.0.0.1:$RELAY_PORT/v1/approvals" -o artifacts/approvals-after-release.json || true
+  curl -sk -H "Authorization: Bearer $APPROVER_C_TOKEN" "https://127.0.0.1:$RELAY_PORT/v1/approvals" -o artifacts/approvals-approver-view.json || true
+  if ! grep -q '"release_code":"[0-9]' artifacts/approvals-after-release.json 2>/dev/null && grep -q '"release_code":"[0-9]' artifacts/approvals-approver-view.json 2>/dev/null; then RELEASE_CODE_SHOWN_OK=1; fi
+  echo "release code shown to approvers only: $RELEASE_CODE_SHOWN_OK"
+  # Do not keep the plaintext code in artifacts or logs.
+  python3 - <<'PY' 2>/dev/null || true
+import json
+for p in ("artifacts/release-approval-c.json", "artifacts/approvals-approver-view.json"):
+    try:
+        d = json.load(open(p))
+        for a in d.get("approvals", []):
+            if a.get("release_code"):
+                a["release_code"] = "REDACTED"
+        if d.get("release_code"):
+            d["release_code"] = "REDACTED"
+        json.dump(d, open(p, "w"))
+    except Exception:
+        pass
+PY
+  for _ in $(seq 1 30); do
+    if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q 'LDAH_RELEASE_CHALLENGE'; then break; fi
+    sleep 0.5
+  done
+  echo "harness logcat after release challenge: $($ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_RELEASE_CHALLENGE|LDAH_RELEASE_REQUESTED' | tail -3 | tr '\n' ' ')"
+  if printf '%s' "$RELEASE_CODE" | grep -qE '^[0-9]{6}$'; then
+    # Wrong code path: one attempt, audited and counted, no release.
+    WRONG_CODE="000000"; [ "$RELEASE_CODE" = "000000" ] && WRONG_CODE="111111"
+    settings_submit "$WRONG_CODE"
+    for _ in $(seq 1 30); do
+      if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q 'LDAH_RELEASE_CODE_REJECTED'; then break; fi
+      sleep 0.5
+    done
+    settings_dump > artifacts/release-settings-wrong.xml
+    echo "settings after wrong code: $(grep -o 'RESULT=[^<]*' artifacts/release-settings-wrong.xml 2>/dev/null | head -1)"
+    if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q 'LDAH_RELEASE_CODE_REJECTED reason=wrong_code' && grep -q 'RESULT=wrong code' artifacts/release-settings-wrong.xml 2>/dev/null; then RELEASE_WRONG_OK=1; fi
+    if $ADB shell run-as dev.ldah.harness cat files/enrollment/record.json >/dev/null 2>&1; then RELEASE_STILL_ENROLLED_OK=1; fi
+    echo "wrong code audited and still enrolled: wrong=$RELEASE_WRONG_OK enrolled=$RELEASE_STILL_ENROLLED_OK"
+    # Correct code: typed into the Settings screen -> release effect set.
+    settings_submit "$RELEASE_CODE"
+    for _ in $(seq 1 60); do
+      if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q 'LDAH_RELEASE_COMPLETED'; then break; fi
+      sleep 0.5
+    done
+    sleep 1
+    settings_dump > artifacts/release-settings.xml
+    echo "settings after correct code: $(grep -o 'RESULT=[^<]*' artifacts/release-settings.xml 2>/dev/null | head -1) status=$(grep -o 'enrollment: [A-Z_]*[^<]*' artifacts/release-settings.xml 2>/dev/null | head -1)"
+    if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q 'LDAH_RELEASE_COMPLETED' && grep -q 'RESULT=released' artifacts/release-settings.xml 2>/dev/null; then RELEASE_DONE_OK=1; fi
+    if $ADB shell run-as dev.ldah.harness ls files/enrollment/record.json >/dev/null 2>&1; then RELEASE_UNENROLLED_OK=0; else RELEASE_UNENROLLED_OK=1; fi
+    echo "enrollment record gone (UNENROLLED): $RELEASE_UNENROLLED_OK"
+    # Release effects observed off-device.
+    ACCESSIBILITY_AFTER="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
+    ADMIN_AFTER="$($ADB shell dpm list-active-admins 2>/dev/null | tr -d '\r' | grep -c 'dev.ldah.harness' || true)"
+    {
+      echo "enrollment_record_present=$([ "$RELEASE_UNENROLLED_OK" = "1" ] && echo no || echo yes)"
+      echo "enabled_accessibility_services=${ACCESSIBILITY_AFTER:-<empty>}"
+      echo "device_admin_entries=${ADMIN_AFTER:-0}"
+      echo "harness_logcat=$($ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_RELEASE_EFFECT|LDAH_RELEASE_COMPLETED' | tail -10 | tr '\n' ' ')"
+    } > artifacts/release-state.txt 2>&1 || true
+    cat artifacts/release-state.txt 2>/dev/null || true
+    if ! printf '%s' "$ACCESSIBILITY_AFTER" | grep -q 'dev.ldah.harness'; then RELEASE_EFFECTS_OK=1; fi
+    # After release every family except enrollment is denied (harness campaign_released).
+    sleep 1
+    POST_RELEASE_RESP="$(post_tool '{"family":"state","action":"get","args":{}}')"
+    echo "post-release state.get response: $POST_RELEASE_RESP"
+    printf '%s' "$POST_RELEASE_RESP" > artifacts/post-release-denied.json
+    case "$POST_RELEASE_RESP" in
+      *'"status":"denied"'*) case "$POST_RELEASE_RESP" in *'"error_code":"campaign_released"'*) RELEASE_DENIED_OK=1 ;; esac ;;
+    esac
+    echo "post-release command denied: $RELEASE_DENIED_OK"
+  else
+    echo "release code was not shown to the approver; release stage skipped"
+  fi
+else
+  echo "controller returned no release approval id; opening the release request by API"
+  RELEASE_REQ="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -X POST "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/release" || true)"
+  echo "release request response: $RELEASE_REQ"
+  printf '%s' "$RELEASE_REQ" > artifacts/release-request.json
+fi
+
 say "Slice 11: pull the ledger and verify sessions + scrcpy rows off-device"
 sleep 1
 $ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/relay-ledger.jsonl 2>/dev/null || true
@@ -852,6 +1060,8 @@ if [ -s artifacts/relay-ledger.jsonl ]; then
   [ -n "$REVOKE_CMD_ID" ] && VERIFY_ARGS+=(--expect-tool-command "$REVOKE_CMD_ID")
   [ -n "$UNINSTALL_PKG" ] && VERIFY_ARGS+=(--expect-approval-flow "$UNINSTALL_PKG")
   [ "$UNAPPROVED_OK" = "1" ] && VERIFY_ARGS+=(--expect-unapproved-rejection)
+  [ "$HOLD_OK" = "1" ] && [ "$RESUME_OK" = "1" ] && VERIFY_ARGS+=(--expect-campaign-lifecycle)
+  [ "$RELEASE_DONE_OK" = "1" ] && VERIFY_ARGS+=(--expect-release)
   if python3 .github/scripts/verify_ledger.py "${VERIFY_ARGS[@]}"; then
     VERIFIED=1
   else
@@ -1031,6 +1241,21 @@ if [ "$SEAT_REVOKE_OK" = "1" ]; then
   echo "RESULT: revoked seat token rejected immediately (HTTP 401) (D66)"
 else
   echo "RESULT: FAIL revoked seat token was not rejected immediately (D66)"; OK=0
+fi
+if [ "$HOLD_OK" = "1" ] && [ "$HOLD_SESSION_ENDED_OK" = "1" ] && [ "$HOLD_DENIED_OK" = "1" ] && [ "$RESUME_OK" = "1" ] && [ "$RESUME_SESSION_OK" = "1" ]; then
+  echo "RESULT: hold_campaign ended the session and refused tunnel opens (campaign_held); resume_campaign brought sessions back and wrote hold_campaign / resume_campaign rows (D68)"
+else
+  echo "RESULT: FAIL campaign hold/resume (hold=$HOLD_OK ended=$HOLD_SESSION_ENDED_OK denied=$HOLD_DENIED_OK resume=$RESUME_OK session=$RESUME_SESSION_OK) (D68)"; OK=0
+fi
+if [ "$RELEASE_APPROVAL_B_OK" = "1" ] && [ "$RELEASE_APPROVAL_C_OK" = "1" ] && [ "$RELEASE_CODE_SHOWN_OK" = "1" ] && [ "$RELEASE_WRONG_OK" = "1" ] && [ "$RELEASE_STILL_ENROLLED_OK" = "1" ] && [ "$RELEASE_DONE_OK" = "1" ] && [ "$RELEASE_UNENROLLED_OK" = "1" ] && [ "$RELEASE_DENIED_OK" = "1" ]; then
+  echo "RESULT: D13 release: two approvals -> 6-digit code shown to approvers only; wrong code audited and still enrolled; correct code typed on the harness Settings screen released the device (UNENROLLED, campaign_ended, release_code_entered; commands denied campaign_released) (D68)"
+else
+  echo "RESULT: FAIL D13 release flow (b=$RELEASE_APPROVAL_B_OK c=$RELEASE_APPROVAL_C_OK shown=$RELEASE_CODE_SHOWN_OK wrong=$RELEASE_WRONG_OK enrolled=$RELEASE_STILL_ENROLLED_OK done=$RELEASE_DONE_OK unenrolled=$RELEASE_UNENROLLED_OK denied=$RELEASE_DENIED_OK effects=$RELEASE_EFFECTS_OK) (D68)"; OK=0
+fi
+if [ "$RELEASE_EFFECTS_OK" = "1" ]; then
+  echo "RESULT: release effects: harness accessibility service disabled after release (see artifacts/release-state.txt) (D68)"
+else
+  echo "RESULT: WARN release effects check did not observe the accessibility service disabled (D68; see artifacts/release-state.txt)"
 fi
 echo "RESULT: backgrounded 45 s: disconnect_count ${BG_DISC_BEFORE:-?} -> ${BG_DISC_AFTER:-?} (D62; artifacts/relay-background.txt)"
 if [ "$UI_CHANGED" = "1" ] && [ -n "$INPUT_CMD_ID" ]; then

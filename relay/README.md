@@ -1,6 +1,6 @@
 # relay
 
-LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11, D62/D63 Slice 12, D66 Slice 13). Node + TypeScript, zero runtime dependencies. Not part of the Android build.
+LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11, D62/D63 Slice 12, D66 Slice 13, D67/D68 Slice 14). Node + TypeScript, zero runtime dependencies. Not part of the Android build.
 
 - `src/main.ts`: wss server, device registration (optional `display: {w, h}`), signed
   commands (Ed25519), one local TCP tunnel listener per registered device
@@ -37,7 +37,9 @@ LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11, D62/D63 Slice 12, 
 - `src/commands.ts`: operator request validation (`validateOperatorCommand`: families `input`, `state`, `app`, `perm` -> `input.*`, `state.get`, `app.list`, `app.action`, `perm.action`, and D66 `app.uninstall` -> plan `{command: app.uninstall, wireFamily: app_management, destructive: uninstall_enrolled_app}`; wire families `input_automation`, `state_inventory`, `app_management`) and the D28 options hash. Package and permission names must be dotted identifiers; unsafe names are rejected with 400 `invalid_request`. `command_result.data` carries the D63 payload (state fields, app list); the HTTP response includes `data`.
   - D62: when the device channel or tunnel is gone during an open session the relay signs `session.end` with reason `device_disconnected` so the harness writes `session_ended` (`RELAY_SESSION_DISCONNECT_END`).
 - `src/seats.ts` (D66 A): seat registry file `{seats: [...]}` with `token_sha256` only (never the token). Token format `<token_id>.<secret>`. CLI: `node dist/seats.js --seats seats.json create --name <name> --operator-id <id> --role operator|approver`, `revoke --seat-id <id>`, `list`. The relay reloads the file when its mtime changes, so revocation is immediate.
-- `src/approvals.ts` (D66 B): approval requests for D8 destructive actions (`app.uninstall` -> `uninstall_enrolled_app`), two distinct approver seats required, requester self-approval forbidden, 15 min TTL. Approval endpoints: `GET /v1/approvals`, `POST /v1/approvals/{id}/decisions {decision: granted|denied, note?}`. `POST .../commands` with `app/uninstall` returns `202 {status: pending, approval_id, required_approvals: 2, ...}` and sends nothing to the device; the second grant pushes the signed `app.uninstall` with two `approval_refs`. CI-only `--test-hooks` adds `POST /v1/devices/{id}/_test/unapproved-uninstall {package}` (no `approval_refs`) for the harness negative check.
+- `src/approvals.ts` (D66 B): approval requests for D8 destructive actions (`app.uninstall` -> `uninstall_enrolled_app`), two distinct approver seats required, requester self-approval forbidden, 15 min TTL. Approval endpoints: `GET /v1/approvals`, `POST /v1/approvals/{id}/decisions {decision: granted|denied, note?}`. `POST .../commands` with `app/uninstall` returns `202 {status: pending, approval_id, required_approvals: 2, ...}` and sends nothing to the device; the second grant pushes the signed `app.uninstall` with two `approval_refs`. CI-only `--test-hooks` adds `POST /v1/devices/{id}/_test/unapproved-uninstall {package}` (no `approval_refs`) for the harness negative check. **D67:** `--test-hooks` is a plain boolean flag, off by default; without it no `/v1/devices/{id}/_test/*` route exists (`404 not_found` before auth, log `RELAY_TEST_HOOKS_BLOCKED`), startup logs `RELAY_READY ... test_hooks=off`, and with the flag `RELAY_TEST_HOOKS_ENABLED` / `test_hooks=on`.
+- **D68 A campaign lifecycle:** `--campaign-ends-at <ISO-8601>` sets the relay-time campaign deadline (sent as `campaign_ends_at` in `registered`, then signed `campaign.ended` at the deadline with relay-log row `campaign_ended` and `RELAY_CAMPAIGN_ENDED`). `POST /v1/devices/{id}/campaign/hold` and `.../resume` (operator role only, `403 operator_role_required` for approver seats, no approvals) sign `campaign.hold` / `campaign.resume` (`command_family: campaign`), close the relay session on hold, and log `RELAY_CAMPAIGN_HELD` / `RELAY_CAMPAIGN_RESUMED`.
+- **D68 B release flow:** `POST /v1/devices/{id}/release` opens an approval request with action `release_requested` (`202` pending, same D66 two-approver flow; also on the controller Release card). On the second approval the relay issues a 6-digit one-time code (`src/release.ts`, valid 10 min) and a challenge id; `code_hash = SHA-256(<challenge_id>:<code>)`. The code goes to the approvers only: in the second approver's response (`release_code`, `release_code_expires_at`, `challenge_id`) and in `GET /v1/approvals` only for approver seats that are not the requester. The relay sends the signed `release.challenge` (`command_family: campaign`, params `{challenge_id, code_hash, expires_at, approval_id}`, envelope `approval_refs` = the two approval record ids); the plaintext code never goes to the device and is never logged. Log lines `RELAY_RELEASE_REQUESTED`, `RELAY_RELEASE_CHALLENGE_SENT`, `RELAY_RELEASE_CODE_ISSUED`; relay-log row `release_requested` with the two approval refs.
 - `src/scrcpy.ts`: `ps` parsing for scrcpy-server, scrcpy and session options hashes,
   display validation, scrcpy params.
 - `src/ws.ts`: minimal RFC 6455 server connection.
@@ -58,7 +60,8 @@ Run:
       --seats seats.json --wssw-origin https://127.0.0.1:8444 \
       --adb-bin <path-to-adb> --adb-server-port 5038
 
-    # optional CI-only negative hook: add --test-hooks
+    # optional CI-only test hook: add --test-hooks (off by default; /_test/ routes do not exist without it)
+    # optional relay-time campaign deadline: add --campaign-ends-at 2026-12-26T12:00:00Z
 
 The relay prints `RELAY_SPKI_PIN`, `RELAY_PUBKEY`, `RELAY_READY`, `RELAY_DEVICE_REGISTERED`,
 `RELAY_TUNNEL_PORT`, `RELAY_TUNNEL_OPENED`, `RELAY_TUNNEL_CLOSED`, `RELAY_OPERATOR_COMMAND`,
@@ -68,9 +71,12 @@ The relay prints `RELAY_SPKI_PIN`, `RELAY_PUBKEY`, `RELAY_READY`, `RELAY_DEVICE_
 `RELAY_SCRCPY_POLL_STOP`, `RELAY_SEATS_LOADED`, `RELAY_SEAT_AUTH_REJECTED`,
 `RELAY_APPROVAL_REQUESTED`, `RELAY_APPROVAL_GRANTED`, `RELAY_APPROVAL_DENIED`,
 `RELAY_APPROVAL_DECISION_REJECTED`, `RELAY_APPROVED_COMMAND_SENT`,
-`RELAY_APPROVED_COMMAND_RESULT`, `RELAY_TEST_UNAPPROVED_UNINSTALL`.
+`RELAY_APPROVED_COMMAND_RESULT`, `RELAY_TEST_UNAPPROVED_UNINSTALL`, `RELAY_TEST_HOOKS_ENABLED`,
+`RELAY_TEST_HOOKS_BLOCKED`, `RELAY_CAMPAIGN_HELD`, `RELAY_CAMPAIGN_RESUMED`,
+`RELAY_CAMPAIGN_ENDED`, `RELAY_CAMPAIGN_DEADLINE`, `RELAY_RELEASE_REQUESTED`,
+`RELAY_RELEASE_CODE_ISSUED`, `RELAY_RELEASE_CHALLENGE_SENT`.
 Auth uses per-seat tokens from the seat file (D66 A). See `contracts/README.md`
-(Slice 8 to Slice 13) for the wire protocol and the approval flow.
+(Slice 8 to Slice 14) for the wire protocol, the approval flow and the release flow.
 
 CI result (run 51913996358): `state.get` / `app.list` / `app.action` / `perm.action`
 returned their `data` payloads, the Tools panel showed the state block and 243 apps with

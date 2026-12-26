@@ -5,6 +5,8 @@ import android.util.Log
 import dev.ldah.harness.audit.AuditLedger
 import dev.ldah.harness.audit.LedgerLoad
 import dev.ldah.harness.audit.LocalAuditLog
+import dev.ldah.harness.campaign.CampaignPhase
+import dev.ldah.harness.campaign.CampaignStore
 import dev.ldah.harness.commands.CommandDispatcher
 import dev.ldah.harness.enrollment.DeviceClass
 import dev.ldah.harness.enrollment.EnrollmentLoad
@@ -21,10 +23,11 @@ class GuardrailState(
     val asset: String,
     val hostName: String,
     val ledgerLoad: LedgerLoad,
+    val campaignPhase: CampaignPhase = CampaignPhase.ACTIVE,
 ) {
     val ledger: AuditLedger get() = ledgerLoad.ledger
     val ledgerHealthy: Boolean get() = ledgerLoad.healthy
-    val scopeGate: ScopeGate = ScopeGate(deviceClass, ledgerHealthy)
+    val scopeGate: ScopeGate = ScopeGate(deviceClass, ledgerHealthy).also { it.campaignPhase = campaignPhase }
     val dispatcher: CommandDispatcher = CommandDispatcher(
         ledger = ledger,
         gate = scopeGate,
@@ -67,7 +70,9 @@ object HarnessGuardrails {
             campaignId = campaignId,
             actorId = hostName,
         )
-        val newState = GuardrailState(enrollment, deviceClass, campaignId, asset, hostName, load)
+        // D68 A: the campaign phase persists across restarts (hold / released / campaign_ended).
+        val campaignPhase = CampaignStore(CampaignStore.file(app)).load()
+        val newState = GuardrailState(enrollment, deviceClass, campaignId, asset, hostName, load, campaignPhase)
         state = newState
         val safeReason = (enrollment as? EnrollmentLoad.SafeDefault)?.reason?.let { " enrollment=$it" } ?: ""
         Log.i(

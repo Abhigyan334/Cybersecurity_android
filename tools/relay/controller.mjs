@@ -16,7 +16,10 @@
 //   7. D66: click Uninstall for UNINSTALL_PKG in the Tools panel -> POST app/uninstall ->
 //      202 with an approval request id (pending); the Pending approvals screen lists it
 //      with Approve/Deny. The driver only requests; CI decides with the approver seats.
-//   8. Print `LDAH_CONTROLLER_DRIVER {...}`; exit 0 only when every check passed.
+//   8. D68: click Request release -> POST /v1/devices/{id}/release -> 202 pending approval
+//      (action release_requested). The driver only requests; CI approves with the approver
+//      seats and enters the code on the harness Settings screen.
+//   9. Print `LDAH_CONTROLLER_DRIVER {...}`; exit 0 only when every check passed.
 //
 // Env: WSSW_DIR, WSSW_URL (https://127.0.0.1:8444), LDAH_USER, LDAH_PASS,
 //      RELAY_URL (https://127.0.0.1:8443), OP_TOKEN, DEVICE_ID, TAP_X, TAP_Y,
@@ -83,6 +86,12 @@ const result = {
     approvalResultText: '',
     approvalsCount: 0,
     approvalsScreenOk: false,
+    // D68 release request opened from the controller.
+    releaseApprovalId: null,
+    releaseStatus: null,
+    releaseHttpStatus: null,
+    releaseResultText: '',
+    releaseOk: false,
 };
 
 function dumpTexts() {
@@ -300,6 +309,29 @@ try {
             .count();
         result.approvalsScreenOk = !!(listed && listed.status === 'pending' && listed.package === uninstallPkg && rowButtons === 1);
     }
+
+    // 8. D68: Request release -> approval request (202 pending, action release_requested).
+    await page.locator('#releaseBtn').click();
+    await page.waitForFunction(
+        () => {
+            const r = window.__ldahController.getRelease();
+            return !!(r && r.result && r.result.approval_id);
+        },
+        null,
+        { timeout: 30000 },
+    );
+    const release = await page.evaluate(() => window.__ldahController.getRelease().result);
+    result.releaseApprovalId = release.approval_id || null;
+    result.releaseStatus = release.status || null;
+    result.releaseHttpStatus = release.httpStatus || null;
+    result.releaseResultText = ((await page.locator('#releaseResult').innerText()) || '').trim();
+    result.releaseOk = !!(
+        release.httpStatus === 202 &&
+        release.status === 'pending' &&
+        release.action === 'release_requested' &&
+        typeof release.approval_id === 'string' &&
+        release.approval_id.length > 0
+    );
 } catch (err) {
     result.error = err && err.message ? err.message : String(err);
     try {
@@ -348,6 +380,7 @@ const passed =
     result.sessionEnded &&
     toolsOk &&
     approvalOk &&
+    result.releaseOk &&
     !result.error;
 result.passed = passed;
 result.tapCoords = { x: tapX, y: tapY };

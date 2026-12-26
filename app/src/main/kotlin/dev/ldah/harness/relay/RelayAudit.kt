@@ -2,6 +2,7 @@ package dev.ldah.harness.relay
 
 import dev.ldah.harness.audit.AuditLedger
 import dev.ldah.harness.audit.AuditRows
+import dev.ldah.harness.campaign.ReleaseChallenge
 import dev.ldah.harness.audit.JsonValue
 import dev.ldah.harness.audit.Rfc8785
 import java.security.MessageDigest
@@ -138,6 +139,157 @@ class RelayAudit(
                 initiator = if (sessionId != null) INITIATOR_CONTROLLER else null,
                 indicatorLocation = if (sessionId != null) INDICATOR_CONTROLLER else null,
                 approvalRefs = listOf(approvalId),
+                after = after,
+            ),
+        )
+    }
+
+    /** D68 A: `hold_campaign` row (operator role, no approvals; actor_type operator). */
+    fun holdCampaign(command: VerifiedCommand): JsonValue.Obj {
+        val operator = command.operatorId ?: actorId
+        val sessionId = command.sessionId.takeIf { it.isNotEmpty() }
+        return ledger.append(
+            AuditRows.build(
+                commandId = command.commandId,
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "hold_campaign",
+                action = "campaign.hold",
+                commandFamily = "campaign",
+                actorId = operator,
+                actorType = "operator",
+                operatorId = operator,
+                status = "success",
+                optionsHash = command.optionsHash,
+                signingKeyId = command.signingKeyId,
+                sessionId = sessionId,
+                initiator = if (sessionId != null) INITIATOR_CONTROLLER else null,
+                indicatorLocation = if (sessionId != null) INDICATOR_CONTROLLER else null,
+                after = linkedMapOf(
+                    "campaign_state" to JsonValue.Str("hold"),
+                    "operator" to JsonValue.Str(operator),
+                ),
+            ),
+        )
+    }
+
+    /** D68 A: `resume_campaign` row (operator role, no approvals). */
+    fun resumeCampaign(command: VerifiedCommand): JsonValue.Obj {
+        val operator = command.operatorId ?: actorId
+        val sessionId = command.sessionId.takeIf { it.isNotEmpty() }
+        return ledger.append(
+            AuditRows.build(
+                commandId = command.commandId,
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "resume_campaign",
+                action = "campaign.resume",
+                commandFamily = "campaign",
+                actorId = operator,
+                actorType = "operator",
+                operatorId = operator,
+                status = "success",
+                optionsHash = command.optionsHash,
+                signingKeyId = command.signingKeyId,
+                sessionId = sessionId,
+                initiator = if (sessionId != null) INITIATOR_CONTROLLER else null,
+                indicatorLocation = if (sessionId != null) INDICATOR_CONTROLLER else null,
+                after = linkedMapOf(
+                    "campaign_state" to JsonValue.Str("active"),
+                    "operator" to JsonValue.Str(operator),
+                ),
+            ),
+        )
+    }
+
+    /** D68 A/B: `campaign_ended` row (release or relay-time campaign.ends_at). */
+    fun campaignEnded(
+        reason: String,
+        approvalRefs: List<String> = emptyList(),
+        commandId: String? = null,
+        signingKeyId: String? = null,
+        after: Map<String, JsonValue>? = null,
+    ): JsonValue.Obj {
+        val fields = LinkedHashMap<String, JsonValue>(after ?: emptyMap())
+        if (!fields.containsKey("reason")) fields["reason"] = JsonValue.Str(reason)
+        return ledger.append(
+            AuditRows.build(
+                commandId = commandId?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString(),
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "campaign_ended",
+                action = "campaign.ended",
+                commandFamily = "campaign",
+                actorId = actorId,
+                status = "success",
+                reason = reason,
+                signingKeyId = signingKeyId,
+                approvalRefs = approvalRefs,
+                after = fields,
+            ),
+        )
+    }
+
+    /** D68 B: `release_requested` row written from the signed `release.challenge` command. */
+    fun releaseRequested(command: VerifiedCommand): JsonValue.Obj {
+        val fields = command.params.fields
+        val challengeId = (fields["challenge_id"] as? JsonValue.Str)?.value ?: ""
+        val expiresAt = (fields["expires_at"] as? JsonValue.Str)?.value ?: ""
+        return ledger.append(
+            AuditRows.build(
+                commandId = command.commandId,
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "release_requested",
+                action = "release.request",
+                commandFamily = "enrollment",
+                actorId = actorId,
+                status = "success",
+                optionsHash = command.optionsHash,
+                signingKeyId = command.signingKeyId,
+                approvalRefs = command.approvalRefs,
+                after = linkedMapOf(
+                    "challenge_id" to JsonValue.Str(challengeId),
+                    "expires_at" to JsonValue.Str(expiresAt),
+                ),
+            ),
+        )
+    }
+
+    /**
+     * D68 B: `release_code_entered` row. Wrong or expired codes are `failed` with error_code
+     * `wrong_code` / `code_expired` and the attempt count; the typed digits are never stored.
+     */
+    fun releaseCodeEntered(
+        challenge: ReleaseChallenge?,
+        accepted: Boolean,
+        errorCode: String?,
+        attempts: Int,
+    ): JsonValue.Obj {
+        val challengeId = challenge?.challengeId ?: ""
+        val optionsHash = MessageDigest.getInstance("SHA-256")
+            .digest(Rfc8785.toUtf8(JsonValue.Obj(mapOf("challenge_id" to JsonValue.Str(challengeId)))))
+            .joinToString("") { "%02x".format(it) }
+        val after = linkedMapOf<String, JsonValue>(
+            "accepted" to JsonValue.Bool(accepted),
+            "attempts" to JsonValue.Num(attempts.toDouble()),
+            "challenge_id" to JsonValue.Str(challengeId),
+        )
+        return ledger.append(
+            AuditRows.build(
+                commandId = challenge?.commandId?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString(),
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "release_code_entered",
+                action = "release.code",
+                commandFamily = "enrollment",
+                actorId = actorId,
+                status = if (accepted) "success" else "failed",
+                errorCode = if (accepted) null else errorCode,
+                reason = if (accepted) null else errorCode,
+                optionsHash = optionsHash,
+                signingKeyId = challenge?.signingKeyId,
+                approvalRefs = if (accepted) challenge?.approvalRefs ?: emptyList() else emptyList(),
                 after = after,
             ),
         )

@@ -2,7 +2,7 @@
 """D59: read tap coordinates from a uiautomator XML dump and diff two dumps.
 
 Usage:
-  ui.py pick <dump.xml> [label,label,...]  first matching label -> {"text","x","y","bounds"}
+  ui.py pick <dump.xml> [label,label,...]  first node whose text or content-desc matches -> {"text","x","y","bounds"}
   ui.py diff <before.xml> <after.xml>      -> {"changed": bool, "added": [...], "removed": [...]}
 """
 import json
@@ -39,13 +39,14 @@ def pick(path, labels=None):
     for label in (labels or CANDIDATES):
         for node in root.iter("node"):
             text = (node.get("text") or "").strip()
-            if text != label:
+            desc = (node.get("content-desc") or "").strip()
+            if text != label and desc != label:
                 continue
             b = bounds(node)
             if not b:
                 continue
             return {
-                "text": text,
+                "text": text or desc,
                 "x": (b[0] + b[2]) // 2,
                 "y": (b[1] + b[3]) // 2,
                 "bounds": list(b),

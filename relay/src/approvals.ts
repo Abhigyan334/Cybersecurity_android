@@ -9,11 +9,19 @@
 // - A denied decision closes the request (status denied); nothing is sent to the device.
 import * as crypto from "node:crypto";
 import type { Json } from "./jcs";
+import {
+  RELEASE_CODE_TTL_MS,
+  generateReleaseCode,
+  newReleaseChallengeId,
+  releaseCodeHash,
+} from "./release";
 
 export const REQUIRED_APPROVALS = 2;
 export const APPROVAL_TTL_MS = 15 * 60_000;
 export const DESTRUCTIVE_APPROVAL_ACTIONS: { [command: string]: string } = {
   "app.uninstall": "uninstall_enrolled_app",
+  // D68 B: D13 release request (two approvers, same flow as D66).
+  "release": "release_requested",
 };
 
 export type ApprovalDecisionValue = "granted" | "denied";
@@ -48,6 +56,10 @@ export interface ApprovalRequest {
   command_id: string;
   /** Schema-shaped approval records written to the relay log. */
   records: { [key: string]: Json }[];
+  /** D68 B: release code state (only for command `release`; null for D8 actions). */
+  release_code: string | null;
+  release_code_expires_at: string | null;
+  challenge_id: string | null;
 }
 
 export interface ApprovalActor {
@@ -88,7 +100,35 @@ export function createApprovalRequest(input: CreateApprovalInput): ApprovalReque
     approval_refs: [],
     command_id: input.command_id,
     records: [],
+    release_code: null,
+    release_code_expires_at: null,
+    challenge_id: null,
   };
+}
+
+export interface IssuedReleaseCode {
+  challenge_id: string;
+  code: string;
+  code_hash: string;
+  expires_at: string;
+}
+
+/**
+ * D68 B: issues the 6-digit one-time release code for an approved release request (valid
+ * 10 min). The caller sends only `challenge_id`, `code_hash` and `expires_at` to the harness
+ * and shows `code` to the approvers only.
+ */
+export function issueReleaseCode(req: ApprovalRequest, nowMs = Date.now()): IssuedReleaseCode {
+  if (req.command !== "release" || req.status !== "granted") {
+    throw new Error("release code needs a granted release request");
+  }
+  const challengeId = newReleaseChallengeId();
+  const code = generateReleaseCode();
+  const expiresAt = new Date(nowMs + RELEASE_CODE_TTL_MS).toISOString();
+  req.release_code = code;
+  req.release_code_expires_at = expiresAt;
+  req.challenge_id = challengeId;
+  return { challenge_id: challengeId, code, code_hash: releaseCodeHash(challengeId, code), expires_at: expiresAt };
 }
 
 function approvalRecord(req: ApprovalRequest, id: string): { [key: string]: Json } {
@@ -166,8 +206,16 @@ export function decideApproval(
   return { ok: true, request: req, justGranted: true, justDenied: false, closedRecords: records };
 }
 
-/** API view of an approval request for the controller Pending approvals screen. */
-export function approvalView(req: ApprovalRequest): Record<string, Json> {
+/**
+ * API view of an approval request for the controller Pending approvals screen.
+ * D68 B: `includeReleaseCode` is true only for approver seats (not the requester), so the
+ * release code is shown to the approvers only.
+ */
+export function approvalView(
+  req: ApprovalRequest,
+  opts: { includeReleaseCode?: boolean } = {},
+): Record<string, Json> {
+  const showCode = opts.includeReleaseCode === true;
   return {
     approval_id: req.approval_id,
     action: req.action,
@@ -188,5 +236,8 @@ export function approvalView(req: ApprovalRequest): Record<string, Json> {
       decided_at: d.decided_at,
     })),
     approval_refs: req.approval_refs,
+    release_code: showCode ? req.release_code : null,
+    release_code_expires_at: showCode ? req.release_code_expires_at : null,
+    challenge_id: showCode ? req.challenge_id : null,
   };
 }

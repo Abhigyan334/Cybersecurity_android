@@ -10,6 +10,15 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import javax.net.ssl.SSLSocket
 
+/** D68: campaign lifecycle and release challenge hooks implemented by the campaign controller. */
+interface CampaignHooks {
+    fun hold(command: VerifiedCommand): String?
+    fun resume(command: VerifiedCommand): String?
+    fun ended(command: VerifiedCommand): String?
+    fun releaseChallenge(command: VerifiedCommand): String?
+    fun scheduleEndsAt(endsAtMs: Long)
+}
+
 /**
  * D55 B: harness -> relay channel.
  *
@@ -28,6 +37,8 @@ class RelayClient(
     private val dispatcher: CommandDispatcher,
     private val sessionGate: () -> String? = { null },
     private val log: (String) -> Unit,
+    // D68: campaign hold/resume/ended and the D13 release challenge.
+    private val campaignHooks: CampaignHooks? = null,
 ) {
     data class RegisterInfo(
         val deviceId: String,
@@ -212,6 +223,13 @@ class RelayClient(
                     "LDAH_RELAY_REGISTERED device_id=${info.deviceId} asset_tag=${info.assetTag} " +
                         "device_class=${info.deviceClass} campaign=${info.campaignId}",
                 )
+                // D68 A: campaign.ends_at in relay time; block families at the deadline.
+                val endsAt = (message.fields["campaign_ends_at"] as? JsonValue.Str)?.value
+                val endsAtMs = endsAt?.let { IsoTime.parseMillis(it) }
+                if (endsAtMs != null && endsAtMs > 0) {
+                    log("LDAH_CAMPAIGN_DEADLINE_RECEIVED ends_at=$endsAt")
+                    campaignHooks?.scheduleEndsAt(endsAtMs)
+                }
                 true
             }
             "heartbeat_ack" -> {
@@ -272,6 +290,8 @@ class RelayClient(
                         handleDeviceCommand(current, command, DeviceCommandFamilies.getValue(command.command))
                     // D66: approval events from the relay (approval family).
                     command.command in ApprovalCommandNames -> handleApprovalCommand(current, command)
+                    // D68: campaign hold/resume/ended and the D13 release challenge (campaign family).
+                    command.commandFamily == "campaign" -> handleCampaignCommand(current, command)
                     else -> reject(
                         current, command.commandId, command.sessionId, command.command,
                         "unknown_command", "command is not supported by this harness", command.signingKeyId,
@@ -503,6 +523,46 @@ class RelayClient(
             }
         }
         sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
+    }
+
+    /**
+     * D68: campaign family commands. `campaign.hold` / `campaign.resume` / `campaign.ended`
+     * and `release.challenge` (two approval_refs, hash + expiry only).
+     */
+    private fun handleCampaignCommand(current: Session, command: VerifiedCommand) {
+        if (command.optionsHash != dispatcher.optionsHash(command.params.fields)) {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                "options_hash_mismatch", "options_hash does not match the argument object",
+                command.signingKeyId,
+            )
+            return
+        }
+        val hooks = campaignHooks
+        val error: String? = when (command.command) {
+            "campaign.hold" -> if (hooks == null) "unknown_command" else hooks.hold(command)
+            "campaign.resume" -> if (hooks == null) "unknown_command" else hooks.resume(command)
+            "campaign.ended" -> if (hooks == null) "unknown_command" else hooks.ended(command)
+            "release.challenge" -> when {
+                hooks == null -> "unknown_command"
+                command.approvalRefs.filter { it.isNotEmpty() }.distinct().size < 2 -> "approval_required"
+                else -> hooks.releaseChallenge(command)
+            }
+            else -> "unknown_command"
+        }
+        if (error != null) {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                error, "campaign command rejected: $error", command.signingKeyId,
+            )
+            return
+        }
+        sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
+    }
+
+    /** D68: ends every open controller session on this channel (hold / ended / release). */
+    fun endSessionsLocally(reason: String) {
+        endActiveSessionsLocally(reason)
     }
 
     private fun reject(

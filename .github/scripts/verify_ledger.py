@@ -19,6 +19,7 @@ Usage:
                    [--expect-tool-command <command_id>] [--expect-tool-denied]
                    [--expect-disconnect-session <session_id>]
                    [--expect-approval-flow <package>] [--expect-unapproved-rejection]
+                   [--expect-campaign-lifecycle] [--expect-release]
 
 Exit code 0 only when the chain verifies, and:
   --expect-onboarding  the ledger reads 6 onboarding_step rows, then pairing_attempted,
@@ -60,6 +61,18 @@ Exit code 0 only when the chain verifies, and:
   --expect-unapproved-rejection  a command_rejected row for app.uninstall (app_management)
                        with result.status denied, error_code approval_required, fewer than
                        two approval_refs and destructive_action null (D66 destructive gate)
+  --expect-campaign-lifecycle  D68 A: a hold_campaign row (actor_type operator, family
+                       campaign, success, no approval_refs), a session_ended row with reason
+                       campaign_held after it, then a resume_campaign row (actor_type
+                       operator, family campaign, success, no approval_refs) and a
+                       session_started row after the resume (sessions ended and came back)
+  --expect-release  D68 B: a release_requested row (family enrollment, success, two distinct
+                       approval_refs, after_state.challenge_id), a failed release_code_entered
+                       row (wrong_code or code_expired, attempts counted), then a successful
+                       release_code_entered row (two distinct approval_refs), a campaign_ended
+                       row after it with after_state.reason release and
+                       after_state.enrollment_removed true, and a command_rejected row with
+                       error_code campaign_released after the release (family not enrollment)
 """
 import hashlib
 import json
@@ -452,10 +465,16 @@ def check_denied(rows):
 
 
 def check_approval_flow(rows, package):
-    requested = [r for r in rows if r.get("event_type") == "approval_requested"]
+    # D68 adds a release approval_requested row (action release_requested); keep this check on
+    # the D66 destructive app.uninstall request.
+    requested = [
+        r for r in rows
+        if r.get("event_type") == "approval_requested"
+        and (r.get("after_state") or {}).get("action") == "uninstall_enrolled_app"
+    ]
     granted = [r for r in rows if r.get("event_type") == "approval_granted"]
     if not requested:
-        return False, "no approval_requested row in the ledger"
+        return False, "no approval_requested row for uninstall_enrolled_app in the ledger"
     req = requested[-1]
     label = f"seq {req.get('seq')} approval_requested"
     if result_status(req) != "success":
@@ -579,6 +598,134 @@ def check_unapproved_rejection(rows):
     )
 
 
+def check_campaign_lifecycle(rows):
+    holds = [r for r in rows if r.get("event_type") == "hold_campaign"]
+    resumes = [r for r in rows if r.get("event_type") == "resume_campaign"]
+    if not holds:
+        return False, "no hold_campaign row in the ledger"
+    if not resumes:
+        return False, "no resume_campaign row in the ledger"
+    hold = holds[-1]
+    for row in (hold, resumes[-1]):
+        label = f"seq {row.get('seq')} {row.get('event_type')}"
+        if row.get("command_family") != "campaign":
+            return False, f"{label} command_family is {row.get('command_family')!r}, expected campaign"
+        if row.get("actor_type") != "operator" or not isinstance(row.get("operator_id"), str) or not row["operator_id"]:
+            return False, f"{label} must have actor_type operator and an operator_id"
+        if result_status(row) != "success":
+            return False, f"{label} result is not success: {row.get('result')!r}"
+        if row.get("approval_refs"):
+            return False, f"{label} must have no approval_refs (operator role, no approvals): {row.get('approval_refs')!r}"
+        if not isinstance(row.get("signing_key_id"), str) or not row["signing_key_id"]:
+            return False, f"{label} has no signing_key_id"
+    later = [r for r in resumes if isinstance(r.get("seq"), int) and r["seq"] > hold.get("seq", 0)]
+    if not later:
+        return False, f"no resume_campaign row after hold_campaign seq {hold.get('seq')}"
+    resume = later[-1]
+    ended = [
+        r for r in rows
+        if r.get("event_type") == "session_ended"
+        and r.get("reason") == "campaign_held"
+        and hold.get("seq", 0) < r.get("seq", 0) < resume.get("seq", 0)
+    ]
+    if not ended:
+        return False, "no session_ended row with reason campaign_held between hold_campaign and resume_campaign"
+    started = [
+        r for r in rows
+        if r.get("event_type") == "session_started" and r.get("seq", 0) > resume.get("seq", 0)
+    ]
+    if not started:
+        return False, "no session_started row after resume_campaign (sessions did not come back)"
+    return True, (
+        f"seq {hold.get('seq')} hold_campaign ({hold.get('operator_id')}) -> "
+        f"seq {ended[-1].get('seq')} session_ended reason=campaign_held -> "
+        f"seq {resume.get('seq')} resume_campaign ({resume.get('operator_id')}) -> "
+        f"seq {started[-1].get('seq')} session_started"
+    )
+
+
+def check_release(rows):
+    requested = [r for r in rows if r.get("event_type") == "release_requested"]
+    if not requested:
+        return False, "no release_requested row in the ledger"
+    req = requested[-1]
+    refs = req.get("approval_refs") or []
+    if len(refs) < 2 or len(set(refs)) < 2:
+        return False, f"release_requested must carry two distinct approval_refs, got {refs!r}"
+    if req.get("command_family") != "enrollment":
+        return False, f"release_requested command_family is {req.get('command_family')!r}, expected enrollment"
+    if result_status(req) != "success":
+        return False, f"release_requested result is not success: {req.get('result')!r}"
+    if not isinstance(req.get("signing_key_id"), str) or not req["signing_key_id"]:
+        return False, "release_requested has no signing_key_id (relay-signed release.challenge)"
+    req_after = req.get("after_state") or {}
+    if not isinstance(req_after.get("challenge_id"), str) or not req_after["challenge_id"]:
+        return False, f"release_requested after_state has no challenge_id: {req_after!r}"
+    entered = [r for r in rows if r.get("event_type") == "release_code_entered"]
+    if not entered:
+        return False, "no release_code_entered row in the ledger"
+    failed = [
+        r for r in entered
+        if result_status(r) == "failed"
+        and (r.get("result") or {}).get("error_code") in ("wrong_code", "code_expired")
+    ]
+    success = [r for r in entered if result_status(r) == "success"]
+    if not failed:
+        return False, "no failed release_code_entered row (wrong/expired code path)"
+    if not success:
+        return False, "no successful release_code_entered row"
+    wrong, done = failed[-1], success[-1]
+    if wrong.get("seq", 0) >= done.get("seq", 0):
+        return False, "wrong-code release_code_entered row is not before the successful one"
+    for row in (wrong, done):
+        label = f"seq {row.get('seq')} release_code_entered"
+        if row.get("command_family") != "enrollment" or row.get("action") != "release.code":
+            return False, f"{label} must be family enrollment action release.code"
+        if not is_hex64(row.get("options_hash")):
+            return False, f"{label} has no 64-hex options_hash"
+        after = row.get("after_state") or {}
+        attempts = after.get("attempts")
+        if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 1:
+            return False, f"{label} did not count the attempt: {after!r}"
+        if after.get("accepted") is not (row is done):
+            return False, f"{label} after_state.accepted is wrong: {after!r}"
+    done_refs = done.get("approval_refs") or []
+    if len(done_refs) < 2 or len(set(done_refs)) < 2:
+        return False, f"successful release_code_entered must carry two distinct approval_refs, got {done_refs!r}"
+    ended = [
+        r for r in rows
+        if r.get("event_type") == "campaign_ended"
+        and r.get("seq", 0) > done.get("seq", 0)
+        and (r.get("after_state") or {}).get("reason") == "release"
+    ]
+    if not ended:
+        return False, "no campaign_ended row with after_state.reason release after release_code_entered"
+    end_row = ended[-1]
+    if end_row.get("command_family") != "campaign" or result_status(end_row) != "success":
+        return False, f"seq {end_row.get('seq')} campaign_ended must be family campaign success"
+    end_after = end_row.get("after_state") or {}
+    if end_after.get("enrollment_removed") is not True:
+        return False, f"seq {end_row.get('seq')} campaign_ended after release must record enrollment_removed true: {end_after!r}"
+    denied = [
+        r for r in rows
+        if r.get("event_type") == "command_rejected"
+        and r.get("seq", 0) > done.get("seq", 0)
+        and result_status(r) == "denied"
+        and (r.get("result") or {}).get("error_code") == "campaign_released"
+        and r.get("command_family") != "enrollment"
+    ]
+    if not denied:
+        return False, "no command_rejected row with campaign_released after the release"
+    return True, (
+        f"seq {req.get('seq')} release_requested (approval_refs={sorted(set(refs))}) -> "
+        f"seq {wrong.get('seq')} release_code_entered {wrong.get('result', {}).get('error_code')} "
+        f"attempts={(wrong.get('after_state') or {}).get('attempts')} -> "
+        f"seq {done.get('seq')} release_code_entered success -> "
+        f"seq {end_row.get('seq')} campaign_ended reason=release enrollment_removed=true -> "
+        f"seq {denied[-1].get('seq')} command_rejected {(denied[-1].get('result') or {}).get('error_code')}"
+    )
+
+
 def main():
     args = sys.argv[1:]
     expect_onboarding = "--expect-onboarding" in args
@@ -588,6 +735,8 @@ def main():
     expect_scrcpy = "--expect-scrcpy" in args
     expect_tool_denied = "--expect-tool-denied" in args
     expect_unapproved_rejection = "--expect-unapproved-rejection" in args
+    expect_campaign_lifecycle = "--expect-campaign-lifecycle" in args
+    expect_release = "--expect-release" in args
     expect_approval_flows = []
     expect_commands = []
     expect_shell_commands = []
@@ -743,6 +892,18 @@ def main():
         print(f"unapproved rejection ledger: {'OK' if ok14 else 'MISMATCH'} - {msg14}")
         if not ok14:
             print(f"LEDGER VERIFY FAIL: {msg14}")
+            return 1
+    if expect_campaign_lifecycle:
+        ok15, msg15 = check_campaign_lifecycle(rows)
+        print(f"campaign lifecycle ledger: {'OK' if ok15 else 'MISMATCH'} - {msg15}")
+        if not ok15:
+            print(f"LEDGER VERIFY FAIL: {msg15}")
+            return 1
+    if expect_release:
+        ok16, msg16 = check_release(rows)
+        print(f"release ledger: {'OK' if ok16 else 'MISMATCH'} - {msg16}")
+        if not ok16:
+            print(f"LEDGER VERIFY FAIL: {msg16}")
             return 1
     if expect_denied:
         ok6, msg6 = check_denied(rows)

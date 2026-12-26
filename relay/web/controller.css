@@ -54,7 +54,9 @@ main { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
 .state-block { font-size: 12px; color: #1b1f24; line-height: 1.5; }
 .tool-result { font-size: 12px; color: #57606a; min-height: 1em; margin-bottom: 6px; }
 .tool-result.ok { color: #1a7f37; }
+.tool-result.pending { color: #9a6700; }
 .tool-result.denied { color: #cf222e; }
+button.destructive { border-color: #cf222e; background: #cf222e; }
 #appSearch { flex: 1; min-width: 120px; padding: 5px 8px; border: 1px solid #afb8c1; border-radius: 4px; font: inherit; }
 .app-list { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; }
 .app-list li { border-top: 1px solid #eaeef2; padding: 6px 0; font-size: 12px; }

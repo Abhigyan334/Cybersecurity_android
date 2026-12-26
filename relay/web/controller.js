@@ -40,6 +40,8 @@
     // D66: approval requests (Pending approvals screen) and the last decision result.
     approvals: [],
     lastDecision: null,
+    // D68: last "Request release" result (202 pending approval).
+    releaseResult: null,
   };
 
   function el(id) {
@@ -601,9 +603,13 @@
         ' · device ' +
         a.device_id +
         ' · ' +
-        a.package +
+        (a.package || a.action) +
         ' · ' +
         a.approval_id;
+      // D68 B: the relay sends release_code only to approver seats (never to the requester).
+      if (a.release_code) {
+        meta.textContent += ' · release code ' + a.release_code + ' (expires ' + (a.release_code_expires_at || '') + ')';
+      }
       li.appendChild(meta);
 
       if (a.status === 'pending') {
@@ -667,6 +673,36 @@
         return result;
       },
     );
+  }
+
+  // D68 B: controller "Request release" -> approval request (two approvers, same D66 flow).
+  function requestRelease() {
+    var deviceId = activeDeviceId();
+    if (!deviceId) return Promise.resolve(null);
+    return api('POST', '/v1/devices/' + encodeURIComponent(deviceId) + '/release').then(function (res) {
+      var data = res.data || {};
+      var result = {
+        httpStatus: res.status,
+        status: data.status || (res.ok ? 'ok' : 'denied'),
+        approval_id: data.approval_id || null,
+        action: data.action || null,
+        command: data.command || null,
+        required_approvals: data.required_approvals || null,
+        error: data.error || null,
+        error_code: data.error_code || null,
+      };
+      state.releaseResult = result;
+      var node = el('releaseResult');
+      if (node) {
+        var text = result.status === 'pending' && result.approval_id
+          ? 'release requested: pending approval ' + result.approval_id + ' (' + (result.required_approvals || 2) + ' approvals required)'
+          : 'release request failed: ' + (result.error || result.httpStatus);
+        node.textContent = text;
+        node.className = result.status === 'pending' ? 'tool-result pending' : 'tool-result denied';
+      }
+      loadApprovals();
+      return result;
+    });
   }
 
   function bindOverlay() {
@@ -743,6 +779,10 @@
     getApprovals: function () {
       return { approvals: state.approvals, lastDecision: state.lastDecision };
     },
+    // D68 release request hook.
+    getRelease: function () {
+      return { result: state.releaseResult };
+    },
     mapDeviceToClient: mapDeviceToClient,
     clientToDevice: clientToDevice,
     layout: layout,
@@ -758,6 +798,9 @@
     });
     el('approvalsBtn').addEventListener('click', function () {
       loadApprovals();
+    });
+    el('releaseBtn').addEventListener('click', function () {
+      requestRelease();
     });
     el('appSearch').addEventListener('input', function (e) {
       state.appFilter = e.target.value || '';

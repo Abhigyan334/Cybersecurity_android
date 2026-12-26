@@ -303,6 +303,17 @@ jobs:
             artifacts/tool-uninstall.json
             artifacts/tool-unapproved-uninstall.json
             artifacts/seat-b-revoked.json
+            artifacts/campaign-hold.json
+            artifacts/campaign-resume.json
+            artifacts/release-request.json
+            artifacts/release-approval-b.json
+            artifacts/release-approval-c.json
+            artifacts/approvals-after-release.json
+            artifacts/approvals-approver-view.json
+            artifacts/release-settings.xml
+            artifacts/release-settings-wrong.xml
+            artifacts/release-state.txt
+            artifacts/post-release-denied.json
             artifacts/wssw11-stdout.txt
             artifacts/wssw11-cookies.txt
             artifacts/wssw-data/logs/ws-scrcpy-web.log

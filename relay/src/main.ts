@@ -30,6 +30,7 @@ import {
   approvalView,
   createApprovalRequest,
   decideApproval,
+  issueReleaseCode,
   type ApprovalActor,
   type ApprovalRequest,
 } from "./approvals";
@@ -55,8 +56,12 @@ interface Args {
   heartbeatTimeoutMs: number;
   // D66: seat registry file (per-seat tokens replace the D59 static token).
   seats: string;
-  // D66: CI-only test hook routes (unapproved destructive envelope for the harness negative check).
+  // D66/D67: CI-only test hook routes (unapproved destructive envelope for the harness negative check).
+  // Off unless the explicit --test-hooks flag is given; a production relay rejects the /_test/ routes
+  // with 404 before authentication.
   testHooks: boolean;
+  // D68 A: campaign ends_at (relay time, ISO-8601). 0 means no deadline.
+  campaignEndsAt: number;
   commandTimeoutMs: number;
   // D61: ws-scrcpy-web origin for the controller embed and the frame-src CSP entry.
   wsswOrigin: string;
@@ -77,6 +82,7 @@ function parseArgs(argv: string[]): Args {
     heartbeatTimeoutMs: 15_000,
     seats: "seats.json",
     testHooks: false,
+    campaignEndsAt: 0,
     commandTimeoutMs: 15_000,
     wsswOrigin: "",
     adbBin: "",
@@ -123,8 +129,17 @@ function parseArgs(argv: string[]): Args {
         i++;
         break;
       case "--test-hooks":
-        args.testHooks = value !== "false";
+        // D67: plain boolean flag, no value. Never on unless this exact flag is passed.
+        args.testHooks = true;
         break;
+      case "--campaign-ends-at": {
+        if (typeof value !== "string" || value.startsWith("--")) throw new Error("--campaign-ends-at needs an ISO-8601 date-time");
+        const parsed = Date.parse(value);
+        if (!Number.isFinite(parsed)) throw new Error(`--campaign-ends-at is not a date-time: ${value}`);
+        args.campaignEndsAt = parsed;
+        i++;
+        break;
+      }
       case "--command-timeout-ms":
         args.commandTimeoutMs = Number(value);
         i++;
@@ -769,7 +784,14 @@ function registerDevice(
     `RELAY_DEVICE_REGISTERED device_id=${deviceId} asset_tag=${assetTag} device_class=${deviceClass} ` +
       `campaign_id=${campaignId} display=${display ? `${display.w}x${display.h}` : "none"}`,
   );
-  sendJson(ws, { type: "registered", device_id: deviceId, campaign_id: campaignId, signing_key_id: args.keyId });
+  sendJson(ws, {
+    type: "registered",
+    device_id: deviceId,
+    campaign_id: campaignId,
+    signing_key_id: args.keyId,
+    // D68 A: campaign ends_at in relay time; the harness blocks capture families at this deadline.
+    campaign_ends_at: args.campaignEndsAt > 0 ? new Date(args.campaignEndsAt).toISOString() : null,
+  });
   createTunnelListener(device);
 }
 
@@ -1014,6 +1036,66 @@ async function endSession(res: ServerResponse, deviceId: string, sessionId: stri
   });
 }
 
+/**
+ * D68 B: controller "Request release" opens an approval request (two approvers, same D66 flow).
+ * The action is `release_requested` (approval.schema.json). Nothing is sent to the device yet.
+ */
+async function openReleaseApprovalRequest(device: Device, seat: SeatRecord, res: ServerResponse): Promise<void> {
+  const request = createApprovalRequest({
+    device_id: device.deviceId,
+    campaign_id: device.campaignId,
+    command: "release",
+    package: "",
+    actor: { seat_id: seat.seat_id, operator_id: seat.operator_id, role: seat.role },
+    command_id: crypto.randomUUID(),
+  });
+  request.requested_by_name = seat.display_name;
+  approvalRequests.set(request.approval_id, request);
+  const params: Record<string, Json> = {
+    approval_id: request.approval_id,
+    action: request.action,
+    requested_by: request.requested_by,
+    command: request.command,
+  };
+  const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
+  const approvalCommandId = sendSignedCommand(
+    device,
+    "approval.requested",
+    "approval",
+    sessionId,
+    params,
+    sessionOptionsHash(params),
+    { operatorId: seat.operator_id, seatId: seat.seat_id },
+  );
+  if (approvalCommandId) await waitForResult(approvalCommandId);
+  logRow({
+    event_type: "approval_requested",
+    action: request.action,
+    device_id: device.deviceId,
+    campaign_id: device.campaignId,
+    approval_id: request.approval_id,
+    requested_by: request.requested_by,
+    seat_id: seat.seat_id,
+    approval_refs: [request.approval_id],
+    signing_key_id: args.keyId,
+    timestamp: nowIso(),
+  });
+  logLine(
+    `RELAY_RELEASE_REQUESTED approval_id=${request.approval_id} device_id=${device.deviceId} ` +
+      `action=${request.action} requested_by=${request.requested_by}`,
+  );
+  sendResponse(res, 202, {
+    status: "pending",
+    approval_id: request.approval_id,
+    action: request.action,
+    command: request.command,
+    device_id: device.deviceId,
+    requested_by: request.requested_by,
+    required_approvals: 2,
+    expires_at: request.expires_at,
+  });
+}
+
 /** D66 B: a destructive command opens an approval request; it is not sent to the device yet. */
 async function openApprovalRequest(
   device: Device,
@@ -1176,6 +1258,7 @@ async function handleApprovalDecision(
     sendResponse(res, 404, { error: "approval_not_found", approval_id: approvalId });
     return;
   }
+  // D68 B: the release code is shown to the approvers only; never include it for the requester.
   const actor: ApprovalActor = { seat_id: seat.seat_id, operator_id: seat.operator_id, role: seat.role };
   const decided = decideApproval(request, actor, decision, note);
   if (!decided.ok) {
@@ -1226,6 +1309,75 @@ async function handleApprovalDecision(
     `RELAY_APPROVAL_${decision === "granted" ? "GRANTED" : "DENIED"} approval_id=${request.approval_id} ` +
       `approver=${seat.operator_id} approvals=${request.approvals.length} status=${request.status}`,
   );
+  if (decided.justGranted && request.command === "release") {
+    // D68 B: second approval -> issue the 6-digit one-time code (10 min). The code goes to the
+    // approvers only; the harness gets a signed release.challenge with the hash and expiry.
+    const issued = issueReleaseCode(request);
+    let outcome: CommandResult = {
+      status: "timeout",
+      error_code: "device_not_registered",
+      duration_ms: null,
+      implementation: null,
+      data: null,
+    };
+    if (device && device.ws && !device.ws.isClosed) {
+      const challengeParams: Record<string, Json> = {
+        challenge_id: issued.challenge_id,
+        code_hash: issued.code_hash,
+        expires_at: issued.expires_at,
+        approval_id: request.approval_id,
+      };
+      const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
+      const challengeCommandId = sendSignedCommand(
+        device,
+        "release.challenge",
+        "campaign",
+        sessionId,
+        challengeParams,
+        sessionOptionsHash(challengeParams),
+        {
+          operatorId: seat.operator_id,
+          seatId: seat.seat_id,
+          approvalRefs: request.approval_refs,
+        },
+      );
+      if (challengeCommandId) {
+        logLine(
+          `RELAY_RELEASE_CHALLENGE_SENT device_id=${device.deviceId} challenge_id=${issued.challenge_id} ` +
+            `command_id=${challengeCommandId}`,
+        );
+        outcome = await waitForResult(challengeCommandId);
+      }
+    }
+    logRow({
+      event_type: "release_requested",
+      action: "release_requested",
+      device_id: request.device_id,
+      campaign_id: request.campaign_id,
+      approval_id: request.approval_id,
+      requested_by: request.requested_by,
+      approval_refs: request.approval_refs,
+      signing_key_id: args.keyId,
+      timestamp: nowIso(),
+    });
+    // The plaintext code is never logged.
+    logLine(
+      `RELAY_RELEASE_CODE_ISSUED approval_id=${request.approval_id} challenge_id=${issued.challenge_id} ` +
+        `status=${outcome.status} approver=${seat.operator_id}`,
+    );
+    sendResponse(res, 200, {
+      approval_id: request.approval_id,
+      status: request.status,
+      approvals: request.approvals.length,
+      approval_refs: request.approval_refs,
+      challenge_id: issued.challenge_id,
+      release_code: issued.code,
+      release_code_expires_at: issued.expires_at,
+      command_status: outcome.status,
+      error_code: outcome.error_code,
+    });
+    return;
+  }
   if (decided.justGranted) {
     let outcome: CommandResult = {
       status: "timeout",
@@ -1283,6 +1435,107 @@ async function handleApprovalDecision(
     required_approvals: 2,
     approval_refs: request.approval_refs,
   });
+}
+
+/**
+ * D68 A: hold_campaign / resume_campaign (operator role, no approvals). The relay signs the
+ * command; the harness ends active sessions, stops tunnel opens and keeps the enrollment.
+ */
+async function handleCampaignCommand(
+  res: ServerResponse,
+  deviceId: string,
+  seat: SeatRecord,
+  action: "hold" | "resume",
+): Promise<void> {
+  // D68 A: operator role only, no approvals.
+  if (seat.role !== "operator") {
+    logLine(`RELAY_CAMPAIGN_COMMAND_REJECTED device_id=${deviceId} seat_id=${seat.seat_id} reason=operator_role_required`);
+    sendResponse(res, 403, { error: "operator_role_required" });
+    return;
+  }
+  const device = devices.get(deviceId);
+  if (!device || !device.ws || device.ws.isClosed) {
+    sendResponse(res, 409, { error: "device_not_registered" });
+    return;
+  }
+  const command = action === "hold" ? "campaign.hold" : "campaign.resume";
+  const params: Record<string, Json> = {};
+  const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
+  const commandId = sendSignedCommand(
+    device,
+    command,
+    "campaign",
+    sessionId,
+    params,
+    sessionOptionsHash(params),
+    { operatorId: seat.operator_id, seatId: seat.seat_id },
+  );
+  if (!commandId) {
+    sendResponse(res, 409, { error: "device_not_registered" });
+    return;
+  }
+  const outcome = await waitForResult(commandId);
+  if (outcome.status === "ok") {
+    if (action === "hold") {
+      // D68 A: the hold ends the open controller session and stops tunnel opens on the relay side too.
+      if (device.session) closeSessionRelay(device, "campaign_held");
+      else stopScrcpyWatch(device, "campaign_held");
+    }
+    logRow({
+      event_type: action === "hold" ? "hold_campaign" : "resume_campaign",
+      action: action === "hold" ? "campaign.hold" : "campaign.resume",
+      device_id: device.deviceId,
+      campaign_id: device.campaignId,
+      operator_id: seat.operator_id,
+      seat_id: seat.seat_id,
+      signing_key_id: args.keyId,
+      timestamp: nowIso(),
+    });
+  }
+  logLine(
+    `RELAY_CAMPAIGN_${action === "hold" ? "HELD" : "RESUMED"} device_id=${device.deviceId} ` +
+      `operator=${seat.operator_id} status=${outcome.status} error_code=${outcome.error_code ?? ""}`,
+  );
+  sendResponse(res, outcome.status === "timeout" ? 504 : 200, {
+    command_id: commandId,
+    status: outcome.status,
+    error_code: outcome.error_code,
+    campaign_state: action === "hold" ? "hold" : "active",
+  });
+}
+
+/** D68 A: relay-time campaign deadline; sends signed campaign.ended and ends relay sessions. */
+let campaignEndedSent = false;
+function checkCampaignEndsAt(): void {
+  if (campaignEndedSent || args.campaignEndsAt <= 0) return;
+  if (Date.now() < args.campaignEndsAt) return;
+  campaignEndedSent = true;
+  const endsAtIso = new Date(args.campaignEndsAt).toISOString();
+  const params: Record<string, Json> = { ends_at: endsAtIso, reason: "campaign_ends_at" };
+  for (const device of Array.from(devices.values())) {
+    if (device.ws && !device.ws.isClosed) {
+      sendSignedCommand(
+        device,
+        "campaign.ended",
+        "campaign",
+        device.session ? device.session.sessionId : crypto.randomUUID(),
+        params,
+        sessionOptionsHash(params),
+      );
+    }
+    if (device.session) closeSessionRelay(device, "campaign_ended");
+    else stopScrcpyWatch(device, "campaign_ended");
+    logRow({
+      event_type: "campaign_ended",
+      action: "campaign.ended",
+      device_id: device.deviceId,
+      campaign_id: device.campaignId,
+      reason: "campaign_ends_at",
+      signing_key_id: args.keyId,
+      timestamp: nowIso(),
+    });
+    logLine(`RELAY_CAMPAIGN_ENDED device_id=${device.deviceId} ends_at=${endsAtIso} reason=campaign_ends_at`);
+  }
 }
 
 /** D66 C negative check (CI only, gated by --test-hooks): sign app.uninstall with no approval_refs. */
@@ -1360,6 +1613,12 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
     sendResponse(res, 404, { error: "not_found" });
     return;
   }
+  // D67: the CI test hook routes do not exist in a production relay (no --test-hooks flag).
+  if (/^\/v1\/devices\/[^/]+\/_test\//.test(urlPath) && !args.testHooks) {
+    logLine(`RELAY_TEST_HOOKS_BLOCKED path=${urlPath}`);
+    sendResponse(res, 404, { error: "not_found" });
+    return;
+  }
   const seat = authenticateRequest(req);
   if (!seat) {
     logLine(`RELAY_OPERATOR_AUTH_REJECTED path=${urlPath}`);
@@ -1371,6 +1630,9 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
   const sessionCloseRoute = /^\/v1\/devices\/([^/]+)\/sessions\/([^/]+)$/.exec(urlPath);
   const unapprovedTestRoute = /^\/v1\/devices\/([^/]+)\/_test\/unapproved-uninstall$/.exec(urlPath);
   const approvalDecisionRoute = /^\/v1\/approvals\/([^/]+)\/decisions$/.exec(urlPath);
+  const releaseRoute = /^\/v1\/devices\/([^/]+)\/release$/.exec(urlPath);
+  const campaignHoldRoute = /^\/v1\/devices\/([^/]+)\/campaign\/hold$/.exec(urlPath);
+  const campaignResumeRoute = /^\/v1\/devices\/([^/]+)\/campaign\/resume$/.exec(urlPath);
   if (urlPath === "/v1/devices") {
     if (req.method !== "GET") {
       sendResponse(res, 405, { error: "method_not_allowed" });
@@ -1388,7 +1650,13 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
     const statusFilter = new URLSearchParams(query).get("status");
     const list = Array.from(approvalRequests.values())
       .filter((r) => !statusFilter || r.status === statusFilter)
-      .map((r) => approvalView(r) as unknown as Json)
+      .map(
+        (r) =>
+          approvalView(r, {
+            // D68 B: the release code is visible to approver seats only, never to the requester.
+            includeReleaseCode: seat.role === "approver" && seat.operator_id !== r.requested_by,
+          }) as unknown as Json,
+      )
       .sort((a, b) =>
         String((a as Record<string, Json>)["requested_at"]).localeCompare(
           String((b as Record<string, Json>)["requested_at"]),
@@ -1411,6 +1679,34 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
       return;
     }
     await handleTestUnapprovedUninstall(req, res, decodeURIComponent(unapprovedTestRoute[1]), seat);
+    return;
+  }
+  if (releaseRoute) {
+    if (req.method !== "POST") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    const deviceId = decodeURIComponent(releaseRoute[1]);
+    const device = devices.get(deviceId);
+    if (!device || !device.ws || device.ws.isClosed) {
+      sendResponse(res, 409, { error: "device_not_registered" });
+      return;
+    }
+    await openReleaseApprovalRequest(device, seat, res);
+    return;
+  }
+  if (campaignHoldRoute || campaignResumeRoute) {
+    if (req.method !== "POST") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    const match = (campaignHoldRoute ?? campaignResumeRoute) as RegExpExecArray;
+    await handleCampaignCommand(
+      res,
+      decodeURIComponent(match[1]),
+      seat,
+      campaignHoldRoute ? "hold" : "resume",
+    );
     return;
   }
   if (commandRoute) {
@@ -1498,6 +1794,10 @@ server.on("error", (e) => {
   process.exitCode = 1;
 });
 
+const campaignTimer = setInterval(() => {
+  checkCampaignEndsAt();
+}, 500);
+
 const heartbeatTimer = setInterval(() => {
   const now = Date.now();
   for (const device of Array.from(devices.values())) {
@@ -1515,6 +1815,7 @@ function shutdown(signal: string): void {
   if (stopping) return;
   stopping = true;
   clearInterval(heartbeatTimer);
+  clearInterval(campaignTimer);
   logLine(`RELAY_STOPPING signal=${signal}`);
   for (const device of Array.from(devices.values())) {
     disconnectDevice(device, "relay_stopped");
@@ -1535,5 +1836,11 @@ server.listen(args.port, args.host, () => {
   const address = server.address() as net.AddressInfo;
   logLine(`RELAY_SPKI_PIN ${certSpkiPin}`);
   logLine(`RELAY_PUBKEY ${spkiBase64(relayPublicKey)}`);
-  logLine(`RELAY_READY host=${args.host} port=${address.port} key_id=${args.keyId} device_port=${args.devicePort}`);
+  // D67: the test hooks and the campaign deadline are explicit opt-in flags only.
+  if (args.testHooks) logLine(`RELAY_TEST_HOOKS_ENABLED path_prefix=/v1/devices/{id}/_test/`);
+  if (args.campaignEndsAt > 0) logLine(`RELAY_CAMPAIGN_DEADLINE ends_at=${new Date(args.campaignEndsAt).toISOString()}`);
+  logLine(
+    `RELAY_READY host=${args.host} port=${address.port} key_id=${args.keyId} device_port=${args.devicePort} ` +
+      `test_hooks=${args.testHooks ? "on" : "off"}`,
+  );
 });

@@ -6,6 +6,10 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
 import dev.ldah.harness.HarnessGuardrails
+import dev.ldah.harness.campaign.CampaignController
+import dev.ldah.harness.campaign.CampaignStore
+import dev.ldah.harness.campaign.ReleaseChallengeStore
+import dev.ldah.harness.campaign.ReleaseRuntime
 import dev.ldah.harness.commands.AccessibilityInput
 import dev.ldah.harness.commands.CommandDispatcher
 import dev.ldah.harness.commands.DeviceExecutor
@@ -86,6 +90,27 @@ object RelayRunner {
                 // D61: report the display size so the controller can map a touch on the video to device pixels.
                 val display = displaySize(app)
                 log("LDAH_DISPLAY width=${display.first} height=${display.second}")
+                // D68: campaign lifecycle and the D13 release flow (Settings screen + relay commands).
+                val campaignController = CampaignController(
+                    context = app,
+                    audit = audit,
+                    gate = guard.scopeGate,
+                    store = CampaignStore(CampaignStore.file(app)),
+                    challengeStore = ReleaseChallengeStore(ReleaseChallengeStore.file(app)),
+                    shell = shell,
+                    deviceId = deviceId,
+                    closeTunnel = { reason -> tunnel.closeAll(reason) },
+                    endSessions = { reason -> clientRef.get()?.endSessionsLocally(reason) },
+                    log = log,
+                )
+                ReleaseRuntime.attach(campaignController)
+                val campaignHooks = object : CampaignHooks {
+                    override fun hold(command: VerifiedCommand) = campaignController.hold(command)
+                    override fun resume(command: VerifiedCommand) = campaignController.resume(command)
+                    override fun ended(command: VerifiedCommand) = campaignController.ended(command, "campaign_ends_at")
+                    override fun releaseChallenge(command: VerifiedCommand) = campaignController.releaseChallenge(command)
+                    override fun scheduleEndsAt(endsAtMs: Long) = campaignController.scheduleEndsAt(endsAtMs)
+                }
                 val client = RelayClient(
                     config = config,
                     publicKey = publicKey,
@@ -102,6 +127,7 @@ object RelayRunner {
                     dispatcher = dispatcher,
                     sessionGate = { guard.scopeGate.relayTunnelDenial() },
                     log = log,
+                    campaignHooks = campaignHooks,
                 )
                 clientRef.set(client)
                 log("LDAH_RELAY_START device_id=$deviceId asset_tag=${guard.asset} device_class=$deviceClass campaign=${guard.campaignId}")

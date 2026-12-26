@@ -1,5 +1,6 @@
 package dev.ldah.harness.scope
 
+import dev.ldah.harness.campaign.CampaignPhase
 import dev.ldah.harness.enrollment.DeviceClass
 
 /** Command families from contracts/schemas/audit.schema.json (D52 C). */
@@ -46,10 +47,19 @@ class ScopeGate(
     val deviceClass: DeviceClass,
     val ledgerHealthy: Boolean = true,
 ) {
+    /** D68 A: campaign phase; hold blocks sessions and tunnels, release/end block all but enrollment. */
+    @Volatile
+    var campaignPhase: CampaignPhase = CampaignPhase.ACTIVE
+
     fun allows(family: CommandFamily): Boolean = denialReason(family) == null
 
     /** Null when allowed; otherwise the denial error code to write in the ledger row. */
     fun denialReason(family: CommandFamily): String? = when {
+        // D68 A/B: after release or campaign end every family except enrollment is denied.
+        campaignPhase == CampaignPhase.RELEASED && family != CommandFamily.ENROLLMENT -> DENY_CAMPAIGN_RELEASED
+        campaignPhase == CampaignPhase.ENDED && family != CommandFamily.ENROLLMENT -> DENY_CAMPAIGN_ENDED
+        campaignPhase == CampaignPhase.HOLD &&
+            (family == CommandFamily.SESSION || family == CommandFamily.SCREEN) -> DENY_CAMPAIGN_HELD
         !ledgerHealthy && family != CommandFamily.ENROLLMENT -> DENY_LEDGER_CHAIN_BROKEN
         !allowedByClass(deviceClass, family) -> DENY_SCOPE
         else -> null
@@ -59,8 +69,13 @@ class ScopeGate(
      * D55: the relay ADB tunnel is a session (D21). It is allowed only on an enrolled
      * device (LAB_INFRA or TEST_TARGET) with a healthy ledger. UNENROLLED and a broken
      * chain are denied with the same error codes as [denialReason].
+     * D68 A: hold stops tunnel opens (`campaign_held`); release/end deny (`campaign_released` /
+     * `campaign_ended`).
      */
     fun relayTunnelDenial(): String? = when {
+        campaignPhase == CampaignPhase.RELEASED -> DENY_CAMPAIGN_RELEASED
+        campaignPhase == CampaignPhase.ENDED -> DENY_CAMPAIGN_ENDED
+        campaignPhase == CampaignPhase.HOLD -> DENY_CAMPAIGN_HELD
         !ledgerHealthy -> DENY_LEDGER_CHAIN_BROKEN
         deviceClass == DeviceClass.UNENROLLED -> DENY_SCOPE
         else -> null
@@ -69,6 +84,9 @@ class ScopeGate(
     companion object {
         const val DENY_SCOPE = "scope_denied"
         const val DENY_LEDGER_CHAIN_BROKEN = "ledger_chain_broken"
+        const val DENY_CAMPAIGN_HELD = "campaign_held"
+        const val DENY_CAMPAIGN_RELEASED = "campaign_released"
+        const val DENY_CAMPAIGN_ENDED = "campaign_ended"
 
         /** LAB_INFRA families. Enrollment is always allowed; audit rows are not a command family. */
         val LAB_INFRA_FAMILIES: Set<CommandFamily> = setOf(

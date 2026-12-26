@@ -7,9 +7,11 @@ import {
   approvalView,
   createApprovalRequest,
   decideApproval,
+  issueReleaseCode,
   type ApprovalActor,
   type ApprovalRequest,
 } from "./approvals";
+import { RELEASE_CODE_TTL_MS, releaseCodeHash } from "./release";
 
 const REQUESTER: ApprovalActor = { seat_id: "seat-a", operator_id: "op-a", role: "operator" };
 const SAME_OPERATOR_OTHER_SEAT: ApprovalActor = { seat_id: "seat-a2", operator_id: "op-a", role: "approver" };
@@ -150,4 +152,60 @@ test("a request expires after its TTL; a later decision is refused", () => {
     ok: false,
     code: "invalid_decision",
   });
+});
+
+function newReleaseRequest(nowMs = Date.now()): ApprovalRequest {
+  return createApprovalRequest({
+    device_id: "emulator-5554",
+    campaign_id: "campaign-ci",
+    command: "release",
+    package: "",
+    actor: REQUESTER,
+    command_id: "cmd-release-1",
+    nowMs,
+  });
+}
+
+test("D68 B: a release request uses the same two-approver flow and action release_requested", () => {
+  const req = newReleaseRequest();
+  assert.equal(req.action, "release_requested");
+  assert.equal(req.command, "release");
+  assert.equal(req.status, "pending");
+  assert.throws(() => issueReleaseCode(req), /granted release request/);
+  const first = decideApproval(req, APPROVER_B, "granted", null);
+  assert.equal(first.ok, true);
+  assert.equal(req.status, "pending");
+  assert.equal(req.release_code, null);
+  // Self-approval is refused for release too.
+  assert.deepEqual(decideApproval(req, REQUESTER, "granted", null), { ok: false, code: "self_approval_forbidden" });
+  const second = decideApproval(req, APPROVER_C, "granted", null);
+  assert.equal(second.ok, true);
+  if (second.ok) assert.equal(second.justGranted, true);
+  assert.equal(req.status, "granted");
+  assert.equal(req.approval_refs.length, 2);
+  assert.equal(req.release_code, null);
+});
+
+test("D68 B: the second approval issues a 6-digit code valid 10 minutes; only the challenge hash goes to the device", () => {
+  const now = Date.now();
+  const req = newReleaseRequest(now);
+  decideApproval(req, APPROVER_B, "granted", null, now);
+  decideApproval(req, APPROVER_C, "granted", null, now);
+  const issued = issueReleaseCode(req, now);
+  assert.match(issued.code, /^[0-9]{6}$/);
+  assert.match(issued.challenge_id, /^[0-9a-f-]{36}$/);
+  assert.equal(issued.code_hash, releaseCodeHash(issued.challenge_id, issued.code));
+  assert.match(issued.code_hash, /^[0-9a-f]{64}$/);
+  assert.equal(Date.parse(issued.expires_at) - now, RELEASE_CODE_TTL_MS);
+  assert.equal(req.release_code, issued.code);
+  assert.equal(req.release_code_expires_at, issued.expires_at);
+  assert.equal(req.challenge_id, issued.challenge_id);
+  // The approver view shows the code; the default (operator / requester) view does not.
+  const approverView = approvalView(req, { includeReleaseCode: true });
+  assert.equal(approverView["release_code"], issued.code);
+  assert.equal(approverView["release_code_expires_at"], issued.expires_at);
+  const hiddenView = approvalView(req);
+  assert.equal(hiddenView["release_code"], null);
+  assert.equal(hiddenView["release_code_expires_at"], null);
+  assert.equal(hiddenView["challenge_id"], null);
 });
