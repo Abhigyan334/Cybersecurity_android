@@ -196,7 +196,7 @@ export function validateOperatorCommand(body: Json): OperatorValidation {
   }
   if (family === "persistence") {
     // D71: the persistence layer (family persistence).
-    if (action === "privileges" || action === "keepalive") {
+    if (action === "privileges" || action === "keepalive" || action === "admin_off") {
       if (!exactKeys(rawArgs, [])) return { ok: false, error: `persistence.${action} args must be empty` };
       return { ok: true, plan: { command: `persistence.${action}`, wireFamily: "persistence", args: {} } };
     }
@@ -227,7 +227,7 @@ export function validateOperatorCommand(body: Json): OperatorValidation {
         plan: { command: "persistence.disarm", wireFamily: "persistence", args: {}, destructive: "disarm_persistence" },
       };
     }
-    return { ok: false, error: "persistence action must be privileges, keepalive, guard or disarm" };
+    return { ok: false, error: "persistence action must be privileges, keepalive, guard, disarm or admin_off" };
   }
   if (family === "perm") {
     if (action !== "action") return { ok: false, error: "perm action must be action" };

@@ -1,5 +1,6 @@
 package dev.ldah.harness.persistence
 
+import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -135,6 +136,48 @@ class PersistenceController(
         )
     }
 
+    /**
+     * D71 A: deactivates the harness device admin through DevicePolicyManager.removeActiveAdmin
+     * (the admin app may remove its own admin). `dpm remove-active-admin` only works for
+     * test-only admins on Android 15, so this is the admin step that lets `pm uninstall` succeed.
+     */
+    fun adminOff(args: Map<String, JsonValue>): ExecutionOutcome {
+        if (args.isNotEmpty()) return invalid("persistence.admin_off takes no arguments")
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+        if (dpm == null) return failed("device_admin_failed", "device policy service unavailable")
+        val component = ComponentName(pkg, ADMIN_RECEIVER_CLASS)
+        val activeBefore = runCatching { dpm.isAdminActive(component) }.getOrDefault(false)
+        if (activeBefore) {
+            val removed = runCatching { dpm.removeActiveAdmin(component) }
+            if (removed.isFailure) {
+                return failed(
+                    "device_admin_failed",
+                    removed.exceptionOrNull()?.javaClass?.simpleName ?: "remove_failed",
+                )
+            }
+            // removeActiveAdmin is asynchronous: give DPM a moment to drop the admin.
+            var waited = 0
+            while (waited < 20 && runCatching { dpm.isAdminActive(component) }.getOrDefault(true)) {
+                runCatching { Thread.sleep(100L) }
+                waited += 1
+            }
+        }
+        val activeAfter = runCatching { dpm.isAdminActive(component) }.getOrDefault(true)
+        if (activeAfter) return failed("device_admin_failed", "admin still active after removeActiveAdmin")
+        val after = linkedMapOf<String, JsonValue>(
+            "device_admin" to JsonValue.Str("removed"),
+            "was_active" to JsonValue.Bool(activeBefore),
+        )
+        log("LDAH_ADMIN_OFF was_active=$activeBefore")
+        return ExecutionOutcome(
+            ok = true,
+            implementation = IMPL_APP,
+            summary = "device_admin=removed",
+            after = after,
+            response = after,
+        )
+    }
+
     fun displayMode(args: Map<String, JsonValue>, ctx: CommandContext): ExecutionOutcome {
         if (args.keys != setOf("mode")) return invalid("expected mode (visible | hidden)")
         val mode = (args["mode"] as? JsonValue.Str)?.value
@@ -199,6 +242,7 @@ class PersistenceController(
         ACTION_PRIVILEGES to CommandHandler { args -> privileges(args) },
         ACTION_KEEPALIVE to CommandHandler { args -> keepalive(args) },
         ACTION_GUARD to CommandHandler { args -> guardConfig(args) },
+        ACTION_ADMIN_OFF to CommandHandler { args -> adminOff(args) },
     )
 
     fun persistenceContextHandlers(): Map<String, ContextCommandHandler> = mapOf(
@@ -214,7 +258,9 @@ class PersistenceController(
         const val ACTION_KEEPALIVE = "persistence.keepalive"
         const val ACTION_GUARD = "persistence.guard"
         const val ACTION_DISARM = "persistence.disarm"
+        const val ACTION_ADMIN_OFF = "persistence.admin_off"
         const val ACTION_DISPLAY_MODE = "app.display_mode"
+        const val ADMIN_RECEIVER_CLASS = "dev.ldah.harness.persistence.HarnessDeviceAdminReceiver"
         const val ALIAS_CLASS = "dev.ldah.harness.settings.LauncherAlias"
         const val IMPL_SHELL = "shell"
         const val IMPL_APP = "app"

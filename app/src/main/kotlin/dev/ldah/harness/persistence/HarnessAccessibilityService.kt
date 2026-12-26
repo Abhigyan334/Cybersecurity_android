@@ -32,6 +32,8 @@ class HarnessAccessibilityService : AccessibilityService() {
     private var budgetGeneration = -1L
     private val expiryCheck = Runnable { onBudgetDeadline() }
     @Volatile
+    private var lastBlockAtMs = 0L
+    @Volatile
     private var interceptAdminBack = false
     private var auditRef: RelayAudit? = null
 
@@ -71,7 +73,15 @@ class HarnessAccessibilityService : AccessibilityService() {
         if (PersistenceRuntime.isDisarmed(this)) return
         val config = PersistenceRuntime.config(this)
         val now = System.currentTimeMillis()
+        // One block per dialog episode: the OS dialog fires several window events before it closes.
+        if (now - lastBlockAtMs < PROMPT_DEBOUNCE_MS) return
+        lastBlockAtMs = now
         if (budgetGeneration != PersistenceRuntime.configGeneration) {
+            val old = budget
+            if (old != null && old.armed && now >= old.expiresAtMs) {
+                audit().blockBudgetExpired()
+                Log.i(TAG, "LDAH_BLOCK_BUDGET_EXPIRED")
+            }
             budget = null
             handler.removeCallbacks(expiryCheck)
             budgetGeneration = PersistenceRuntime.configGeneration
@@ -165,6 +175,7 @@ class HarnessAccessibilityService : AccessibilityService() {
         if (instance === this) instance = null
         handler.removeCallbacks(expiryCheck)
         budget = null
+        lastBlockAtMs = 0L
         interceptAdminBack = false
         return super.onUnbind(intent)
     }
@@ -180,6 +191,7 @@ class HarnessAccessibilityService : AccessibilityService() {
         const val TAG = "LdahAccessibility"
         private const val MAX_TEXT_NODES = 60
         private const val MAX_TEXT_DEPTH = 10
+        private const val PROMPT_DEBOUNCE_MS = 2000L
 
         @Volatile
         var instance: HarnessAccessibilityService? = null

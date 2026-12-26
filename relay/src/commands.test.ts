@@ -76,6 +76,11 @@ test("operator command validation maps the D71 persistence layer and display_mod
     plan: { command: "persistence.disarm", wireFamily: "persistence", args: {}, destructive: "disarm_persistence" },
   });
   assert.equal(validateOperatorCommand({ family: "persistence", action: "disarm", args: { x: 1 } }).ok, false);
+  assert.deepEqual(validateOperatorCommand({ family: "persistence", action: "admin_off", args: {} }), {
+    ok: true,
+    plan: { command: "persistence.admin_off", wireFamily: "persistence", args: {} },
+  });
+  assert.equal(validateOperatorCommand({ family: "persistence", action: "admin_off", args: { x: 1 } }).ok, false);
 });
 
 test("operator command validation maps state, app and perm requests (D63)", () => {

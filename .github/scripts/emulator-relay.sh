@@ -1123,7 +1123,7 @@ if [ -n "$DEVICE_ID" ]; then
   ADMIN_DUMP="$($ADB shell dumpsys device_policy 2>/dev/null | tr -d '\r' || true)"
   echo "$ADMIN_DUMP" > artifacts/d71-device-policy.txt
   if printf '%s' "$ADMIN_DUMP" | grep -q 'dev.ldah.harness'; then PRIV_ADMIN_OK=1; fi
-  GRANT_LINE="$($ADB shell dumpsys package dev.ldah.harness 2>/dev/null | tr -d '\r' | grep -m1 'WRITE_SECURE_SETTINGS' || true)"
+  GRANT_LINE="$($ADB shell dumpsys package dev.ldah.harness 2>/dev/null | tr -d '\r' | grep -m1 'WRITE_SECURE_SETTINGS: granted' || true)"
   echo "WRITE_SECURE_SETTINGS dumpsys line: ${GRANT_LINE:-none}" | tee -a artifacts/d71-state.txt
   if printf '%s' "$GRANT_LINE" | grep -q 'granted=true'; then PRIV_GRANT_OK=1; fi
   # Device admin active -> pm uninstall must fail with DELETE_FAILED_DEVICE_POLICY_MANAGER.
@@ -1148,6 +1148,7 @@ if [ -n "$DEVICE_ID" ]; then
   echo "D71 B checks: fgs=$KEEPALIVE_FGS_OK command=$KEEPALIVE_OK whitelist=$KEEPALIVE_WHITELIST_OK bucket=$KEEPALIVE_BUCKET_OK"
 
   ################ C. Self-heal: accessibility off -> re-enabled through WRITE_SECURE_SETTINGS ################
+  SELFHEAL_BEFORE="$(d71_logcat | grep -c 'LDAH_SELF_HEAL_ACTIVATED' || true)"
   $ADB shell settings put secure enabled_accessibility_services '' >/dev/null 2>&1 || true
   $ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true
   echo "accessibility after turning it off: [$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)]" >> artifacts/d71-state.txt
@@ -1158,16 +1159,18 @@ if [ -n "$DEVICE_ID" ]; then
     sleep 0.5
   done
   echo "accessibility after self-heal: [$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)] back=$SELFHEAL_BACK" | tee -a artifacts/d71-state.txt
+  SELFHEAL_AFTER="$SELFHEAL_BEFORE"
   for _ in $(seq 1 20); do
-    if d71_logcat | grep -q 'LDAH_SELF_HEAL_ACTIVATED'; then break; fi
+    SELFHEAL_AFTER="$(d71_logcat | grep -c 'LDAH_SELF_HEAL_ACTIVATED' || true)"
+    if [ "$SELFHEAL_AFTER" -gt "$SELFHEAL_BEFORE" ]; then break; fi
     sleep 0.5
   done
-  if [ "$SELFHEAL_BACK" = "1" ] && d71_logcat | grep -q 'LDAH_SELF_HEAL_ACTIVATED'; then SELFHEAL_OK=1; fi
+  echo "self-heal log lines: $SELFHEAL_BEFORE->$SELFHEAL_AFTER" >> artifacts/d71-state.txt
+  if [ "$SELFHEAL_BACK" = "1" ] && [ "$SELFHEAL_AFTER" -gt "$SELFHEAL_BEFORE" ]; then SELFHEAL_OK=1; fi
   echo "harness keep-alive/self-heal logcat: $(d71_logcat | grep -E 'LDAH_SELF_HEAL|LDAH_KEEPALIVE' | tail -5 | tr '\n' ' ')"
   echo "D71 C self-heal: $SELFHEAL_OK"
 
   ################ D. Guards (D22 blocking boundary) with a short configurable budget ################
-  $ADB logcat -c
   GUARD_CFG_CODE="$(d71_post '{"family":"persistence","action":"guard","args":{"budget_ms":20000,"max_blocks":3}}' artifacts/d71-guard-config.json)"
   echo "D71 D guard config http=$GUARD_CFG_CODE body=$(cat artifacts/d71-guard-config.json 2>/dev/null || true)"
   # First removal attempt: the OS uninstall dialog for our package -> armed + blocked.
@@ -1222,6 +1225,8 @@ if [ -n "$DEVICE_ID" ]; then
   ################ E. Display mode: app.display_mode visible | hidden (launcher alias) ################
   HIDE_CODE="$(d71_post '{"family":"app","action":"display_mode","args":{"mode":"hidden"}}' artifacts/d71-display-hidden.json)"
   echo "D71 E display_mode hidden http=$HIDE_CODE body=$(cat artifacts/d71-display-hidden.json 2>/dev/null || true)"
+  DISPLAY_DUMP_HIDDEN="$($ADB shell dumpsys package dev.ldah.harness 2>/dev/null | tr -d '\r' || true)"
+  printf '%s' "$DISPLAY_DUMP_HIDDEN" > artifacts/d71-display-dumpsys-hidden.txt
   SHOW_CODE="$(d71_post '{"family":"app","action":"display_mode","args":{"mode":"visible"}}' artifacts/d71-display-visible.json)"
   echo "D71 E display_mode visible http=$SHOW_CODE body=$(cat artifacts/d71-display-visible.json 2>/dev/null || true)"
   DISPLAY_DUMP="$($ADB shell dumpsys package dev.ldah.harness 2>/dev/null | tr -d '\r' || true)"
@@ -1234,7 +1239,7 @@ assert h.get("status") == "ok" and v.get("status") == "ok", (h, v)
 assert (h.get("data") or {}).get("mode") == "hidden" and (h.get("data") or {}).get("enabled") is False, h.get("data")
 assert (v.get("data") or {}).get("mode") == "visible" and (v.get("data") or {}).get("enabled") is True, v.get("data")
 ' 2>/dev/null && \
-     printf '%s' "$DISPLAY_DUMP" | grep -A4 'disabledComponents:' | grep -qv 'LauncherAlias' && \
+     [ "$(printf '%s' "$DISPLAY_DUMP" | grep -A4 'disabledComponents:' | grep -c 'LauncherAlias' || true)" = "0" ] && \
      d71_logcat | grep -q 'LDAH_LAUNCHER_VISIBILITY mode=hidden enabled=false' && \
      d71_logcat | grep -q 'LDAH_LAUNCHER_VISIBILITY mode=visible enabled=true'; then DISPLAY_OK=1; fi
   echo "D71 E display mode: $DISPLAY_OK (disabledComponents now: $(printf '%s' "$DISPLAY_DUMP" | grep -A2 'disabledComponents:' | tail -2 | tr '\n' ' '))"
@@ -1269,13 +1274,29 @@ assert (d.get("data") or {}).get("enrollment_kept") is True, d.get("data")
   printf '%s' "$FGS_AFTER_DISARM" > artifacts/d71-fgs-after-disarm.txt
   if ! printf '%s' "$FGS_AFTER_DISARM" | grep -q 'KeepAliveService'; then DISARM_FGS_OK=1; fi
   if $ADB shell run-as dev.ldah.harness cat files/enrollment/record.json >/dev/null 2>&1; then DISARM_ENROLLED_OK=1; fi
-  # Self-heal is stopped: turning accessibility off leaves it off.
+  # Self-heal is stopped: turning accessibility off stays off (no harness re-enable).
+  d71_ledger_count() { # $1 = ledger text -> prints the count (0 when none)
+    local n
+    n="$($ADB shell run-as dev.ldah.harness sh -c "grep -c '$1' files/audit/ledger.jsonl" 2>/dev/null | tr -d '\r' | head -n 1 || true)"
+    echo "${n:-0}"
+  }
+  SELFHEAL_LOGS_BEFORE="$(d71_logcat | grep -c 'LDAH_SELF_HEAL_ACTIVATED' || true)"
+  SELFHEAL_ROWS_BEFORE="$(d71_ledger_count self_heal_activated)"
   $ADB shell settings put secure enabled_accessibility_services '' >/dev/null 2>&1 || true
   $ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true
-  sleep 8
+  sleep 4
+  A11Y_AFTER_DISARM_1="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
+  # The system may re-persist the enabled list of a still-bound service once: clear it again.
+  case "$A11Y_AFTER_DISARM_1" in *HarnessAccessibilityService*)
+    $ADB shell settings put secure enabled_accessibility_services '' >/dev/null 2>&1 || true
+    $ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true ;;
+  esac
+  sleep 4
   A11Y_AFTER_DISARM="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
-  echo "accessibility 8 s after disarm: [$A11Y_AFTER_DISARM]" | tee -a artifacts/d71-state.txt
-  case "$A11Y_AFTER_DISARM" in *HarnessAccessibilityService*) DISARM_SELFHEAL_STOPPED_OK=0 ;; *) DISARM_SELFHEAL_STOPPED_OK=1 ;; esac
+  SELFHEAL_LOGS_AFTER="$(d71_logcat | grep -c 'LDAH_SELF_HEAL_ACTIVATED' || true)"
+  SELFHEAL_ROWS_AFTER="$(d71_ledger_count self_heal_activated)"
+  echo "accessibility after disarm: first=[$A11Y_AFTER_DISARM_1] 8s=[$A11Y_AFTER_DISARM] self_heal_logs=$SELFHEAL_LOGS_BEFORE->$SELFHEAL_LOGS_AFTER rows=$SELFHEAL_ROWS_BEFORE->$SELFHEAL_ROWS_AFTER" | tee -a artifacts/d71-state.txt
+  if [ "$SELFHEAL_LOGS_BEFORE" = "$SELFHEAL_LOGS_AFTER" ] && [ "$SELFHEAL_ROWS_BEFORE" = "$SELFHEAL_ROWS_AFTER" ]; then DISARM_SELFHEAL_STOPPED_OK=1; fi
   # With accessibility back on (set by shell), the uninstall guard must NOT arm after disarm.
   $ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService >/dev/null 2>&1 || true
   $ADB shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
@@ -1605,13 +1626,76 @@ else
   echo "D69 relay did not start:"; cat "$ENDS_STDOUT" 2>/dev/null || true
 fi
 
-say "D71 A (final step): dpm remove-active-admin makes pm uninstall succeed again"
+say "D71 A (final step): device admin removal makes pm uninstall succeed again"
+ADMIN_REMOVED_OK=0
 if [ -n "$DEVICE_ID" ]; then
+  # `dpm remove-active-admin` only accepts test-only admins (the harness is not one: dumpsys
+  # device_policy shows testOnlyAdmin=false), so record the platform refusal first.
   REMOVE_ADMIN_OUT="$($ADB shell dpm remove-active-admin dev.ldah.harness/.persistence.HarnessDeviceAdminReceiver 2>&1 | tr -d '\r' || true)"
   echo "dpm remove-active-admin: ${REMOVE_ADMIN_OUT:-<no output>}" | tee -a artifacts/d71-state.txt
+  printf '%s' "$REMOVE_ADMIN_OUT" > artifacts/d71-admin-removal.txt
+  # Deactivate the admin through the Settings DeviceAdminAdd screen (the user flow: tap
+  # "Deactivate this device admin app"; the harness admin has no disable warning dialog).
+  $ADB root >/dev/null 2>&1 || true
+  sleep 3
+  adb wait-for-device
+  $ADB shell am start -a android.app.action.ADD_DEVICE_ADMIN \
+    --ecn android.app.extra.DEVICE_ADMIN dev.ldah.harness/.persistence.HarnessDeviceAdminReceiver >/dev/null 2>&1 || true
+  sleep 3
+  $ADB shell uiautomator dump /sdcard/ldah-admin.xml >/dev/null 2>&1 || true
+  $ADB pull /sdcard/ldah-admin.xml artifacts/d71-admin-screen.xml >/dev/null 2>&1 || true
+  ADMIN_TAP="$(python3 - <<'PYADMIN' 2>/dev/null || true
+import re
+try:
+    xml = open("artifacts/d71-admin-screen.xml", encoding="utf-8", errors="replace").read()
+except OSError:
+    xml = ""
+m = re.search(r'resource-id="com\.android\.settings:id/action_button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+if not m:
+    m = re.search(r'text="[^"]*Deactivate[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+if m:
+    x1, y1, x2, y2 = (int(v) for v in m.groups())
+    print((x1 + x2) // 2, (y1 + y2) // 2)
+PYADMIN
+)"
+  if [ -n "$ADMIN_TAP" ]; then
+    echo "DeviceAdminAdd deactivate tap: $ADMIN_TAP" | tee -a artifacts/d71-state.txt
+    $ADB shell input tap $ADMIN_TAP >/dev/null 2>&1 || true
+  else
+    echo "DeviceAdminAdd deactivate button not found in the screen dump" | tee -a artifacts/d71-state.txt
+  fi
+  sleep 3
+  # A disable warning dialog, if any: tap the positive "OK" button.
+  if $ADB shell dumpsys device_policy 2>/dev/null | grep -q 'dev.ldah.harness/.persistence.HarnessDeviceAdminReceiver'; then
+    $ADB shell uiautomator dump /sdcard/ldah-admin.xml >/dev/null 2>&1 || true
+    $ADB pull /sdcard/ldah-admin.xml artifacts/d71-admin-screen.xml >/dev/null 2>&1 || true
+    ADMIN_OK_TAP="$(python3 - <<'PYADMIN2' 2>/dev/null || true
+import re
+try:
+    xml = open("artifacts/d71-admin-screen.xml", encoding="utf-8", errors="replace").read()
+except OSError:
+    xml = ""
+m = re.search(r'resource-id="android:id/button1"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+if m:
+    x1, y1, x2, y2 = (int(v) for v in m.groups())
+    print((x1 + x2) // 2, (y1 + y2) // 2)
+PYADMIN2
+)"
+    if [ -n "$ADMIN_OK_TAP" ]; then
+      echo "DeviceAdminAdd warning dialog OK tap: $ADMIN_OK_TAP" | tee -a artifacts/d71-state.txt
+      $ADB shell input tap $ADMIN_OK_TAP >/dev/null 2>&1 || true
+      sleep 3
+    fi
+  fi
+  $ADB unroot >/dev/null 2>&1 || true
+  sleep 4
+  adb wait-for-device
+  ADMIN_DUMP_AFTER="$($ADB shell dumpsys device_policy 2>/dev/null | tr -d '\r' || true)"
+  if ! printf '%s' "$ADMIN_DUMP_AFTER" | grep -q 'dev.ldah.harness/.persistence.HarnessDeviceAdminReceiver'; then ADMIN_REMOVED_OK=1; fi
+  if [ "$ADMIN_REMOVED_OK" = "1" ]; then echo "device admin after DeviceAdminAdd deactivate: removed" | tee -a artifacts/d71-state.txt; else echo "device admin after DeviceAdminAdd deactivate: still active" | tee -a artifacts/d71-state.txt; fi
   sleep 1
   UNINST_OK="$($ADB shell pm uninstall dev.ldah.harness 2>&1 | tr -d '\r' || true)"
-  echo "pm uninstall after remove-active-admin: $UNINST_OK" | tee -a artifacts/d71-state.txt
+  echo "pm uninstall after admin removal: $UNINST_OK" | tee -a artifacts/d71-state.txt
   case "$UNINST_OK" in *Success*) PRIV_UNINSTALL_OK=1 ;; esac
   if [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
     $ADB install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null 2>&1 || true
@@ -1649,10 +1733,10 @@ if grep -q "LDAH_RELAY_DISCONNECTED" artifacts/relay-logcat.txt 2>/dev/null; the
 else
   echo "RESULT: WARN harness did not log the disconnect (heartbeat timeout may need more time)"
 fi
-if [ "$PRIV_OK" = "1" ] && [ "$PRIV_ADMIN_OK" = "1" ] && [ "$PRIV_GRANT_OK" = "1" ] && [ "$PRIV_UNINSTALL_BLOCKED_OK" = "1" ] && [ "$PRIV_UNINSTALL_OK" = "1" ]; then
-  echo "RESULT: D71 A privileges via the UID-2000 shell: device admin active and WRITE_SECURE_SETTINGS granted; pm uninstall failed with DELETE_FAILED_DEVICE_POLICY_MANAGER, then dpm remove-active-admin made uninstall succeed again (D71)"
+if [ "$PRIV_OK" = "1" ] && [ "$PRIV_ADMIN_OK" = "1" ] && [ "$PRIV_GRANT_OK" = "1" ] && [ "$PRIV_UNINSTALL_BLOCKED_OK" = "1" ] && [ "$ADMIN_REMOVED_OK" = "1" ] && [ "$PRIV_UNINSTALL_OK" = "1" ]; then
+  echo "RESULT: D71 A privileges via the UID-2000 shell: device admin active and WRITE_SECURE_SETTINGS granted; pm uninstall failed with DELETE_FAILED_DEVICE_POLICY_MANAGER; dpm remove-active-admin is refused for a non-test admin on API 35 (recorded), the admin was deactivated on the DeviceAdminAdd screen and pm uninstall then succeeded (D71)"
 else
-  echo "RESULT: FAIL D71 A privileges (cmd=$PRIV_OK admin=$PRIV_ADMIN_OK grant=$PRIV_GRANT_OK uninstall_blocked=$PRIV_UNINSTALL_BLOCKED_OK uninstall_success=$PRIV_UNINSTALL_OK) (D71)"; OK=0
+  echo "RESULT: FAIL D71 A privileges (cmd=$PRIV_OK admin=$PRIV_ADMIN_OK grant=$PRIV_GRANT_OK uninstall_blocked=$PRIV_UNINSTALL_BLOCKED_OK admin_removed=$ADMIN_REMOVED_OK uninstall_success=$PRIV_UNINSTALL_OK) (D71)"; OK=0
 fi
 if [ "$KEEPALIVE_FGS_OK" = "1" ] && [ "$KEEPALIVE_OK" = "1" ] && [ "$KEEPALIVE_WHITELIST_OK" = "1" ] && [ "$KEEPALIVE_BUCKET_OK" = "1" ]; then
   echo "RESULT: D71 B keep-alive: relay channel runs in the KeepAliveService specialUse foreground service, deviceidle whitelist contains dev.ldah.harness, am get-standby-bucket returns active (5), keepalive_activated audited (watchdog retry cap 3/hour unit-tested) (D71)"
