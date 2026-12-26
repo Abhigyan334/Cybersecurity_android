@@ -43,6 +43,7 @@ object RelayRunner {
                 val deviceId = record?.deviceId ?: guard.asset
                 val deviceClass = guard.deviceClass.name
                 val publicKey = Ed25519Keys.publicKeyFromSpki(config.relayPublicKeySpki)
+                log("LDAH_RELAY_KEY_LOADED signing_key_id=${config.signingKeyId}")
                 val audit = RelayAudit(guard.ledger, deviceId, guard.campaignId, guard.hostName)
                 val clientRef = AtomicReference<RelayClient?>(null)
                 val tunnel = RelayTunnel(

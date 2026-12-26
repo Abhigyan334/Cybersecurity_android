@@ -98,7 +98,8 @@ sleep 1
 CONFIG='{"endpoint":"wss://10.0.2.2:'"$RELAY_PORT"'","spki_sha256":"'"$SPKI_PIN"'","relay_public_key":"'"$RELAY_PUBKEY"'","device_port":'"$DEVICE_PORT"',"heartbeat_ms":3000,"signing_key_id":"relay-ci-1"}'
 printf '%s' "$CONFIG" | $ADB shell "run-as dev.ldah.harness sh -c 'mkdir -p files/relay; cat > files/relay/config.json'"
 echo "config.json: $($ADB shell run-as dev.ldah.harness cat files/relay/config.json 2>&1 | tr -d '\r')"
-echo "enrollment record present: $($ADB shell run-as dev.ldah.harness sh -c 'test -f files/enrollment/record.json && echo yes || echo no' | tr -d '\r')"
+echo "enrollment record: $($ADB shell run-as dev.ldah.harness cat files/enrollment/record.json 2>&1 | tr -d '\r')"
+$ADB logcat -c
 
 # The debug activity is exported=false, so `am start` needs adb root (CI only, D46/D49).
 # adb root/unroot restarts adbd. service.adb.tcp.port=5555 makes the device's adbd listen on
@@ -112,15 +113,15 @@ sleep 2
 adb wait-for-device
 $ADB shell am start -n dev.ldah.harness/.relay.RelayDebugActivity
 echo "am start exit: $?"
-sleep 1
+sleep 2
+echo "guardrails + relay startup logcat:"
+$ADB logcat -d -s LdahGuardrails:I LdahRelay:I 2>/dev/null | tail -20 || true
 $ADB unroot >/dev/null 2>&1 || true
 sleep 4
 adb wait-for-device
-$ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService >/dev/null 2>&1 || true
 echo "adb shell id: $($ADB shell id | tr -d '\r')"
 echo "service.adb.tcp.port: $($ADB shell getprop service.adb.tcp.port | tr -d '\r')"
 echo "guest port 5555 listeners: $($ADB shell 'cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -ci ":15B3 "' | tr -d '\r')"
-$ADB logcat -c
 
 say "wait up to 60s for the harness to register and the relay to open a tunnel listener"
 TUNNEL_PORT=""
@@ -136,6 +137,11 @@ cat "$RELAY_STDOUT" 2>/dev/null || true
 echo "--- harness relay logcat ---"
 $ADB logcat -d -s LdahRelay:I 2>/dev/null | tail -20 || true
 if [ -z "$TUNNEL_PORT" ]; then
+  echo "--- diagnostics: harness process, crash log, relay logcat ---"
+  echo "pidof dev.ldah.harness: $($ADB shell pidof dev.ldah.harness 2>/dev/null | tr -d '\r')"
+  $ADB logcat -d -s LdahGuardrails:I LdahRelay:I LdahOnboarding:I 2>/dev/null | tail -40 || true
+  $ADB logcat -d 2>/dev/null | grep -iE "dev.ldah.harness|FATAL EXCEPTION|AndroidRuntime" | tail -40 || true
+  $ADB logcat -d -b crash 2>/dev/null | tail -30 || true
   echo "RESULT: FAIL harness did not register or the relay opened no tunnel listener"
   exit 1
 fi
