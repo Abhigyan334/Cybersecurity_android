@@ -876,6 +876,40 @@ draft 14 add the `transport` field and four event types, and are tagged `v0.14-c
   `app.uninstall` row (command_rejected, `approval_required`) with transport p2p;
   `session_ended` `controller_closed`; `p2p_arm_closed` `window_expired`.
 
+### D82 CI result (run 52011376002, commit 55e7ce4)
+
+- `build` and `p2p-control` success; `emulator-smoke` (relay path, untouched) success.
+- `p2p-control`: real WebRTC ICE between the API 35 x86_64 emulator and the Node peer on
+  the runner over `ws://10.0.2.2:8787` with `iceServers: []`. Selected candidate-pair type
+  `srflx` (harness `p2p_session_established` row and peer `getStats`).
+- Peer log: unknown knocker refused `unknown_knocker` with `offer_generated: false` (no
+  SDP); enrolled knock -> offer (707 B) -> answer -> data channel `ldah/ctrl` open ->
+  harness binding verified; `handshake_ms: 1226`; `state.get` result `ok`,
+  `first_envelope_ms: 2207`; `app.uninstall` result `denied` / `approval_required`; peer
+  `bye controller_closed`; stub logged `ws_closed conn=a` then `notified bye harness_left
+  to=b` 2 ms later (D79: harness socket closed at session end). Stub log has message kinds
+  only (no SDP, signature, envelope or token).
+- Harness logcat: `LDAH_P2P_ARM_OPENED budget_ms=20000 initiator=controller`,
+  `LDAH_INDICATOR_UP bound_to=controller`, `LDAH_P2P_HANDSHAKE_REJECTED
+  reason=unknown_knocker`, `LDAH_P2P_OFFER_SENT`, `LDAH_P2P_SESSION_ESTABLISHED
+  candidate_pair=srflx`, `LDAH_P2P_BINDING_SENT`, `LDAH_P2P_SESSION_ENDED
+  reason=controller_closed`, `LDAH_P2P_SIGNAL_CLOSED reason=controller_closed`,
+  `LDAH_P2P_ARM_CLOSED reason=window_expired` at the 20 s deadline, `LDAH_INDICATOR_DOWN
+  bound_to=controller`, `LDAH_P2P_DONE`.
+- Ledger (8 rows, chain OK, `verify_ledger.py --expect-p2p` OK): `transport: p2p` on every
+  row; seq 1 `p2p_arm_opened`, seq 2 `p2p_handshake_rejected` (`unknown_knocker`), seq 3
+  `p2p_session_established` (`candidate_pair_type: srflx`), seq 4-5 `command_received` /
+  `command_finished` `state.get` (`success`), seq 6 `command_rejected` `app.uninstall`
+  (`approval_required`), seq 7 `session_ended` (`controller_closed`), seq 8
+  `p2p_arm_closed` (`window_expired`).
+- Job checks: no ICE provider URL pattern in repo sources, no run token in the APK, no ICE
+  URL in the APK. CI debug APK 35,835,733 bytes (local build 35,863,640; v0.13 baseline
+  14,715,886; delta +20.17 MiB, see KNOWN_LIMITS.md).
+- Earlier failing iterations of `p2p-control` were tool-side only (`crypto.hkdfSync`
+  returns an ArrayBuffer on Node 24; the peer read a `Uint8Array` as a Buffer and matched
+  the refusal `bye` as the session-end `bye`); no harness logic changed after the first
+  on-device run.
+
 ## CI traps (D44)
 
 Three runner facts learned on the way to the green CI gate:

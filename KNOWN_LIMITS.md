@@ -73,17 +73,22 @@ split (or dropping `x86_64` from release) would recover roughly half of the delt
 - **No revocation list check on the seat key beyond enrolment.** The harness checks the
   knock and the answer binding against the enrolled seat public key provided in runtime
   config; key rotation is not part of this slice.
-- **Unit-tested only in this slice (no on-device proof yet):** the framing negative matrix
-  (over-cap, out-of-order id, duplicate id, timeout), the binding negative matrix
-  (malformed, wrong signer, mismatched fingerprint, replayed nonce, expired nonce), the
-  armed-window cap and auto-close, and the full loopback session. These run in
-  `:app:testDebugUnitTest` (JVM, `P2pSessionTest`, `ArmedWindowTest`, `TransportCoreTest`).
+- **Verified in CI vs unit-tested only.** The happy path (knock, offer/answer, real
+  WebRTC ICE, data channel, binding, `state.get`, denied `app.uninstall`, session end,
+  socket close, armed-window expiry) runs on-device in the `p2p-control` CI job (run
+  52011376002, commit 55e7ce4: `RESULT: P2P OK`, candidate-pair type `srflx`). The
+  negative matrices — framing (over-cap, out-of-order id, duplicate id, timeout) and
+  binding (malformed, wrong signer, mismatched fingerprint, replayed nonce, expired
+  nonce) plus the armed-window 5-minute clamp — are covered by JVM unit tests only
+  (`P2pSessionTest`, `ArmedWindowTest`, `TransportCoreTest`), not on device.
 - **Emulator/CI limits.** The CI job uses the API 35 `google_apis` x86_64 emulator with
   `-gpu swiftshader_indirect`; WebRTC ICE runs between the emulator and a Node peer on
-  the runner over `10.0.2.2`. The selected candidate-pair type is recorded best effort
-  from `getStats` and may be `unknown` in the emulator. If the emulator cannot complete
-  ICE in CI, the job fails and the result is reported as a GAP; a loopback-only run is
-  not evidence that real P2P works on a device.
+  the runner over `10.0.2.2`. The observed candidate pair was `srflx` (emulator virtual
+  NAT); no `host`-only, `relay` (TURN) or real-LAN path was tested. The candidate-pair
+  type is recorded best effort from `getStats` and can be `unknown`; the job does not
+  require a specific type. If the emulator cannot complete ICE in CI, the job fails and
+  the result is reported as a GAP; a loopback-only run is not evidence that real P2P works
+  on a device.
 - **Test tool deviations.** The signalling stub and the peer's WebSocket client are
   hand-rolled (zero runtime dependencies) instead of reusing the relay's `ws` dev
   dependency; they implement only RFC 6455 text frames, masking, ping/pong and close for
