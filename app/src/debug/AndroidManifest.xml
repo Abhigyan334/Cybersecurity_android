@@ -6,5 +6,9 @@
         <activity
             android:name=".onboarding.OnboardingDebugActivity"
             android:exported="false" />
+        <!-- D55 debug-only relay channel hook. Exported=false. -->
+        <activity
+            android:name=".relay.RelayDebugActivity"
+            android:exported="false" />
     </application>
 </manifest>

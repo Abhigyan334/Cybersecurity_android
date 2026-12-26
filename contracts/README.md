@@ -2,7 +2,7 @@
 
 Shared schemas for the harness (`app/`), the operator app (`controller/`), and the server (`relay/`).
 
-Slice 1a revises the two schemas from slice 1. Draft 3 adds the C1-C7 and R1-R3 items from attachment01 and attachment02. Draft 4 adds D21-D29 from attachment 03. Draft 4 (baseline tag `v0.4-contracts`) adds D28-D33 from attachment04. D34-D37 (attachment05) are build fixes for the `app/` skeleton. D39-D41 (attachment06) move the Gradle build to the repo root, add dependency verification, and add the slice 4 audit ledger (pure Kotlin in `app/`). D49/D50 (attachment09, attachment10) add the `onboarding_step` audit event type, `step` and `step_name` fields, `asset_tag` in the enrollment record, and the `audit_chain_broken` event type; draft 5 is tagged `v0.5-contracts`. D52 (attachment10, slice 7) adds the guardrail core in `app/`: enrollment, persistent ledger verify, scope gate and dispatcher stub. No `controller/` or `relay/` code exists yet.
+Slice 1a revises the two schemas from slice 1. Draft 3 adds the C1-C7 and R1-R3 items from attachment01 and attachment02. Draft 4 adds D21-D29 from attachment 03. Draft 4 (baseline tag `v0.4-contracts`) adds D28-D33 from attachment04. D34-D37 (attachment05) are build fixes for the `app/` skeleton. D39-D41 (attachment06) move the Gradle build to the repo root, add dependency verification, and add the slice 4 audit ledger (pure Kotlin in `app/`). D49/D50 (attachment09, attachment10) add the `onboarding_step` audit event type, `step` and `step_name` fields, `asset_tag` in the enrollment record, and the `audit_chain_broken` event type; draft 5 is tagged `v0.5-contracts`. D52 (attachment10, slice 7) adds the guardrail core in `app/`: enrollment, persistent ledger verify, scope gate and dispatcher stub. D53/D54/D55 (attachment11, slice 8) add the `command-envelope`, `seat` and `approval` schemas, the audit event type `command_rejected`, and `relay/` (Node + TypeScript relay, signed harness channel, ADB tunnel); draft 6 is tagged `v0.6-contracts`. `relay/` exists now; no `controller/` code exists yet.
 
 Terms (D26): "console" is retired. Controller = operator app. Relay = server. This rename applies to all text. JSON field names and enum values from draft 3 are unchanged.
 
@@ -50,13 +50,16 @@ Terms (D26): "console" is retired. Controller = operator app. Relay = server. Th
 - `schemas/session.schema.json`
 - `schemas/audit.schema.json`
 - `schemas/enrollment.schema.json`
+- `schemas/command-envelope.schema.json` (D54, draft 6)
+- `schemas/seat.schema.json` (D54, draft 6)
+- `schemas/approval.schema.json` (D54, draft 6)
 
-## Signing and verification (D20b)
+## Signing and verification (D20b, D55)
 
 - The server (relay) is the only command signer.
 - The operator app authenticates to the server with its seat token and client certificate.
-- The server signs the command envelope.
-- The harness verifies the envelope against the pinned server key.
+- The server signs the command envelope with Ed25519.
+- The harness verifies the envelope against the pinned server key (the relay Ed25519 public key, SPKI DER Base64, in the harness relay config). The signature is Ed25519 over the RFC 8785 canonical JSON of the `envelope` object, UTF-8, no whitespace. The wire message is `{"type":"command","envelope":{...},"signature":"<base64>"}`. Unsigned or wrongly signed commands are rejected with the audit row `command_rejected`.
 - `signing_key_id` in an audit row names the server key that signed the command envelope. It is null only for local harness events that have no server-signed command.
 
 ## Audit hash chain (D20c, slice 4)
@@ -93,6 +96,7 @@ Terms (D26): "console" is retired. Controller = operator app. Relay = server. Th
 One rule applies to all events: `options_hash` is the lowercase hex SHA-256 of the RFC 8785 (JCS) canonical JSON of the event's option or argument object, UTF-8, no whitespace.
 
 - scrcpy-server events and ADB tunnel events hash `{ "args": [ <exact argument strings in the order passed to scrcpy-server> ], "scrcpy_server_version": "<pinned version, for example 5.2>" }`.
+- Slice 8 tunnel (D55 C): there is no scrcpy-server yet (it starts in a later slice). The tunnel options object is `{"args":["connect","127.0.0.1:5555"],"scrcpy_server_version":"none"}` (the exact dial argument and the version sentinel `none`), so `options_hash` = `74b46516b1f90b63a2d8910115547ab166a322c135c86f8393441e24d328c053`. The harness and the relay compute the same hash and the harness rejects a command whose `options_hash` differs (`options_hash_mismatch`).
 - Helper calls hash `{ "method": "<name>", "args": { <canonical argument object> } }`.
 - Arguments are hashed, never stored. No sensitive value can leak through an `options_hash`.
 
@@ -264,6 +268,59 @@ Without `flagReportViewIds`, `AccessibilityNodeInfo.viewIdResourceName` is null 
 - D. Dispatcher stub (`dev.ldah.harness.commands.CommandDispatcher`): the single entry point `dispatch(family, action, args, commandId)`. It consults `ScopeGate`, writes one ledger row (`event_type: "command"`, `command_family` = family wire name, `result.status` = `denied` or `failed`, `result.error_code` = `scope_denied` / `ledger_chain_broken` / `not_implemented`, `options_hash` per D28) and returns a `DispatchResult`. No real commands exist yet: an allowed call is audited and returns `not_implemented`. Arguments are hashed, never stored.
 - Acceptance tests: `ScopeGateTest` (gate matrix), `EnrollmentTest` (record validation and safe default), `LocalAuditLogTest` (file persistence across reload, chain verify, tamper detection, `audit_chain_broken` event), `CommandDispatcherTest` (denied row, allowed stub row, broken-chain denial, options hash), plus the existing `AuditChainTest` / `AuditLedgerTest`.
 
+## D53 facts from the D50/D52 runs
+
+- The AVD sometimes boots behind a "Pixel Launcher isn't responding" ANR dialog. It can cover Settings during onboarding step 1. The CI onboarding script dismisses it with `Wait` before onboarding starts (settle loop in `emulator-onboarding.sh`; run 51833022302 hit it). The app itself never touches it.
+- Enrollment must be seeded BEFORE the app process starts. The onboarding script force-stops the harness, writes `files/enrollment/record.json` via `run-as`, and only then enables Accessibility and starts the debug entry point, because `HarnessApplication` validates the record at process start (run 51832011495 started its process before the seed and stayed `UNENROLLED` with the hash-form name). On a real phone the same is true: the record arrives while the app is dead. The D55 relay config follows the same rule: force-stop, seed `files/relay/config.json`, then start.
+- The Maven Central HTTP 429 retry wait is 45 s (`sleep 45` before the single D48 retry of `assembleDebug` and `testDebugUnitTest`).
+
+## D54 contract schemas
+
+Draft 6 adds the three schemas that were open points before:
+
+- `schemas/command-envelope.schema.json`: the relay-signed command envelope (D20b, D28, D55). Required: `envelope_version` (1), `command_id`, `command`, `command_family`, `device_id`, `campaign_id`, `session_id`, `params`, `options_hash`, `issued_at`, `expires_at`, `signing_key_id`, `signature`. Optional: `operator_id`, `seat_id`, `approval_refs`. The signature is Ed25519 over the RFC 8785 canonical JSON of the envelope without `signature`.
+- `schemas/seat.schema.json`: operator seat registry record (D11, D20b). A seat is never a target. No secret is stored: `client_cert_spki_sha256` (pin) and `token_id` (opaque id) only. `status` is `active` or `revoked`; `revoked` requires `revoked_at`.
+- `schemas/approval.schema.json`: two-approval record for the D8 destructive actions and D13 release requests. `required_approvals` is 2; `status` is `pending`, `granted`, `denied` or `expired`; `granted` needs two granted approvals, `denied` needs one denied approval. The server checks that approver ids are distinct and differ from the requester.
+
+`audit.schema.json` draft 6 adds the event type `command_rejected` (conditional: `result.status` is `denied` or `failed` and `result.error_code` is required) and the Slice 8 tunnel options object for `options_hash`. All six schema files parse as JSON. Tag: `v0.6-contracts`.
+
+## Slice 8 relay + channel + ADB tunnel (D55)
+
+### A. relay/
+
+- `relay/` is a new top-level directory and not part of the Android build. Language: Node + TypeScript (as D55 requires, so ws-scrcpy-web can live on the same box later; Node is available in this environment and on the runner).
+- Zero runtime dependencies: `package.json` has only the devDependencies `typescript` and `@types/node` (exact versions, `package-lock.json` committed). WebSocket framing (RFC 6455 server connection), RFC 8785 canonical JSON and Ed25519 signing use Node built-ins. `npm ci && npm run build` compiles to `relay/dist/` (gitignored); `npm test` runs the relay unit tests.
+- `src/main.ts`: wss server (`--host 127.0.0.1 --port 8443 --cert cert.pem --key key.pem --log relay-log.jsonl --key-id relay-ci-1 --device-port 5555`). The Ed25519 command key is generated per process and its SPKI DER Base64 is printed as `RELAY_PUBKEY`; the certificate SPKI SHA-256 is printed as `RELAY_SPKI_PIN`; one local TCP listener per registered device binds `127.0.0.1:<ephemeral>` and prints `RELAY_TUNNEL_PORT device_id=<id> port=<port>`.
+- `src/ws.ts` (WebSocket server connection), `src/protocol.ts` (envelope, signature, options hash), `src/jcs.ts` (RFC 8785). `relay/README.md` has the run steps.
+
+### B. Harness -> relay channel
+
+- `dev.ldah.harness.relay`: `PinnedTls` opens wss with certificate pinning. The self-signed per-run certificate is accepted only when SHA-256 of its SubjectPublicKeyInfo equals `spki_sha256` in the config (constant-time compare). Hostname verification (HTTPS endpoint identification) stays on, so the CI certificate carries SAN `IP:10.0.2.2, IP:127.0.0.1, DNS:localhost`.
+- Config: release hard-codes `RELEASE_ENDPOINT` and the pinned relay key/pin in `RelayConfigStore`; the debug build may override them with the app-private file `files/relay/config.json` (`endpoint`, `spki_sha256`, `relay_public_key`, `device_port`, `heartbeat_ms`, `signing_key_id`) so CI can use a per-run certificate and key. The release constants are placeholders that fail closed (`isProvisioned()` false -> `LDAH_RELAY_DISABLED reason=not_provisioned`) until the production relay key is provisioned.
+- `WebSocketClient`: minimal RFC 6455 client (masked client frames, fragmentation, ping/pong, close) over the pinned TLS socket. No new Android dependency, so dependency verification is unchanged.
+- Registration: `{"type":"register","protocol":1,"device_id","asset_tag","device_class","campaign_id"}`; relay answers `{"type":"registered","device_id","campaign_id","signing_key_id"}`. device_id is the enrollment `device_id` (CI: `emulator-5554`); asset_tag is `LAB-01`; device_class and campaign come from the validated enrollment record.
+- Heartbeat every `heartbeat_ms` (CI: 3000 ms); the read timeout is 3x the heartbeat, so a silent channel closes. Disconnect (EOF, write error, heartbeat timeout, server close) closes the tunnel and reconnects with exponential backoff 1 s, 2 s, 4 s ... max 30 s, reset after a successful registration.
+- Command verification (`CommandEnvelopeVerifier`): Ed25519 against the pinned relay key, then envelope checks (`envelope_version` 1; non-empty `command_id`, `command`, `command_family`, `campaign_id`, `session_id`; `device_id` equal to this device; `options_hash` 64 lowercase hex; `params` object; `issued_at`/`expires_at` date-time; not expired). Unsigned -> `unsigned`; bad signature -> `signature_invalid`; field problems -> `envelope_invalid`; expired -> `envelope_expired`. Every rejection writes an audit row `command_rejected` (`action: relay.command_verify`, `command_family: validation`, `result.status: denied`, `result.error_code`, `reason`, `after_state.command` name only, never arguments) and returns `command_result` denied.
+- Ed25519 on the device: platform `Ed25519` when present (API 33+), Conscrypt otherwise (already shipped for pairing).
+
+### C. ADB tunnel
+
+- Wire: text JSON control messages; binary WebSocket frames are tunnel bytes. One active tunnel per device at a time.
+- On a TCP client at the relay listener: relay creates `session_id` (UUID), sends the signed `tunnel.open` command (`command_family: session`, `options_hash` per D28) and buffers early TCP bytes. The harness checks `ScopeGate.relayTunnelDenial()` (enrolled LAB_INFRA/TEST_TARGET with a healthy ledger; UNENROLLED -> `scope_denied`; broken chain -> `ledger_chain_broken`), checks `params.device_port` and `options_hash`, dials `127.0.0.1:5555` on the device (5 s connect timeout; `device_dial_failed` on error), writes `adb_tunnel_opened`, sends `command_result ok` BEFORE starting the device->relay pump (so the relay is active before the first binary frame), then pipes bytes both ways until either side closes.
+- On close: both sockets close. `adb disconnect` closes the runner-side TCP -> relay logs `adb_tunnel_closed` and sends a signed `tunnel.close` -> harness closes its device socket, writes `adb_tunnel_closed` (`reason: relay_close`) and sends `tunnel_closed`. If the device side closes first, the harness writes `adb_tunnel_closed`, sends `tunnel_closed`, and the relay logs `adb_tunnel_closed` with that reason. A channel loss closes any open tunnel (`reason: relay_disconnected`).
+- A tunnel is a session (D21). Harness ledger rows: `adb_tunnel_opened` and `adb_tunnel_closed` with `session_id`, `options_hash`, `signing_key_id` (relay key), `initiator: controller`, `indicator_location: controller`, `command_family: session`, `reason` on close, and aggregate byte counters in `after_state` (no payload). Relay-side log (`artifacts/relay-log.jsonl`): the same two event types with `session_id`, `options_hash`, `device_id`, `campaign_id`, `reason`, `signing_key_id` ("ledger events on both ends").
+- Relay command rejection error codes: `unsigned`, `signature_invalid`, `envelope_invalid`, `envelope_expired`, `options_hash_mismatch`, `device_port_mismatch`, `scope_denied`, `ledger_chain_broken`, `tunnel_already_open`, `device_dial_failed`, `unknown_command`.
+- Debug entry: `dev.ldah.harness.relay.RelayDebugActivity` in `app/src/debug/`, exported=false, starts `RelayRunner` and stays in the foreground. Logcat tag `LdahRelay`: `LDAH_RELAY_CONFIG`, `LDAH_RELAY_CONNECTING`, `LDAH_RELAY_CONNECTED ... pin_ok=true`, `LDAH_RELAY_REGISTERED`, `LDAH_TUNNEL_OPENED`, `LDAH_TUNNEL_CLOSED`, `LDAH_COMMAND_REJECTED`, `LDAH_RELAY_DISCONNECTED`.
+- Unit tests (`RelayChannelTest`, 13 tests): a Node-produced signed envelope vector verifies on Kotlin (cross-language RFC 8785 + Ed25519), unsigned/tampered/wrong-key/expired/other-device rejections, Base64 round trip, WebSocket frame round trip and RFC accept key, debug config parse and fail-closed placeholder pin, tunnel gate denial per class and ledger health, and a real loopback tunnel test (open, pipe both ways, close from relay, `adb_tunnel_opened` / `adb_tunnel_closed` rows with session_id, options_hash, signing_key_id, initiator, indicator_location).
+
+### CI (`.github/scripts/emulator-relay.sh`, non-gating like the rest of the emulator job)
+
+- The emulator job builds the relay after downloading the APK (`cd relay && npm ci && npm run build`). `emulator-all.sh` runs the relay script last.
+- The relay script generates a self-signed EC P-256 certificate for the run (SAN `IP:10.0.2.2, IP:127.0.0.1, DNS:localhost`), computes its SPKI SHA-256 pin, starts the relay on the runner at `127.0.0.1:8443`, force-stops the app, seeds `files/relay/config.json` via `run-as` (endpoint `wss://10.0.2.2:8443`, the pin, `RELAY_PUBKEY`, device port 5555), sets CI-only `service.adb.tcp.port 5555` under `adb root` and starts `RelayDebugActivity` (exported=false needs `adb root`, CI only), then `adb unroot` so the guest adbd on 5555 runs as the shell user. It reads `RELAY_TUNNEL_PORT`, runs `adb connect 127.0.0.1:<tunnel_port>`, checks that `adb -s 127.0.0.1:<tunnel_port> shell id` contains `uid=2000(shell)`, runs `adb disconnect`, waits for the closes, pulls the ledger with `run-as`, runs `verify_ledger.py --expect-tunnel --relay-log artifacts/relay-log.jsonl` (chain recompute, tunnel rows with matching session_id/options_hash/controller initiator/relay signing key, opened before closed, relay log carries the same session_id/options_hash pair), stops the relay with SIGTERM and checks both sides logged the close. Artifact: `relay-tunnel` (`relay-poll.txt`, `relay-stdout.txt`, `relay-log.jsonl`, `relay-ledger.jsonl`, `relay-logcat.txt`, `relay-cert.pem`).
+- Local relay check before CI: relay unit tests (`npm test`, 4 tests) pass and a local fake-harness run against `relay/dist/main.js` showed registration, a signed `tunnel.open` that verifies with `RELAY_PUBKEY`, TCP<->WebSocket binary piping in both directions, `adb_disconnect` closing the tunnel with a signed `tunnel.close`, and matching `adb_tunnel_opened` / `adb_tunnel_closed` rows in the relay log.
+
+D55 CI result: pending the first CI run of this slice.
+
 ## CI traps (D44)
 
 Three runner facts learned on the way to the green CI gate:
@@ -281,7 +338,7 @@ Three runner facts learned on the way to the green CI gate:
 
 - Offline rows: the phone writes local audit rows while offline. The server assigns `seq`, `prev_hash`, and `this_hash` at ingest. A provisional local row shape is not yet defined.
 - A malformed message may arrive without a valid `campaign_id` or `device_id`. `device_id` may be null in a `validation_rejected` row, but `campaign_id` is required. The server needs a sentinel campaign id for such rows.
-- The command envelope, seat registry, and approval schemas are not written yet. `enrollment.schema.json` is a first minimal record: `enrollment_id`, `device_id`, `device_class`, `campaign_id`, `lab_networks`, `enrolled_at`. More enrollment fields follow when the enrollment command family is specified.
+- D54: the command envelope, seat registry and approval schemas are written in draft 6 (`command-envelope.schema.json`, `seat.schema.json`, `approval.schema.json`). `enrollment.schema.json` is a first minimal record: `enrollment_id`, `device_id`, `device_class`, `campaign_id`, `lab_networks`, `enrolled_at` (plus optional `asset_tag`). More enrollment fields follow when the enrollment command family is specified.
 - Audit rows have no `session_type` field. The rule "fixture sessions must not carry `credential_id`" is enforced on the session row and checked by the server through `session_id`.
 - D13 changes the §0 release path from an admin release token to an operator-app-requested 6-digit one-time code entered in the harness Settings screen. The §0 and §5 wording must be updated to match.
 - D17 retires media write/delete in v1. The old D10 sentence that points media writes and deletes to §9.2 must be struck.

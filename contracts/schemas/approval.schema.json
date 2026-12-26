@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.ldah.internal/approval.schema.json",
+  "title": "LDAH Approval Request",
+  "description": "D54 (Slice 8, baseline v0.6-contracts). Two-approval record for the D8 destructive actions (uninstall of an enrolled app, factory reset, disarm persistence, revoke WRITE_SECURE_SETTINGS, forget ADB pairing) and for D13 release requests. Audit rows approval_requested, approval_granted and approval_denied reference this record through approval_refs. Two distinct approvers are required; the schema checks that two approvals exist, the server checks that the approver ids differ from each other and from the requester.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "approval_id",
+    "action",
+    "device_id",
+    "campaign_id",
+    "requested_by",
+    "requested_at",
+    "required_approvals",
+    "approvals",
+    "status",
+    "expires_at"
+  ],
+  "properties": {
+    "approval_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unique approval record identifier. Appears in audit approval_refs."
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1,
+      "enum": [
+        "uninstall_enrolled_app",
+        "factory_reset",
+        "disarm_persistence",
+        "revoke_write_secure_settings",
+        "forget_adb_pairing",
+        "release_requested"
+      ],
+      "description": "The D8 destructive action or the D13 release request that needs approval."
+    },
+    "command_id": {
+      "type": ["string", "null"],
+      "description": "Command envelope id this approval authorises, when known."
+    },
+    "device_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Target device of the action."
+    },
+    "campaign_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required campaign identifier (D18)."
+    },
+    "requested_by": {
+      "type": "string",
+      "minLength": 1,
+      "description": "operator_id that requested the action. Cannot also approve it."
+    },
+    "requested_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "required_approvals": {
+      "const": 2,
+      "description": "D8 and D13: two approvals."
+    },
+    "approvals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["approver_id", "decision", "decided_at"],
+        "properties": {
+          "approver_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Operator seat operator_id of the approver. Must differ from requested_by and from every other approver (server check)."
+          },
+          "decision": {
+            "type": "string",
+            "enum": ["granted", "denied"]
+          },
+          "decided_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "note": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "granted", "denied", "expired"],
+      "description": "granted needs two granted approvals; denied needs at least one denied approval; expired after expires_at with neither."
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "closed_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "When status left pending."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "granted" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "approvals": {
+            "minItems": 2,
+            "contains": {
+              "properties": { "decision": { "const": "granted" } },
+              "required": ["decision"]
+            }
+          },
+          "closed_at": { "type": "string", "format": "date-time" }
+        },
+        "required": ["closed_at"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "denied" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "approvals": {
+            "minItems": 1,
+            "contains": {
+              "properties": { "decision": { "const": "denied" } },
+              "required": ["decision"]
+            }
+          },
+          "closed_at": { "type": "string", "format": "date-time" }
+        },
+        "required": ["closed_at"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "pending" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "closed_at": { "type": "null" }
+        }
+      }
+    }
+  ]
+}

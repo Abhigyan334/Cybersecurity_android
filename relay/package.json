@@ -1,0 +1,16 @@
+{
+  "name": "ldah-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LDAH relay (D55 Slice 8): signed command channel and per-device ADB tunnel endpoint. Zero runtime dependencies.",
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test dist/*.test.js",
+    "start": "node dist/main.js"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "typescript": "5.7.2"
+  }
+}

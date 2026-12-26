@@ -1,0 +1,301 @@
+package dev.ldah.harness.relay
+
+import dev.ldah.harness.audit.AuditLedger
+import dev.ldah.harness.audit.InMemoryAuditRowSink
+import dev.ldah.harness.audit.JsonParser
+import dev.ldah.harness.audit.JsonValue
+import dev.ldah.harness.enrollment.DeviceClass
+import dev.ldah.harness.scope.ScopeGate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.security.KeyPairGenerator
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** D55: relay command verification, WebSocket frame codec, pinned config, ADB tunnel pipe and rows. */
+class RelayChannelTest {
+
+    // Fixture produced by relay/src/protocol.test.ts wire vector (Node relay, same RFC 8785 rules).
+    private companion object {
+        const val PUBKEY_SPKI = "MCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc="
+        const val OPTIONS_HASH_5555 = "74b46516b1f90b63a2d8910115547ab166a322c135c86f8393441e24d328c053"
+        const val SESSION_ID = "33333333-3333-4333-8333-333333333333"
+        const val MESSAGE = "{\"envelope\":{\"approval_refs\":[],\"campaign_id\":\"campaign-ci\"," +
+            "\"command\":\"tunnel.open\",\"command_family\":\"session\"," +
+            "\"command_id\":\"22222222-2222-4222-8222-222222222222\",\"device_id\":\"emulator-5554\"," +
+            "\"envelope_version\":1,\"expires_at\":\"2026-01-01T00:01:00.000Z\"," +
+            "\"issued_at\":\"2026-01-01T00:00:00.000Z\",\"operator_id\":null," +
+            "\"options_hash\":\"$OPTIONS_HASH_5555\",\"params\":{\"device_port\":5555}," +
+            "\"seat_id\":null,\"session_id\":\"$SESSION_ID\",\"signing_key_id\":\"relay-ci-1\"}," +
+            "\"signature\":\"RcHSDv3B7h+4qCeu6OXF7kJ3m0EBdWvIJnE431fhTTq+9SM6KazU+JFrqnZxOgJXWP+brl1pKVoXWUcFvxpkAQ==\"," +
+            "\"type\":\"command\"}"
+        const val NOW_IN_WINDOW = "2026-01-01T00:00:30.000Z"
+    }
+
+    private fun message(): JsonValue.Obj = JsonParser.parse(MESSAGE) as JsonValue.Obj
+
+    private fun publicKey() = Ed25519Keys.publicKeyFromSpki(PUBKEY_SPKI)
+
+    @Test
+    fun tunnelOptionsHashMatchesTheNodeRelay() {
+        val audit = RelayAudit(AuditLedger(InMemoryAuditRowSink()), "emulator-5554", "campaign-ci", "ldah-admin@LAB-01")
+        assertEquals(OPTIONS_HASH_5555, audit.optionsHash(5555))
+        assertEquals(
+            "{\"args\":[\"connect\",\"127.0.0.1:5555\"],\"scrcpy_server_version\":\"none\"}",
+            dev.ldah.harness.audit.Rfc8785.canonicalize(
+                JsonValue.Obj(
+                    mapOf(
+                        "args" to JsonValue.Arr(listOf(JsonValue.Str("connect"), JsonValue.Str("127.0.0.1:5555"))),
+                        "scrcpy_server_version" to JsonValue.Str("none"),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun signedCommandFromTheNodeRelayVerifies() {
+        val check = CommandEnvelopeVerifier.verify(
+            message(),
+            publicKey(),
+            expectedDeviceId = "emulator-5554",
+            nowMs = IsoTime.parseMillis(NOW_IN_WINDOW)!!,
+        )
+        assertTrue(check is EnvelopeCheck.Valid)
+        val command = (check as EnvelopeCheck.Valid).command
+        assertEquals("tunnel.open", command.command)
+        assertEquals("22222222-2222-4222-8222-222222222222", command.commandId)
+        assertEquals(SESSION_ID, command.sessionId)
+        assertEquals("relay-ci-1", command.signingKeyId)
+        assertEquals(5555.0, (command.params.fields["device_port"] as JsonValue.Num).value, 0.0)
+        assertEquals(OPTIONS_HASH_5555, command.optionsHash)
+    }
+
+    @Test
+    fun unsignedCommandIsRejected() {
+        val unsigned = JsonValue.Obj(message().fields.filterKeys { it != "signature" })
+        val check = CommandEnvelopeVerifier.verify(
+            unsigned, publicKey(), "emulator-5554", IsoTime.parseMillis(NOW_IN_WINDOW)!!,
+        )
+        assertTrue(check is EnvelopeCheck.Rejected)
+        assertEquals(CommandEnvelopeVerifier.ERR_UNSIGNED, (check as EnvelopeCheck.Rejected).errorCode)
+    }
+
+    @Test
+    fun tamperedCommandIsRejected() {
+        val envelope = message().fields["envelope"] as JsonValue.Obj
+        val fields = LinkedHashMap(envelope.fields)
+        fields["campaign_id"] = JsonValue.Str("other-campaign")
+        val tampered = JsonValue.Obj(
+            linkedMapOf("envelope" to JsonValue.Obj(fields), "signature" to message().fields["signature"]!!),
+        )
+        val check = CommandEnvelopeVerifier.verify(
+            tampered, publicKey(), "emulator-5554", IsoTime.parseMillis(NOW_IN_WINDOW)!!,
+        )
+        assertTrue(check is EnvelopeCheck.Rejected)
+        assertEquals(CommandEnvelopeVerifier.ERR_SIGNATURE_INVALID, (check as EnvelopeCheck.Rejected).errorCode)
+    }
+
+    @Test
+    fun commandSignedByAnotherKeyIsRejected() {
+        val other = KeyPairGenerator.getInstance("Ed25519").generateKeyPair().public
+        val check = CommandEnvelopeVerifier.verify(
+            message(), other, "emulator-5554", IsoTime.parseMillis(NOW_IN_WINDOW)!!,
+        )
+        assertTrue(check is EnvelopeCheck.Rejected)
+        assertEquals(CommandEnvelopeVerifier.ERR_SIGNATURE_INVALID, (check as EnvelopeCheck.Rejected).errorCode)
+    }
+
+    @Test
+    fun expiredCommandIsRejected() {
+        val check = CommandEnvelopeVerifier.verify(
+            message(), publicKey(), "emulator-5554", IsoTime.parseMillis("2026-01-01T00:02:00.000Z")!!,
+        )
+        assertTrue(check is EnvelopeCheck.Rejected)
+        assertEquals(CommandEnvelopeVerifier.ERR_ENVELOPE_EXPIRED, (check as EnvelopeCheck.Rejected).errorCode)
+    }
+
+    @Test
+    fun commandForAnotherDeviceIsRejected() {
+        val check = CommandEnvelopeVerifier.verify(
+            message(), publicKey(), "LAB-OTHER", IsoTime.parseMillis(NOW_IN_WINDOW)!!,
+        )
+        assertTrue(check is EnvelopeCheck.Rejected)
+        assertEquals(CommandEnvelopeVerifier.ERR_ENVELOPE_INVALID, (check as EnvelopeCheck.Rejected).errorCode)
+    }
+
+    @Test
+    fun base64RoundTripsAndRejectsGarbage() {
+        val bytes = ByteArray(37) { (it * 7 + 3).toByte() }
+        assertEquals(RelayBase64.encode(bytes), RelayBase64.encode(bytes))
+        assertTrue(bytes.contentEquals(RelayBase64.decode(RelayBase64.encode(bytes))))
+        assertEquals("aGVsbG8=", RelayBase64.encode("hello".toByteArray()))
+        assertEquals(null, RelayBase64.decode("not base64!"))
+    }
+
+    @Test
+    fun websocketFramesRoundTripWithMaskAndReportIncompleteBuffers() {
+        assertEquals("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", WsFrames.acceptKey("dGhlIHNhbXBsZSBub25jZQ=="))
+        val mask = byteArrayOf(0x11, 0x22, 0x33, 0x44)
+        val payload = ByteArray(200) { it.toByte() }
+        val frame = WsFrames.encode(WsFrames.OPCODE_BINARY, payload, mask)
+        val decoded = WsFrames.decode(frame)
+        assertTrue(decoded is WsFrames.Decoded.Complete)
+        val complete = decoded as WsFrames.Decoded.Complete
+        assertEquals(frame.size, complete.consumed)
+        assertTrue(complete.frame.fin)
+        assertEquals(WsFrames.OPCODE_BINARY, complete.frame.opcode)
+        assertTrue(payload.contentEquals(complete.frame.payload))
+        assertEquals(WsFrames.Decoded.Incomplete, WsFrames.decode(frame, frame.size - 1))
+        // The client frame must be masked on the wire.
+        assertEquals(0x80, frame[1].toInt() and 0x80)
+    }
+
+    @Test
+    fun relayConfigParsesDebugConfigAndFailsClosedOnPlaceholderPin() {
+        val pin = "a".repeat(64)
+        val config = RelayConfigStore.fromJson(
+            "{\"endpoint\":\"wss://10.0.2.2:8443\",\"spki_sha256\":\"$pin\"," +
+                "\"relay_public_key\":\"$PUBKEY_SPKI\",\"device_port\":5555,\"heartbeat_ms\":3000," +
+                "\"signing_key_id\":\"relay-ci-1\"}",
+        )
+        assertEquals("wss://10.0.2.2:8443", config.endpoint)
+        assertEquals("10.0.2.2", config.host())
+        assertEquals(8443, config.port())
+        assertEquals(3000L, config.heartbeatMs)
+        assertTrue(config.isProvisioned())
+        assertFalse(RelayConfigStore.RELEASE.isProvisioned())
+    }
+
+    @Test
+    fun relayTunnelDenialFollowsDeviceClassAndLedgerHealth() {
+        assertEquals(ScopeGate.DENY_SCOPE, ScopeGate(DeviceClass.UNENROLLED, true).relayTunnelDenial())
+        assertEquals(null, ScopeGate(DeviceClass.LAB_INFRA, true).relayTunnelDenial())
+        assertEquals(null, ScopeGate(DeviceClass.TEST_TARGET, true).relayTunnelDenial())
+        assertEquals(ScopeGate.DENY_LEDGER_CHAIN_BROKEN, ScopeGate(DeviceClass.TEST_TARGET, false).relayTunnelDenial())
+    }
+
+    private fun verifiedTunnelCommand(sessionId: String, port: Int, command: String = "tunnel.open"): VerifiedCommand =
+        VerifiedCommand(
+            commandId = "cmd-$sessionId",
+            command = command,
+            commandFamily = "session",
+            deviceId = "emulator-5554",
+            campaignId = "campaign-ci",
+            sessionId = sessionId,
+            params = JsonValue.Obj(mapOf("device_port" to JsonValue.Num(port.toDouble()))),
+            optionsHash = RelayAudit(AuditLedger(InMemoryAuditRowSink()), null, "c", "a").optionsHash(port),
+            issuedAt = "2026-01-01T00:00:00.000Z",
+            expiresAt = "2026-01-01T00:01:00.000Z",
+            signingKeyId = "relay-ci-1",
+        )
+
+    @Test
+    fun tunnelOpensPipesBytesBothWaysAndWritesOpenedAndClosedRows() {
+        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val port = server.localPort
+        val receivedByDevice = CountDownLatch(1)
+        val deviceReceived = ByteArrayOutputStream()
+        val serverThread = Thread {
+            server.accept().use { socket ->
+                socket.getOutputStream().write("banner".toByteArray())
+                socket.getOutputStream().flush()
+                val buf = ByteArray(64)
+                while (true) {
+                    val n = socket.getInputStream().read(buf)
+                    if (n < 0) break
+                    deviceReceived.write(buf, 0, n)
+                    if (n > 0) receivedByDevice.countDown()
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val ledger = AuditLedger(InMemoryAuditRowSink())
+        val audit = RelayAudit(ledger, "emulator-5554", "campaign-ci", "ldah-admin@LAB-01")
+        val sentBinary = CopyOnWriteArrayList<ByteArray>()
+        val sentText = CopyOnWriteArrayList<String>()
+        val logs = CopyOnWriteArrayList<String>()
+        val tunnel = RelayTunnel(
+            audit = audit,
+            gate = ScopeGate(DeviceClass.TEST_TARGET, ledgerHealthy = true),
+            devicePort = port,
+            sendBinary = { sentBinary.add(it) },
+            sendText = { sentText.add(it) },
+            log = { logs.add(it) },
+        )
+        val command = verifiedTunnelCommand(SESSION_ID, port)
+        val result = tunnel.open(command)
+        assertTrue(result is RelayTunnel.OpenResult.Opened)
+
+        // Device -> relay pump: the device banner arrives as a binary frame.
+        waitUntil { sentBinary.isNotEmpty() }
+        assertEquals("banner", String(sentBinary.first()))
+
+        // Relay -> device: bytes from the channel reach the device-side socket.
+        tunnel.onRelayBinary("getprop ro.build.version.sdk\n".toByteArray())
+        assertTrue(receivedByDevice.await(3, TimeUnit.SECONDS))
+        waitUntil {
+            synchronized(deviceReceived) { deviceReceived.toString().contains("getprop ro.build.version.sdk") }
+        }
+
+        // Close from the relay side (adb disconnect): socket closes, closed row and tunnel_closed message.
+        tunnel.closeFromRelay(verifiedTunnelCommand(SESSION_ID, port, command = "tunnel.close"))
+        waitUntil { ledger.size >= 2 }
+        assertFalse(tunnel.isOpen())
+        assertTrue(logs.any { it.startsWith("LDAH_TUNNEL_OPENED session=$SESSION_ID") })
+        assertTrue(logs.any { it.startsWith("LDAH_TUNNEL_CLOSED session=$SESSION_ID reason=relay_close") })
+        assertTrue(sentText.any { it.contains("\"tunnel_closed\"") && it.contains(SESSION_ID) })
+
+        val opened = ledger.rows()[0]
+        assertEquals("adb_tunnel_opened", (opened.fields["event_type"] as JsonValue.Str).value)
+        assertEquals(SESSION_ID, (opened.fields["session_id"] as JsonValue.Str).value)
+        assertEquals(audit.optionsHash(port), (opened.fields["options_hash"] as JsonValue.Str).value)
+        assertEquals("relay-ci-1", (opened.fields["signing_key_id"] as JsonValue.Str).value)
+        assertEquals("controller", (opened.fields["initiator"] as JsonValue.Str).value)
+        assertEquals("controller", (opened.fields["indicator_location"] as JsonValue.Str).value)
+        assertEquals("success", ((opened.fields["result"] as JsonValue.Obj).fields["status"] as JsonValue.Str).value)
+
+        val closed = ledger.rows()[1]
+        assertEquals("adb_tunnel_closed", (closed.fields["event_type"] as JsonValue.Str).value)
+        assertEquals(SESSION_ID, (closed.fields["session_id"] as JsonValue.Str).value)
+        assertEquals(audit.optionsHash(port), (closed.fields["options_hash"] as JsonValue.Str).value)
+        assertEquals("relay_close", (closed.fields["reason"] as JsonValue.Str).value)
+        val closedAfter = closed.fields["after_state"] as JsonValue.Obj
+        assertNotNull(closedAfter.fields["bytes_to_relay"])
+        assertTrue((closedAfter.fields["bytes_to_relay"] as JsonValue.Num).value >= 6.0)
+        server.close()
+        serverThread.interrupt()
+    }
+
+    @Test
+    fun tunnelIsDeniedWithoutAnEnrolledHealthyDevice() {
+        val ledger = AuditLedger(InMemoryAuditRowSink())
+        val audit = RelayAudit(ledger, "emulator-5554", "campaign-ci", "ldah-admin@LAB-01")
+        val unenrolled = RelayTunnel(audit, ScopeGate(DeviceClass.UNENROLLED, true), 5555, {}, {}, {})
+        val denied = unenrolled.open(verifiedTunnelCommand(SESSION_ID, 5555))
+        assertTrue(denied is RelayTunnel.OpenResult.Denied)
+        assertEquals("scope_denied", (denied as RelayTunnel.OpenResult.Denied).errorCode)
+
+        val broken = RelayTunnel(audit, ScopeGate(DeviceClass.TEST_TARGET, ledgerHealthy = false), 5555, {}, {}, {})
+        val deniedBroken = broken.open(verifiedTunnelCommand(SESSION_ID, 5555))
+        assertTrue(deniedBroken is RelayTunnel.OpenResult.Denied)
+        assertEquals("ledger_chain_broken", (deniedBroken as RelayTunnel.OpenResult.Denied).errorCode)
+        assertEquals(0, ledger.size)
+    }
+
+    private fun waitUntil(timeoutMs: Long = 3000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        assertTrue("condition not met within ${timeoutMs}ms", condition())
+    }
+}

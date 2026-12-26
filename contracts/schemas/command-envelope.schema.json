@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.ldah.internal/command-envelope.schema.json",
+  "title": "LDAH Command Envelope",
+  "description": "D54/D55 (Slice 8, baseline v0.6-contracts). The relay is the only command signer (D20b). The envelope is signed with Ed25519 over the RFC 8785 canonical JSON of the envelope object WITHOUT the signature field, UTF-8, no whitespace. The harness verifies it against the pinned relay public key. Anything unsigned or wrongly signed is rejected with an audit row command_rejected. Arguments are never stored: only options_hash (D28).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "envelope_version",
+    "command_id",
+    "command",
+    "command_family",
+    "device_id",
+    "campaign_id",
+    "session_id",
+    "params",
+    "options_hash",
+    "issued_at",
+    "expires_at",
+    "signing_key_id",
+    "signature"
+  ],
+  "properties": {
+    "envelope_version": {
+      "const": 1,
+      "description": "Envelope format version."
+    },
+    "command_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique command identifier. Copied to the command_id field of the audit rows the command produces."
+    },
+    "command": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Dotted command name, for example tunnel.open or tunnel.close."
+    },
+    "command_family": {
+      "type": "string",
+      "enum": [
+        "enrollment",
+        "seat_registry",
+        "campaign",
+        "session",
+        "state_inventory",
+        "app_management",
+        "input_automation",
+        "screen",
+        "sensor_probes",
+        "text_notification_capture",
+        "credential_vault",
+        "notification_launch_fixtures",
+        "media_browser",
+        "persistence",
+        "recovery",
+        "approval",
+        "validation",
+        "helper"
+      ],
+      "description": "Command family from audit.schema.json. Tunnel open/close use session (D21: a tunnel is a session)."
+    },
+    "device_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Target device. The harness rejects an envelope whose device_id is not its own."
+    },
+    "campaign_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Required campaign identifier (D18)."
+    },
+    "session_id": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "description": "Session this command belongs to. A tunnel open/close command carries the tunnel session id (D21); the harness requires a non-empty value."
+    },
+    "params": {
+      "type": "object",
+      "description": "Command arguments. Never stored in the clear: audit rows carry options_hash only (D28, D30)."
+    },
+    "options_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "D28 hash of the option/argument object: lowercase hex SHA-256 of RFC 8785 canonical JSON, UTF-8, no whitespace. For tunnel commands: {\"args\":[\"connect\",\"127.0.0.1:5555\"],\"scrcpy_server_version\":\"none\"}."
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "The harness rejects an expired envelope (audit error_code envelope_expired)."
+    },
+    "operator_id": {
+      "type": ["string", "null"],
+      "description": "Operator who issued the command, when an operator seat issued it."
+    },
+    "seat_id": {
+      "type": ["string", "null"],
+      "description": "Operator seat identifier. A seat is never a target device (D11)."
+    },
+    "approval_refs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 },
+      "default": [],
+      "description": "Approval record ids. At least two distinct ids for a D8 destructive action or release request."
+    },
+    "signing_key_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Relay signing key identifier. Copied to signing_key_id on audit rows produced by this command."
+    },
+    "signature": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Base64 Ed25519 signature over the RFC 8785 canonical JSON of the envelope object without this signature field. The wire message is {\"type\":\"command\",\"envelope\":{...},\"signature\":\"...\"}; the signature sits next to the envelope so the signed bytes are unambiguous."
+    }
+  }
+}

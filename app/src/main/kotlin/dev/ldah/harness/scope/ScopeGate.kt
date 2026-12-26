@@ -55,6 +55,17 @@ class ScopeGate(
         else -> null
     }
 
+    /**
+     * D55: the relay ADB tunnel is a session (D21). It is allowed only on an enrolled
+     * device (LAB_INFRA or TEST_TARGET) with a healthy ledger. UNENROLLED and a broken
+     * chain are denied with the same error codes as [denialReason].
+     */
+    fun relayTunnelDenial(): String? = when {
+        !ledgerHealthy -> DENY_LEDGER_CHAIN_BROKEN
+        deviceClass == DeviceClass.UNENROLLED -> DENY_SCOPE
+        else -> null
+    }
+
     companion object {
         const val DENY_SCOPE = "scope_denied"
         const val DENY_LEDGER_CHAIN_BROKEN = "ledger_chain_broken"

@@ -10,6 +10,10 @@ local.properties
 *.iml
 .idea/
 
+# D55 relay build output and dependencies (npm ci rebuilds them)
+relay/dist/
+relay/node_modules/
+
 # Token hygiene (D41c)
 .env
 *.token

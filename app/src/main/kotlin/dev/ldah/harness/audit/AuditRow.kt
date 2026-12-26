@@ -7,7 +7,7 @@ import java.util.TimeZone
 import java.util.UUID
 
 /**
- * Builds the base audit row object shared by local harness events (D20e, D49, D52).
+ * Builds the base audit row object shared by local harness events (D20e, D49, D52, D55).
  * The ledger assigns seq, prev_hash, this_hash, ingest_status and relay_chain.
  */
 object AuditRows {
@@ -27,6 +27,10 @@ object AuditRows {
         after: Map<String, JsonValue>? = null,
         optionsHash: String? = null,
         reason: String? = null,
+        signingKeyId: String? = null,
+        sessionId: String? = null,
+        initiator: String? = null,
+        indicatorLocation: String? = null,
         extra: Map<String, JsonValue> = emptyMap(),
         timestamp: String = nowIso(),
     ): JsonValue.Obj {
@@ -46,7 +50,7 @@ object AuditRows {
         fields["command_family"] = JsonValue.Str(commandFamily)
         fields["actor_type"] = JsonValue.Str(actorType)
         fields["actor_id"] = JsonValue.Str(actorId)
-        fields["signing_key_id"] = JsonValue.Null
+        fields["signing_key_id"] = signingKeyId?.let { JsonValue.Str(it) } ?: JsonValue.Null
         fields["approval_refs"] = JsonValue.Arr(emptyList())
         fields["before_state"] = before?.let { JsonValue.Obj(it) } ?: JsonValue.Null
         fields["after_state"] = after?.let { JsonValue.Obj(it) } ?: JsonValue.Null
@@ -54,6 +58,11 @@ object AuditRows {
         fields["destructive_action"] = JsonValue.Null
         if (optionsHash != null) fields["options_hash"] = JsonValue.Str(optionsHash)
         if (reason != null) fields["reason"] = JsonValue.Str(reason)
+        if (sessionId != null) {
+            fields["session_id"] = JsonValue.Str(sessionId)
+            initiator?.let { fields["initiator"] = JsonValue.Str(it) }
+            indicatorLocation?.let { fields["indicator_location"] = JsonValue.Str(it) }
+        }
         fields.putAll(extra)
         return JsonValue.Obj(fields)
     }
