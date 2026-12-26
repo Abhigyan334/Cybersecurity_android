@@ -37,6 +37,9 @@
     apps: [],
     appFilter: '',
     toolResult: null,
+    // D66: approval requests (Pending approvals screen) and the last decision result.
+    approvals: [],
+    lastDecision: null,
   };
 
   function el(id) {
@@ -365,6 +368,10 @@
         latency_ms: latency,
         command_id: data.command_id || null,
         payload: data.data || null,
+        // D66: a destructive command returns 202 with an approval request id.
+        httpStatus: res.status,
+        approval_id: data.approval_id || null,
+        required_approvals: data.required_approvals || null,
       };
     });
   }
@@ -397,9 +404,13 @@
     var text = toolLabel(result) + ': ' + result.status;
     if (result.error_code) text += ' ' + result.error_code;
     if (result.implementation) text += ' · ' + result.implementation;
+    if (result.approval_id) {
+      text += ' · approval ' + result.approval_id + ' (' + (result.required_approvals || 2) + ' approvals required)';
+    }
     text += ' · ' + result.latency_ms + ' ms';
     node.textContent = text;
-    node.className = result.status === 'ok' ? 'tool-result ok' : 'tool-result denied';
+    node.className =
+      result.status === 'ok' ? 'tool-result ok' : result.status === 'pending' ? 'tool-result pending' : 'tool-result denied';
   }
 
   function renderState() {
@@ -495,6 +506,16 @@
       addButton('Revoke CAMERA', function () {
         permAction(app.package, CAMERA_PERMISSION, 'revoke');
       });
+      // D66: destructive action. It opens an approval request (202) and is not sent to the device yet.
+      var uninstall = document.createElement('button');
+      uninstall.type = 'button';
+      uninstall.textContent = 'Uninstall';
+      uninstall.className = 'destructive';
+      uninstall.setAttribute('data-testid', 'app-uninstall');
+      uninstall.addEventListener('click', function () {
+        uninstallApp(app.package);
+      });
+      actions.appendChild(uninstall);
       li.appendChild(actions);
       list.appendChild(li);
     });
@@ -540,6 +561,112 @@
       showToolResult(result);
       return result;
     });
+  }
+
+  // D66: destructive app.uninstall -> approval request (202 pending). Refreshes the approvals screen.
+  function uninstallApp(packageName) {
+    var deviceId = activeDeviceId();
+    if (!deviceId) return Promise.resolve(null);
+    return postCommand(deviceId, {
+      family: 'app',
+      action: 'uninstall',
+      args: { package: packageName },
+    }).then(function (result) {
+      showToolResult(result);
+      loadApprovals();
+      return result;
+    });
+  }
+
+  function renderApprovals() {
+    var list = el('approvalList');
+    if (!list) return;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    state.approvals.forEach(function (a) {
+      var li = document.createElement('li');
+      li.setAttribute('data-approval-id', a.approval_id);
+      li.setAttribute('data-status', a.status);
+      li.setAttribute('data-testid', 'approval-item');
+
+      var head = document.createElement('div');
+      head.className = 'app-pkg';
+      head.textContent = a.action + ' · ' + a.status + ' (' + (a.approvals ? a.approvals.length : 0) + '/' + a.required_approvals + ')';
+      li.appendChild(head);
+
+      var meta = document.createElement('div');
+      meta.className = 'app-meta';
+      meta.textContent =
+        'requested by ' +
+        (a.requested_by_name || a.requested_by) +
+        ' · device ' +
+        a.device_id +
+        ' · ' +
+        a.package +
+        ' · ' +
+        a.approval_id;
+      li.appendChild(meta);
+
+      if (a.status === 'pending') {
+        var actions = document.createElement('div');
+        actions.className = 'app-actions';
+        function addDecision(text, decision) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = text;
+          b.setAttribute('data-testid', 'approval-' + (decision === 'granted' ? 'approve' : 'deny'));
+          b.addEventListener('click', function () {
+            decideApproval(a.approval_id, decision);
+          });
+          actions.appendChild(b);
+        }
+        addDecision('Approve', 'granted');
+        addDecision('Deny', 'denied');
+        li.appendChild(actions);
+      }
+      list.appendChild(li);
+    });
+  }
+
+  function loadApprovals() {
+    if (!state.token) return Promise.resolve(null);
+    return api('GET', '/v1/approvals').then(function (res) {
+      if (res.ok && res.data && Array.isArray(res.data.approvals)) {
+        state.approvals = res.data.approvals;
+        renderApprovals();
+      }
+      return res;
+    });
+  }
+
+  function decideApproval(approvalId, decision) {
+    return api('POST', '/v1/approvals/' + encodeURIComponent(approvalId) + '/decisions', { decision: decision }).then(
+      function (res) {
+        var data = res.data || {};
+        var result = {
+          approval_id: approvalId,
+          decision: decision,
+          httpStatus: res.status,
+          ok: res.ok,
+          status: data.status || (res.ok ? 'ok' : 'denied'),
+          error: data.error || null,
+          command_status: data.command_status || null,
+          error_code: data.error_code || null,
+        };
+        state.lastDecision = result;
+        var node = el('approvalResult');
+        if (node) {
+          var text = (res.ok ? decision : 'rejected') + ' ' + approvalId;
+          if (!res.ok && result.error) text += ': ' + result.error;
+          if (res.ok) text += ' · request ' + result.status + ' (' + (data.approvals || 0) + '/' + (data.required_approvals || 2) + ')';
+          if (result.command_status) text += ' · command ' + result.command_status;
+          if (result.error_code) text += ' ' + result.error_code;
+          node.textContent = text;
+          node.className = res.ok ? 'tool-result ok' : 'tool-result denied';
+        }
+        loadApprovals();
+        return result;
+      },
+    );
   }
 
   function bindOverlay() {
@@ -612,6 +739,10 @@
         toolResult: state.toolResult,
       };
     },
+    // D66 approvals screen hooks.
+    getApprovals: function () {
+      return { approvals: state.approvals, lastDecision: state.lastDecision };
+    },
     mapDeviceToClient: mapDeviceToClient,
     clientToDevice: clientToDevice,
     layout: layout,
@@ -624,6 +755,9 @@
     });
     el('appsBtn').addEventListener('click', function () {
       loadApps();
+    });
+    el('approvalsBtn').addEventListener('click', function () {
+      loadApprovals();
     });
     el('appSearch').addEventListener('input', function (e) {
       state.appFilter = e.target.value || '';

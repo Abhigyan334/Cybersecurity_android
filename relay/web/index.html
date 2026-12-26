@@ -13,7 +13,7 @@
 </header>
 
 <section id="login" class="card">
-  <label for="token">Operator token</label>
+  <label for="token">Seat token</label>
   <input id="token" type="password" autocomplete="off" spellcheck="false">
   <button id="loginBtn" type="button">Sign in</button>
   <span id="loginErr" class="error"></span>
@@ -37,6 +37,15 @@
     </div>
     <div id="toolResult" data-testid="tool-result" class="tool-result"></div>
     <ul id="appList" data-testid="app-list" class="app-list"></ul>
+  </section>
+
+  <section id="approvals" class="card" data-testid="approvals-panel">
+    <h2>Pending approvals</h2>
+    <div class="tool-row">
+      <button id="approvalsBtn" type="button" data-testid="approvals-refresh">Refresh approvals</button>
+    </div>
+    <div id="approvalResult" data-testid="approval-result" class="tool-result"></div>
+    <ul id="approvalList" data-testid="approval-list" class="app-list"></ul>
   </section>
 
   <section id="session" hidden>
