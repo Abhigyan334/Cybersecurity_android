@@ -1,0 +1,94 @@
+# ws-scrcpy-web reduced profile (D21, D33 fallback, D57)
+
+Slice 9 (D57) runs ws-scrcpy-web behind the relay's per-device ADB tunnel so the emulator
+screen appears in a web page. D21 requires the reduced profile: mirror-only, its ADB shell
+and file manager disabled, mDNS scan disabled, login on, HTTPS, `frame-ancestors` set to
+the eventual controller origin, one operator session per device, loopback bind.
+
+## Pin
+
+- Upstream: `https://github.com/bilbospocketses/ws-scrcpy-web`
+- Commit: `e5eb76e10194aa6396a6b250169e3bad283a9abc` (tag `v0.5.13`)
+- The CI build step clones that commit into `ws-scrcpy-web/` (gitignored), applies
+  `ldah-reduced-profile.patch` with `git apply`, stages the vendored scrcpy-server seed,
+  and runs `npm ci` + `npm run build`. Node.js 24 is required by upstream.
+
+## PHASE0-01 result (D33)
+
+Upstream v0.5.13 has **no configuration switch** for: mirror-only (input/control), the ADB
+shell, the file manager, mDNS/network scanning, one session per device, or the listen
+address. Its config reference documents only ports, TLS, `frameAncestors`, `allowedHosts`,
+`installMode`, `firstRunComplete`, `allowRemoteAdmin`, `dependenciesPath`, `adbPath` and
+scan tuning. The server registers the shell (`RemoteShell`), the file manager
+(`FileListing`) and the scan WebSocket unconditionally, forwards browser control messages
+to scrcpy-server, and calls `server.listen(port)` with no host.
+
+D33 fallback: patch it and record the patch under `tools/`. The patch is
+`ldah-reduced-profile.patch`, applied to the pinned commit at CI build time. The server
+config and API are untouched.
+
+## What the patch changes
+
+- `src/server/ScrcpyConnection.ts`
+  - mirror-only: `onSocketMessage` drops every browser -> server message, so channel 2
+    (control: touch, keys, clipboard) never reaches the device;
+  - one operator session per device: a second stream WebSocket for a serial that already
+    has an active session is closed with `4005` and reason
+    `[LDAH] one operator session per device`; the serial is released with the session.
+- `src/server/index.ts`: does not register `RemoteShell` (ADB shell) or `FileListing`
+  (file manager); does not register the `/ws-scan` path handler (mDNS scan).
+- `src/server/api/DeviceDiscoveryApi.ts`: `POST /api/devices/scan` and
+  `GET /api/devices/scan/subnet` answer `403`.
+- `src/server/api/CapabilitiesApi.ts`: `/api/capabilities` reports `shell: false`,
+  `shellReason: "disabled in the LDAH reduced profile"`.
+- `src/server/services/HttpServer.ts`: the HTTP and HTTPS listeners bind `127.0.0.1`
+  only.
+
+## What stays configuration (no patch)
+
+- Login on: `POST /api/users` first-user lockdown (with the per-instance token cookie
+  from a document GET on loopback) sets the admin password and enables sign-in. The CI
+  script then logs in through `POST /api/auth/login`.
+- HTTPS: a per-run self-signed certificate at `<dataRoot>/tls/cert.pem` and `key.pem`
+  (`openssl req -x509 ...`, SAN `IP:127.0.0.1, DNS:localhost`). Production uses a real
+  certificate on the server host (D27); the harness only trusts the relay certificate.
+- `frame-ancestors`: `config.json` `frameAncestors: ["https://controller.ldah.internal"]`,
+  the eventual controller origin (no controller app exists yet). Response header:
+  `Content-Security-Policy: frame-ancestors 'self' https://controller.ldah.internal`.
+- `config.json` seeds `webPort`, `httpsPort`, `firstRunComplete: true`,
+  `installMode: "user"`; `WS_SCRCPY_NO_BROWSER=1` and `WS_SCRCPY_SKIP_BOOT_LATEST=1` stop
+  the browser open and the boot version lookups.
+
+## CI dependency pre-population (workflow build step)
+
+ws-scrcpy-web's DependencyManager can pre-populate its documented dependencies folder
+(`DEPS_PATH`, default `./dependencies`). The workflow build step fills it before the run:
+
+- `dependencies/node/bin/node` -> symlink to the runner's Node 24 binary;
+- `dependencies/adb/` -> the bundled adb (Google platform-tools release, unzipped);
+- `seed/scrcpy-server/scrcpy-server` -> staged by `node scripts/stage-seed-scrcpy-server.mjs`
+  (the app promotes the seed at boot).
+
+With `WS_SCRCPY_SKIP_BOOT_LATEST=1` the app then starts without dependency downloads.
+
+## CI helper scripts
+
+- `device-list.mjs` (D57 step 3): connects the multiplexed device-list WebSocket
+  (`/?action=multiplex`) with the instance token and session cookies, creates the `GTRC`
+  channel (`CreateChannel` frame: type 4, channel id uint32 LE, 4 code bytes), reads
+  `RawStringData` frames (type 32) with JSON `devicelist` / `device` messages, and prints
+  `LDAH_SCRCPY_DEVLIST {...}` with `ok`, `device`, `listed` (exit 0 when the relay tunnel
+  endpoint is listed). A direct `/?action=goog-device-list` WebSocket is refused with
+  close `4002 Unsupported request`: the server registers `DeviceTracker` only on the
+  multiplexer.
+- `capture.mjs` (D57 steps 3-5): opens the login page, signs in, opens
+  `/embed.html?device=<serial>&codec=h264&audio=false&keyboard=false`, counts decoded
+  frames (a `VideoDecoder` wrapper installed before page scripts), writes the page
+  screenshot, and prints `LDAH_SCRCPY_CAPTURE {...}` with `connected`, `frames`, `shot`,
+  `scrcpyServer` (while the stream is live it runs the bundled adb `shell ps -A` and
+  records the `com.genymobile.scrcpy.Server` line and user), `psError`, `deviceUptimeSec`
+  (`/proc/uptime` at frame time). Exit 0 only when frames were decoded and the screenshot
+  was written.
+
+Both import `@playwright/test` / `ws` from the ws-scrcpy-web checkout's own
+`node_modules` (`WSSW_DIR`).

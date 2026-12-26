@@ -24,10 +24,21 @@ KEY=artifacts/relay-key.pem
 RELAY_PORT=8443
 DEVICE_PORT=5555
 RELAY_PID=""
+WSSW_PID=""
+WSSW_DEVLIST_OK=0
+WSSW_CAPTURE_OK=0
+WSSW_PS_OK=0
 
 say() { echo; echo "=== $* ==="; }
 
 cleanup() {
+  if [ -n "$WSSW_PID" ] && kill -0 "$WSSW_PID" 2>/dev/null; then
+    kill -TERM "$WSSW_PID" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 "$WSSW_PID" 2>/dev/null || break
+      sleep 0.25
+    done
+  fi
   if [ -n "$RELAY_PID" ] && kill -0 "$RELAY_PID" 2>/dev/null; then
     kill -TERM "$RELAY_PID" 2>/dev/null || true
     for _ in $(seq 1 20); do
@@ -191,6 +202,99 @@ else
   echo "(ledger file missing, unreadable, or verification failed)"
 fi
 
+say "Slice 9 (D57): ws-scrcpy-web behind the relay tunnel"
+WSSW_DIR="${GITHUB_WORKSPACE:-.}/ws-scrcpy-web"
+WSSW_DATA="$PWD/artifacts/wssw-data"
+WSSW_DEPS="$WSSW_DIR/dependencies"
+WSSW_ADB="$WSSW_DEPS/adb/adb"
+WSSW_HTTP=8123
+WSSW_HTTPS=8444
+WSSW_ADB_SERVER_PORT=5038
+WSSW_SERIAL="127.0.0.1:$TUNNEL_PORT"
+if [ ! -f "$WSSW_DIR/dist/index.js" ] || [ ! -x "$WSSW_ADB" ]; then
+  echo "ws-scrcpy-web build or its bundled adb is missing; the workflow build step must produce both"
+else
+  rm -rf "$WSSW_DATA"
+  mkdir -p "$WSSW_DATA/tls" "$WSSW_DATA/control"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout "$WSSW_DATA/tls/key.pem" -out "$WSSW_DATA/tls/cert.pem" -days 2 \
+    -subj "/CN=ldah-wssw-ci" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" >/dev/null 2>&1
+  # D21 reduced profile: HTTPS, login on, frame-ancestors set to the eventual controller origin.
+  printf '%s' '{"webPort":8123,"httpsPort":8444,"firstRunComplete":true,"installMode":"user","frameAncestors":["https://controller.ldah.internal"]}' > "$WSSW_DATA/config.json"
+  : > "$WSSW_DATA/control/system-install-declined"
+
+  ( cd "$WSSW_DIR" && exec env DATA_ROOT="$WSSW_DATA" DEPS_PATH="$WSSW_DEPS" \
+      WS_SCRCPY_CONFIG="$WSSW_DATA/config.json" WS_SCRCPY_WEB_PORT="$WSSW_HTTP" \
+      WS_SCRCPY_NO_BROWSER=1 WS_SCRCPY_SKIP_BOOT_LATEST=1 \
+      ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" \
+      node dist/index.js > "artifacts/wssw-stdout.txt" 2>&1 ) &
+  WSSW_PID=$!
+  for _ in $(seq 1 60); do
+    if curl -s -o /dev/null "http://127.0.0.1:$WSSW_HTTP/"; then break; fi
+    sleep 0.5
+  done
+  echo "ws-scrcpy-web pid=$WSSW_PID http=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WSSW_HTTP/" || true)"
+  echo "ws-scrcpy-web listening: $(ss -ltn 2>/dev/null | grep -E ":$WSSW_HTTP |:$WSSW_HTTPS " | awk '{print $4}' | tr '\n' ' ')"
+
+  say "ws-scrcpy-web: HTTPS, login on (first-user lockdown, D21)"
+  curl -sk -c artifacts/wssw-cookies.txt -o /dev/null "https://127.0.0.1:$WSSW_HTTPS/"
+  echo "lockdown: $(curl -sk -b artifacts/wssw-cookies.txt -c artifacts/wssw-cookies.txt -H 'content-type: application/json' -X POST "https://127.0.0.1:$WSSW_HTTPS/api/users" -d '{"adminUsername":"ldah-admin","adminPassword":"ldah-ci-pass-1","username":"ldah-operator","role":"admin","password":"ldah-ci-pass-2"}' || true)"
+  echo "login: $(curl -sk -b artifacts/wssw-cookies.txt -c artifacts/wssw-cookies.txt -H 'content-type: application/json' -X POST "https://127.0.0.1:$WSSW_HTTPS/api/auth/login" -d '{"username":"ldah-admin","password":"ldah-ci-pass-1"}' || true)"
+  echo "frame-ancestors: $(curl -sk -b artifacts/wssw-cookies.txt -D - -o /dev/null "https://127.0.0.1:$WSSW_HTTPS/" | grep -i '^content-security-policy' | tr -d '\r' || true)"
+  echo "capabilities: $(curl -sk -b artifacts/wssw-cookies.txt "https://127.0.0.1:$WSSW_HTTPS/api/capabilities" || true)"
+  echo "scan refused: $(curl -sk -b artifacts/wssw-cookies.txt -X POST -H 'content-type: application/json' -d '{}' "https://127.0.0.1:$WSSW_HTTPS/api/devices/scan" || true)"
+
+  say "ws-scrcpy-web: its bundled adb (server port $WSSW_ADB_SERVER_PORT) connects to the relay tunnel endpoint $WSSW_SERIAL"
+  ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" connect "$WSSW_SERIAL" || true
+  ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" devices || true
+
+  say "ws-scrcpy-web: confirm the device list sees the tunnel endpoint (D57 step 3)"
+  TOKEN="$(awk '$6=="ws_scrcpy_token"{print $7}' artifacts/wssw-cookies.txt)"
+  SID="$(awk '$6=="wsscrcpy_sid"{print $7}' artifacts/wssw-cookies.txt)"
+  if WSSW_DIR="$WSSW_DIR" WS_URL="https://127.0.0.1:$WSSW_HTTPS" ORIGIN="https://127.0.0.1:$WSSW_HTTPS" \
+      COOKIE="ws_scrcpy_token=$TOKEN; wsscrcpy_sid=$SID" DEVICE="$WSSW_SERIAL" TIMEOUT_MS=45000 \
+      node tools/ws-scrcpy-web/device-list.mjs | tee artifacts/wssw-devicelist.txt; then
+    WSSW_DEVLIST_OK=1
+  fi
+
+  say "ws-scrcpy-web: open the embed page, wait for decoded frames, screenshot, ps check (D57 steps 3-5)"
+  if WSSW_DIR="$WSSW_DIR" BASE_URL="https://127.0.0.1:$WSSW_HTTPS" LDAH_USER="ldah-admin" LDAH_PASS="ldah-ci-pass-1" \
+      DEVICE="$WSSW_SERIAL" SHOT="artifacts/ws-scrcpy-frame.png" FRAME_TIMEOUT_MS=120000 \
+      ADB_BIN="$WSSW_ADB" ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" \
+      node tools/ws-scrcpy-web/capture.mjs | tee artifacts/wssw-capture.txt; then
+    WSSW_CAPTURE_OK=1
+  fi
+  if grep -q '"scrcpyServer":{"user":"shell"' artifacts/wssw-capture.txt 2>/dev/null; then WSSW_PS_OK=1; fi
+  echo "artifact: artifacts/ws-scrcpy-frame.png ($(stat -c%s artifacts/ws-scrcpy-frame.png 2>/dev/null || echo 0) bytes)"
+  echo "--- ws-scrcpy-web log tail after stream ---"
+  tail -25 "$WSSW_DATA/logs/ws-scrcpy-web.log" 2>/dev/null | tee artifacts/wssw-log.txt || true
+
+  say "ws-scrcpy-web: adb disconnect -> second tunnel pair closes in the ledger (D57 step 6)"
+  ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" disconnect "$WSSW_SERIAL" >/dev/null 2>&1 || true
+  for _ in $(seq 1 40); do
+    if [ "$(grep -c '^RELAY_TUNNEL_CLOSED ' "$RELAY_STDOUT" 2>/dev/null)" -ge 2 ] && \
+       [ "$(grep -c 'LDAH_TUNNEL_CLOSED' <($ADB logcat -d -s LdahRelay:I 2>/dev/null) 2>/dev/null)" -ge 2 ]; then break; fi
+    sleep 0.5
+  done
+  sleep 1
+  echo "--- harness relay logcat after the stream tunnel closed ---"
+  $ADB logcat -d -s LdahRelay:I 2>/dev/null | tail -25 || true
+  $ADB logcat -d -s LdahRelay:I 2>/dev/null > artifacts/relay-logcat.txt || true
+  $ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/relay-ledger.jsonl 2>/dev/null || true
+  VERIFIED=0
+  if [ -s artifacts/relay-ledger.jsonl ] && python3 .github/scripts/verify_ledger.py artifacts/relay-ledger.jsonl --expect-tunnel --relay-log "$RELAY_LOG"; then
+    VERIFIED=1
+  else
+    echo "(ledger after the ws-scrcpy-web tunnel is missing, unreadable, or failed verification)"
+  fi
+  kill -TERM "$WSSW_PID" 2>/dev/null || true
+  for _ in $(seq 1 20); do
+    kill -0 "$WSSW_PID" 2>/dev/null || break
+    sleep 0.25
+  done
+  WSSW_PID=""
+fi
+
 say "relay stops; harness logs the channel disconnect"
 kill -TERM "$RELAY_PID" 2>/dev/null || true
 for _ in $(seq 1 20); do
@@ -239,9 +343,31 @@ if [ "$VERIFIED" = "1" ]; then
 else
   echo "RESULT: FAIL pulled ledger or relay tunnel log failed off-device verification"; OK=0
 fi
+TUNNEL_ROWS="$(grep -c '"event_type":"adb_tunnel_opened"' artifacts/relay-ledger.jsonl 2>/dev/null || true)"
+echo "RESULT: ledger has ${TUNNEL_ROWS:-0} adb_tunnel_opened rows (Slice 8 pair + ws-scrcpy-web stream)"
+if [ "${TUNNEL_ROWS:-0}" -ge 2 ]; then
+  echo "RESULT: ledger shows the ws-scrcpy-web tunnel open/close pair (D57 step 6)"
+else
+  echo "RESULT: FAIL ledger does not show a second tunnel pair for ws-scrcpy-web"; OK=0
+fi
+if [ "$WSSW_DEVLIST_OK" = "1" ]; then
+  echo "RESULT: ws-scrcpy-web device list saw the relay tunnel endpoint"
+else
+  echo "RESULT: FAIL ws-scrcpy-web device list did not see the relay tunnel endpoint"; OK=0
+fi
+if [ "$WSSW_CAPTURE_OK" = "1" ]; then
+  echo "RESULT: ws-scrcpy-web page decoded frames, screenshot artifacts/ws-scrcpy-frame.png"
+else
+  echo "RESULT: FAIL ws-scrcpy-web page rendered no frame"; OK=0
+fi
+if [ "$WSSW_PS_OK" = "1" ]; then
+  echo "RESULT: com.genymobile.scrcpy.Server running as the shell user on the device"
+else
+  echo "RESULT: FAIL com.genymobile.scrcpy.Server not seen as the shell user"; OK=0
+fi
 
 if [ "$OK" = "1" ]; then
-  echo "RESULT: relay channel + ADB tunnel completed (uid=2000 shell over tunnel, both sides logged close, ledger verified)"
+  echo "RESULT: relay channel + ADB tunnel + ws-scrcpy-web stream completed (uid=2000 shell over tunnel, both sides logged close, ledger verified, frame rendered)"
   exit 0
 fi
 echo "RESULT: relay channel + ADB tunnel did not meet all checks"

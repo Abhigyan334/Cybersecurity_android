@@ -14,6 +14,7 @@ on:
       - "gradlew"
       - "gradlew.bat"
       - "relay/**"
+      - "tools/**"
       - ".github/workflows/app-build.yml"
       - ".github/scripts/**"
   pull_request:
@@ -25,6 +26,7 @@ on:
       - "gradlew"
       - "gradlew.bat"
       - "relay/**"
+      - "tools/**"
       - ".github/workflows/app-build.yml"
       - ".github/scripts/**"
   workflow_dispatch:
@@ -120,6 +122,12 @@ jobs:
           name: ldah-harness-debug
           path: app/build/outputs/apk/debug
 
+      # D57: ws-scrcpy-web needs Node >= 24 (pinned action, tag v5.0.0).
+      - name: Set up Node 24
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24"
+
       # D55: relay is Node + TypeScript with zero runtime dependencies (devDependency: tsc).
       # Build it on the runner so the emulator step can start it next to the emulator
       # (no Gradle, no Maven Central traffic in the emulator job).
@@ -132,6 +140,49 @@ jobs:
             sleep 10
           done
           [ "$ok" = "1" ]
+
+      # D57 Slice 9: ws-scrcpy-web at the pinned upstream commit (tag v0.5.13) with the
+      # LDAH reduced-profile patch (D33 fallback: mirror-only, no ADB shell, no file manager,
+      # no mDNS scan, one operator session per device, loopback bind; tools/ws-scrcpy-web).
+      # Pre-populate its documented dependencies layout (node symlink, bundled adb from Google
+      # platform-tools, vendored scrcpy-server seed) so boot needs no dependency download.
+      - name: Build ws-scrcpy-web (pinned commit + LDAH reduced-profile patch)
+        run: |
+          set -euo pipefail
+          rm -rf ws-scrcpy-web
+          git init -q ws-scrcpy-web
+          git -C ws-scrcpy-web remote add origin https://github.com/bilbospocketses/ws-scrcpy-web.git
+          git -C ws-scrcpy-web fetch -q --depth 1 origin e5eb76e10194aa6396a6b250169e3bad283a9abc
+          git -C ws-scrcpy-web checkout -q FETCH_HEAD
+          git -C ws-scrcpy-web apply --check "$GITHUB_WORKSPACE/tools/ws-scrcpy-web/ldah-reduced-profile.patch"
+          git -C ws-scrcpy-web apply "$GITHUB_WORKSPACE/tools/ws-scrcpy-web/ldah-reduced-profile.patch"
+          cd ws-scrcpy-web
+          ok=0
+          for attempt in 1 2; do
+            if npm ci --no-audit --no-fund; then ok=1; break; fi
+            echo "ws-scrcpy-web npm ci failed (attempt $attempt); retrying once"
+            sleep 10
+          done
+          [ "$ok" = "1" ]
+          node scripts/stage-seed-scrcpy-server.mjs
+          mkdir -p dependencies/node/bin dependencies/adb
+          ln -sf "$(command -v node)" dependencies/node/bin/node
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/platform-tools-latest-linux.zip -o /tmp/platform-tools.zip
+          rm -rf /tmp/platform-tools && mkdir -p /tmp/platform-tools
+          unzip -q /tmp/platform-tools.zip -d /tmp/platform-tools
+          cp -r /tmp/platform-tools/platform-tools/. dependencies/adb/
+          dependencies/adb/adb --version | head -n 2
+          npm run build
+          ls -l dist/index.js dependencies/adb/adb seed/scrcpy-server/scrcpy-server
+
+      # D57 step 5: headless Chromium for the embed-page screenshot (upstream recipe: drop the
+      # preinstalled Google Chrome apt list first so --with-deps does not hit a conflicting repo).
+      - name: Install Playwright Chromium
+        run: |
+          set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
+          cd ws-scrcpy-web
+          npx playwright install --with-deps chromium
 
       - name: Enable KVM
         run: |
@@ -193,6 +244,20 @@ jobs:
             artifacts/onboarding-ledger.jsonl
             artifacts/onboarding-ui-*.xml
             artifacts/onboarding-final.png
+          if-no-files-found: warn
+
+      - name: Upload D57 ws-scrcpy-web frame and evidence (also on failure)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ws-scrcpy-web
+          path: |
+            artifacts/ws-scrcpy-frame.png
+            artifacts/wssw-devicelist.txt
+            artifacts/wssw-capture.txt
+            artifacts/wssw-log.txt
+            artifacts/wssw-stdout.txt
+            artifacts/wssw-data/logs/ws-scrcpy-web.log
           if-no-files-found: warn
 
       - name: Upload D55 relay/tunnel output (also on failure)

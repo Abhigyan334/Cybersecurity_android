@@ -14,6 +14,9 @@ local.properties
 relay/dist/
 relay/node_modules/
 
+# D57 ws-scrcpy-web checkout (the workflow clones the pinned commit and applies tools/ patch)
+/ws-scrcpy-web/
+
 # Token hygiene (D41c)
 .env
 *.token

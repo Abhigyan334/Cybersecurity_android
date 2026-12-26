@@ -1,0 +1,158 @@
+diff --git a/src/server/ScrcpyConnection.ts b/src/server/ScrcpyConnection.ts
+index aa29caa..d050ffd 100644
+--- a/src/server/ScrcpyConnection.ts
++++ b/src/server/ScrcpyConnection.ts
+@@ -83,6 +83,9 @@ export class ScrcpyConnection extends Mw {
+     /** Sheds media when the browser falls behind, so the server's buffer is bounded. */
+     private readonly congestion = new StreamCongestion();
+ 
++    // LDAH reduced profile (D21): one operator session per device.
++    private static readonly activeSerials = new Set<string>();
++
+     public static override processRequest(ws: WS, params: RequestParameters): ScrcpyConnection | undefined {
+         const { action, url } = params;
+         if (action !== ACTION.STREAM_SCRCPY) {
+@@ -93,6 +96,11 @@ export class ScrcpyConnection extends Mw {
+             ws.close(4003, '[ScrcpyConnection] Missing "udid" parameter');
+             return;
+         }
++        // LDAH reduced profile (D21): one operator session per device.
++        if (ScrcpyConnection.activeSerials.has(udid)) {
++            ws.close(SESSION_FAILED_CLOSE_CODE, '[LDAH] one operator session per device');
++            return;
++        }
+         // The server is stopping on purpose: the open sessions have been closed
+         // but the WebSocket server is not released yet. A session started now
+         // would launch scrcpy-server for `adb kill-server` to kill, and its
+@@ -101,6 +109,7 @@ export class ScrcpyConnection extends Mw {
+             ws.close(SHUTDOWN_CLOSE_CODE, SHUTDOWN_CLOSE_REASON);
+             return;
+         }
++        ScrcpyConnection.activeSerials.add(udid);
+         const connection = new ScrcpyConnection(ws, udid, url.searchParams);
+         return connection;
+     }
+@@ -813,17 +822,10 @@ export class ScrcpyConnection extends Mw {
+         this.ws.send(msg);
+     }
+ 
+-    protected onSocketMessage(event: WS.MessageEvent): void {
+-        // Browser → server: control messages on channel 2
+-        if (event.data instanceof Buffer || event.data instanceof ArrayBuffer) {
+-            const data = Buffer.from(event.data as ArrayBuffer);
+-            if (data.length < 2) return;
+-            const channel = data[0];
+-            const payload = data.subarray(1);
+-            if (channel === ChannelId.CONTROL && this.controlSocket && !this.controlSocket.destroyed) {
+-                this.controlSocket.write(payload);
+-            }
+-        }
++    protected onSocketMessage(_event: WS.MessageEvent): void {
++        // LDAH reduced profile (D21): mirror-only. Browser → server control messages would
++        // be forwarded on channel 2 to the device's control socket. They are dropped here,
++        // so no operator input (touch, key, clipboard) can reach the device through the stream.
+     }
+ 
+     /**
+@@ -867,6 +869,7 @@ export class ScrcpyConnection extends Mw {
+     public override release(): void {
+         if (this.released) return;
+         this.released = true;
++        ScrcpyConnection.activeSerials.delete(this.serial);
+         liveStreams.remove(this);
+         this.stopClosingWatch?.();
+         log.info(`Releasing session for ${this.serial}`);
+diff --git a/src/server/api/CapabilitiesApi.ts b/src/server/api/CapabilitiesApi.ts
+index 6c79707..34122eb 100644
+--- a/src/server/api/CapabilitiesApi.ts
++++ b/src/server/api/CapabilitiesApi.ts
+@@ -1,5 +1,4 @@
+ import type { IncomingMessage, ServerResponse } from 'http';
+-import { getNodePty } from '../NodePtyResolver';
+ 
+ export class CapabilitiesApi {
+     async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+@@ -12,14 +11,9 @@ export class CapabilitiesApi {
+             return true;
+         }
+ 
+-        const handle = getNodePty();
+-        const shell = handle?.available === true;
+-        // v0.1.8: surface the reason when shell is unavailable so the
+-        // frontend can show an actionable error (download failed,
+-        // missing prebuilt for this Node ABI, native module load
+-        // failure, etc.) instead of just hiding the shell modal
+-        // silently.
+-        const shellReason = handle?.available === false ? handle.reason : undefined;
++        // LDAH reduced profile (D21): the ADB shell is disabled and not registered.
++        const shell = false;
++        const shellReason: string | undefined = 'disabled in the LDAH reduced profile';
+         res.setHeader('Content-Type', 'application/json');
+         res.writeHead(200);
+         res.end(JSON.stringify({ shell, ...(shellReason ? { shellReason } : {}) }));
+diff --git a/src/server/api/DeviceDiscoveryApi.ts b/src/server/api/DeviceDiscoveryApi.ts
+index 8f60528..625c6ff 100644
+--- a/src/server/api/DeviceDiscoveryApi.ts
++++ b/src/server/api/DeviceDiscoveryApi.ts
+@@ -48,6 +48,12 @@ export class DeviceDiscoveryApi {
+         res.setHeader('Content-Type', 'application/json');
+ 
+         try {
++            // LDAH reduced profile (D21): mDNS and subnet scanning are disabled.
++            if (url.startsWith('/api/devices/scan')) {
++                res.writeHead(403);
++                res.end(JSON.stringify({ error: 'device scanning is disabled in the LDAH reduced profile' }));
++                return true;
++            }
+             if (req.method === 'POST' && url === '/api/devices/scan') {
+                 const discovered = await this.adbClient.mdnsServices();
+                 const connectable = discovered.filter(
+diff --git a/src/server/index.ts b/src/server/index.ts
+index 319ea3f..fe4f2e0 100644
+--- a/src/server/index.ts
++++ b/src/server/index.ts
+@@ -1,7 +1,6 @@
+ import { lookup as dnsLookupCb } from 'dns';
+ import { promisify } from 'util';
+ import { VelopackApp } from 'velopack';
+-import { SCAN_WS_PATH } from '../common/ScanMessage';
+ import { AdbClient } from './AdbClient';
+ import { AdbDaemonManager } from './AdbDaemonManager';
+ import { AuthApi } from './api/AuthApi';
+@@ -288,11 +287,8 @@ if (__ssArgs) {
+ 
+         servicesToStart.push(ControlCenter);
+ 
+-        const { RemoteShell } = await import('./goog-device/mw/RemoteShell');
+-        mw2List.push(RemoteShell);
+-
+-        const { FileListing } = await import('./goog-device/mw/FileListing');
+-        mw2List.push(FileListing);
++        // LDAH reduced profile (D21): the ADB shell (RemoteShell) and the file manager
++        // (FileListing) are not registered, so neither feature exists on the server.
+     }
+ 
+     // Settles the port the first HTTP listener binds (WS_SCRCPY_WEB_PORT, else
+@@ -316,7 +312,7 @@ if (__ssArgs) {
+                 WebsocketMultiplexer.registerMw(mwFactory);
+             });
+ 
+-            wsService.registerPathHandler(SCAN_WS_PATH, (ws, userId) => ScanMw.attach(ws, userId));
++            // LDAH reduced profile (D21): mDNS/network scan disabled; no scan WebSocket path.
+ 
+             // v0.1.9: auto-open browser on FIRST run, but only when this
+             // is a normal user instance (not running as a service —
+diff --git a/src/server/services/HttpServer.ts b/src/server/services/HttpServer.ts
+index 4fd4290..e4857f4 100644
+--- a/src/server/services/HttpServer.ts
++++ b/src/server/services/HttpServer.ts
+@@ -691,7 +691,8 @@ export class HttpServer extends TypedEmitter<HttpServerEvents> implements Servic
+             // failure on one listener must not be able to take the other
+             // down with it.
+             attachListenErrorHandler(server, port, secure);
+-            server.listen(port, () => {
++            // LDAH reduced profile (D21): bind loopback only, never all interfaces.
++            server.listen(port, '127.0.0.1', () => {
+                 Utils.printListeningMsg(proto, port, PATHNAME);
+                 if (secure) {
+                     // Record the port actually bound, not just the

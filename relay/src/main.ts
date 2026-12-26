@@ -205,8 +205,29 @@ function createTunnelListener(device: Device): void {
 
 function onTcpClient(device: Device, socket: net.Socket): void {
   logLine(`RELAY_TCP_CLIENT device_id=${device.deviceId} remote=${socket.remoteAddress ?? "?"}:${socket.remotePort ?? 0}`);
-  if (device.active || device.pending || !device.ws || device.ws.isClosed) {
+  // D56 D: one concurrent tunnel per device. The second client is refused and the refusal
+  // is a ledger row (relay log, command_rejected) as well as a log line.
+  if (device.active || device.pending) {
     logLine(`RELAY_TUNNEL_BUSY device_id=${device.deviceId}`);
+    logRow({
+      event_type: "command_rejected",
+      action: "relay.tunnel_open",
+      command_family: "session",
+      device_id: device.deviceId,
+      campaign_id: device.campaignId,
+      result: {
+        status: "denied",
+        error_code: "tunnel_already_open",
+        summary: "a tunnel is already open or pending for this device",
+      },
+      signing_key_id: args.keyId,
+      timestamp: nowIso(),
+    });
+    socket.destroy();
+    return;
+  }
+  if (!device.ws || device.ws.isClosed) {
+    logLine(`RELAY_TUNNEL_NO_CHANNEL device_id=${device.deviceId}`);
     socket.destroy();
     return;
   }

@@ -33,6 +33,8 @@ object Ed25519Pure {
     // sqrt(-1) = 2^((p-1)/4) mod p
     private val SQRT_M1: BigInteger = TWO.modPow(P.subtract(ONE).shiftRight(2), P)
     private val EXPONENT: BigInteger = P.subtract(BigInteger.valueOf(5)).shiftRight(3)
+    private val EIGHT: BigInteger = BigInteger.valueOf(8)
+    private val MASK_BYTE: BigInteger = BigInteger.valueOf(255)
 
     private class Point(val x: BigInteger, val y: BigInteger, val z: BigInteger, val t: BigInteger)
 
@@ -49,8 +51,12 @@ object Ed25519Pure {
     fun verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
         if (publicKey.size != 32 || signature.size != 64) return false
         val publicPoint = decodePoint(publicKey) ?: return false
+        // Reject the identity and the other small-order (torsion) public keys: [8]A must not be
+        // the identity. A torsion key would otherwise verify forged signatures (D56 A).
+        if (isIdentity(scalarMult(EIGHT, publicPoint))) return false
         val r = decodePoint(signature.copyOfRange(0, 32)) ?: return false
         val s = fromLittleEndian(signature.copyOfRange(32, 64))
+        // RFC 8032 requires a canonical S: S >= L is a malleable, non-canonical signature.
         if (s >= L) return false
         val digest = MessageDigest.getInstance("SHA-512").digest(
             signature.copyOfRange(0, 32) + publicKey + message,
@@ -99,9 +105,37 @@ object Ed25519Pure {
         return result
     }
 
-    private fun samePoint(p: Point, q: Point): Boolean =
-        p.x.multiply(q.z).mod(P) == q.x.multiply(p.z).mod(P) &&
-            p.y.multiply(q.z).mod(P) == q.y.multiply(p.z).mod(P)
+    private fun isIdentity(p: Point): Boolean =
+        p.x.mod(P) == ZERO && p.y.subtract(p.z).mod(P) == ZERO
+
+    // Final point comparison: compress both points to 32 bytes and compare every byte with
+    // no early return (D56 A). The JVM BigInteger arithmetic underneath is not formally
+    // constant-time, but this comparison does not leak where two encodings differ.
+    private fun samePoint(p: Point, q: Point): Boolean = constantTimeEquals(encodePoint(p), encodePoint(q))
+
+    /** Compressed 32-byte encoding: y little-endian with the top bit set to the parity of x. */
+    private fun encodePoint(p: Point): ByteArray {
+        val zInv = p.z.modInverse(P)
+        val x = p.x.multiply(zInv).mod(P)
+        val y = p.y.multiply(zInv).mod(P)
+        val out = toLittleEndian(y)
+        if (x.testBit(0)) out[31] = (out[31].toInt() or 0x80).toByte()
+        return out
+    }
+
+    /** Fixed-length comparison that always reads every byte. */
+    internal fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean {
+        if (a.size != b.size) return false
+        var diff = 0
+        for (i in a.indices) diff = diff or (a[i].toInt() xor b[i].toInt())
+        return diff == 0
+    }
+
+    private fun toLittleEndian(value: BigInteger): ByteArray {
+        val out = ByteArray(32)
+        for (i in 0 until 32) out[i] = value.shiftRight(8 * i).and(MASK_BYTE).toByte()
+        return out
+    }
 
     private fun decodePoint(bytes: ByteArray): Point? {
         val copy = bytes.copyOf()

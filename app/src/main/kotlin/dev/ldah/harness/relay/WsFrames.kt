@@ -22,21 +22,25 @@ object WsFrames {
         return RelayBase64.encode(digest)
     }
 
-    /** Encodes one complete (FIN) frame. [mask] is null for unmasked (tests only); otherwise 4 bytes. */
-    fun encode(opcode: Int, payload: ByteArray, mask: ByteArray? = null): ByteArray {
+    /**
+     * Encodes one frame. [mask] is null for unmasked (tests only); otherwise 4 bytes.
+     * [fin] is false for a non-final fragment (tests only); client sends and relay output are FIN.
+     */
+    fun encode(opcode: Int, payload: ByteArray, mask: ByteArray? = null, fin: Boolean = true): ByteArray {
         val masked = mask != null
         val length = payload.size
+        val first = (if (fin) 0x80 else 0x00) or opcode
         val header = when {
-            length < 126 -> byteArrayOf((0x80 or opcode).toByte(), ((if (masked) 0x80 else 0) or length).toByte())
+            length < 126 -> byteArrayOf(first.toByte(), ((if (masked) 0x80 else 0) or length).toByte())
             length < 65536 -> byteArrayOf(
-                (0x80 or opcode).toByte(),
+                first.toByte(),
                 ((if (masked) 0x80 else 0) or 126).toByte(),
                 (length ushr 8 and 0xFF).toByte(),
                 (length and 0xFF).toByte(),
             )
             else -> {
                 val out = ByteArray(10)
-                out[0] = (0x80 or opcode).toByte()
+                out[0] = first.toByte()
                 out[1] = ((if (masked) 0x80 else 0) or 127).toByte()
                 for (i in 0 until 8) {
                     out[2 + i] = (length.toLong() ushr (56 - 8 * i) and 0xFF).toByte()

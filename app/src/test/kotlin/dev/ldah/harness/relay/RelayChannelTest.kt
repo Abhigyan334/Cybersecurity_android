@@ -294,6 +294,34 @@ class RelayChannelTest {
     }
 
     @Test
+    fun secondTunnelIsRefusedWithTunnelAlreadyOpen() {
+        // D56 D: one concurrent tunnel per device; the second is refused without a row.
+        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val port = server.localPort
+        val serverThread = Thread {
+            server.accept().use { socket ->
+                socket.getInputStream().read()
+            }
+        }.apply { isDaemon = true; start() }
+        val ledger = AuditLedger(InMemoryAuditRowSink())
+        val audit = RelayAudit(ledger, "emulator-5554", "campaign-ci", "ldah-admin@LAB-01")
+        val tunnel = RelayTunnel(audit, ScopeGate(DeviceClass.TEST_TARGET, ledgerHealthy = true), port, {}, {}, {})
+        val first = tunnel.open(verifiedTunnelCommand(SESSION_ID, port))
+        assertTrue(first is RelayTunnel.OpenResult.Opened)
+        val second = tunnel.open(verifiedTunnelCommand("44444444-4444-4444-8444-444444444444", port))
+        assertTrue(second is RelayTunnel.OpenResult.Denied)
+        assertEquals("tunnel_already_open", (second as RelayTunnel.OpenResult.Denied).errorCode)
+        assertEquals(
+            1,
+            ledger.rows().count { (it.fields["event_type"] as JsonValue.Str).value == "adb_tunnel_opened" },
+        )
+        tunnel.closeAll("test_done")
+        waitUntil { ledger.size >= 2 }
+        server.close()
+        serverThread.interrupt()
+    }
+
+    @Test
     fun tunnelIsDeniedWithoutAnEnrolledHealthyDevice() {
         val ledger = AuditLedger(InMemoryAuditRowSink())
         val audit = RelayAudit(ledger, "emulator-5554", "campaign-ci", "ldah-admin@LAB-01")
