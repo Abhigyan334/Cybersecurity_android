@@ -2,55 +2,9 @@ package dev.ldah.harness.relay
 
 import dev.ldah.harness.audit.JsonValue
 import dev.ldah.harness.audit.Rfc8785
-import java.security.KeyFactory
-import java.security.PublicKey
-import java.security.Signature
-import java.security.SignatureException
-import java.security.Security
-import java.security.spec.X509EncodedKeySpec
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
-
-/**
- * D55 B: Ed25519 verification of relay-signed commands.
- *
- * The pinned relay public key arrives as Base64 SPKI DER. Platform "Ed25519" is used when
- * present (API 33+); otherwise Conscrypt (already shipped for pairing) provides it.
- */
-object Ed25519Keys {
-    fun publicKeyFromSpki(spkiBase64: String): PublicKey {
-        val spec = X509EncodedKeySpec(RelayBase64.decode(spkiBase64) ?: error("relay public key is not base64"))
-        return try {
-            KeyFactory.getInstance("Ed25519").generatePublic(spec)
-        } catch (t: Throwable) {
-            ensureConscrypt()
-            KeyFactory.getInstance("Ed25519", "Conscrypt").generatePublic(spec)
-        }
-    }
-
-    fun verify(publicKey: PublicKey, message: ByteArray, signature: ByteArray): Boolean {
-        val sig = try {
-            Signature.getInstance("Ed25519")
-        } catch (t: Throwable) {
-            ensureConscrypt()
-            Signature.getInstance("Ed25519", "Conscrypt")
-        }
-        sig.initVerify(publicKey)
-        sig.update(message)
-        return try {
-            sig.verify(signature)
-        } catch (t: SignatureException) {
-            false
-        }
-    }
-
-    private fun ensureConscrypt() {
-        if (Security.getProvider("Conscrypt") == null) {
-            Security.addProvider(org.conscrypt.Conscrypt.newProvider())
-        }
-    }
-}
 
 /** A command envelope that passed signature and field checks. */
 data class VerifiedCommand(
@@ -95,7 +49,7 @@ object CommandEnvelopeVerifier {
 
     fun verify(
         message: JsonValue.Obj,
-        publicKey: PublicKey,
+        publicKey: Ed25519PublicKey,
         expectedDeviceId: String,
         nowMs: Long = System.currentTimeMillis(),
     ): EnvelopeCheck {

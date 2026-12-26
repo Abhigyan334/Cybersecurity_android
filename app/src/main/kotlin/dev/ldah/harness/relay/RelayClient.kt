@@ -6,7 +6,6 @@ import dev.ldah.harness.audit.JsonValue
 import dev.ldah.harness.audit.Rfc8785
 import java.io.IOException
 import java.net.SocketTimeoutException
-import java.security.PublicKey
 import javax.net.ssl.SSLSocket
 
 /**
@@ -20,7 +19,7 @@ import javax.net.ssl.SSLSocket
  */
 class RelayClient(
     private val config: RelayConfig,
-    private val publicKey: PublicKey,
+    private val publicKey: Ed25519PublicKey,
     private val info: RegisterInfo,
     private val audit: RelayAudit,
     private val tunnel: RelayTunnel,
