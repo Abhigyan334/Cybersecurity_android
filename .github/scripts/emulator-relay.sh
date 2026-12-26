@@ -1282,9 +1282,10 @@ assert (d.get("data") or {}).get("enrollment_kept") is True, d.get("data")
   }
   SELFHEAL_LOGS_BEFORE="$(d71_logcat | grep -c 'LDAH_SELF_HEAL_ACTIVATED' || true)"
   SELFHEAL_ROWS_BEFORE="$(d71_ledger_count self_heal_activated)"
-  $ADB shell settings put secure enabled_accessibility_services '' >/dev/null 2>&1 || true
+  A11Y_CLEAR_OUT="$($ADB shell settings put secure enabled_accessibility_services '' 2>&1 | tr -d '\r'; echo " exit=$?")"
   $ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true
   A11Y_RIGHT_AFTER="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
+  echo "accessibility clear: out=[$A11Y_CLEAR_OUT] right_after=[$A11Y_RIGHT_AFTER]" | tee -a artifacts/d71-state.txt
   sleep 4
   A11Y_AFTER_DISARM_1="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
   # The system may re-persist the enabled list of a still-bound service once: clear it again.
@@ -1655,14 +1656,25 @@ PYADMIN
   $ADB root >/dev/null 2>&1 || true
   sleep 3
   adb wait-for-device
-  $ADB shell am start -a android.settings.DEVICE_ADMIN_SETTINGS >/dev/null 2>&1 || true
+  ADMIN_START_OUT="$($ADB shell am start -n 'com.android.settings/com.android.settings.Settings$DeviceAdminSettingsActivity' 2>&1 | tr -d '\r' || true)"
+  echo "Device admin apps list start: $ADMIN_START_OUT" | tee -a artifacts/d71-state.txt
+  printf '%s' "$ADMIN_START_OUT" > artifacts/d71-admin-start.txt
   sleep 3
-  $ADB shell uiautomator dump /sdcard/ldah-admin.xml >/dev/null 2>&1 || true
-  $ADB pull /sdcard/ldah-admin.xml artifacts/d71-admin-list.xml >/dev/null 2>&1 || true
-  ADMIN_ROW_TAP="$(admin_tap_for artifacts/d71-admin-list.xml 'text="LDAH"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')"
-  if [ -z "$ADMIN_ROW_TAP" ]; then
-    ADMIN_ROW_TAP="$(admin_tap_for artifacts/d71-admin-list.xml 'text="[^"]*LDAH[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')"
-  fi
+  ADMIN_ROW_TAP=""
+  for _ in 1 2 3; do
+    $ADB shell uiautomator dump /sdcard/ldah-admin.xml >/dev/null 2>&1 || true
+    $ADB pull /sdcard/ldah-admin.xml artifacts/d71-admin-list.xml >/dev/null 2>&1 || true
+    ADMIN_ROW_TAP="$(admin_tap_for artifacts/d71-admin-list.xml 'text="LDAH"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')"
+    if [ -z "$ADMIN_ROW_TAP" ]; then
+      ADMIN_ROW_TAP="$(admin_tap_for artifacts/d71-admin-list.xml 'text="[^"]*LDAH[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')"
+    fi
+    if [ -z "$ADMIN_ROW_TAP" ]; then
+      ADMIN_ROW_TAP="$(admin_tap_for artifacts/d71-admin-list.xml 'text="[^"]*dev\.ldah\.harness[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')"
+    fi
+    if [ -n "$ADMIN_ROW_TAP" ]; then break; fi
+    $ADB shell input swipe 540 1800 540 600 300 >/dev/null 2>&1 || true
+    sleep 1
+  done
   if [ -n "$ADMIN_ROW_TAP" ]; then
     echo "Device admin apps list LDAH row tap: $ADMIN_ROW_TAP" | tee -a artifacts/d71-state.txt
     $ADB shell input tap $ADMIN_ROW_TAP >/dev/null 2>&1 || true

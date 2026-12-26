@@ -325,6 +325,7 @@ jobs:
             artifacts/d71-state.txt
             artifacts/d71-admin-removal.txt
             artifacts/d71-admin-screen.xml
+            artifacts/d71-admin-start.txt
             artifacts/d71-display-dumpsys-hidden.txt
             artifacts/d71-privileges.json
             artifacts/d71-device-policy.txt
