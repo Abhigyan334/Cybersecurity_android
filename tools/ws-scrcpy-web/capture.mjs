@@ -30,6 +30,7 @@ const result = {
     shot: false,
     scrcpyServer: null,
     psError: null,
+    psCandidates: [],
     deviceUptimeSec: null,
     error: null,
 };
@@ -38,15 +39,32 @@ const result = {
 function probeDevice(adbBin, serial) {
     if (!adbBin) return;
     try {
-        const ps = execFileSync(adbBin, ['-s', serial, 'shell', 'ps', '-A'], {
-            encoding: 'utf8',
-            env: process.env,
-            timeout: 30000,
-        });
-        const line = ps.split(/\r?\n/).find((l) => l.includes('com.genymobile.scrcpy.Server'));
-        result.scrcpyServer = line
-            ? { user: line.trim().split(/\s+/)[0], line: line.trim() }
-            : null;
+        const runPs = (args) =>
+            execFileSync(adbBin, ['-s', serial, 'shell', ...args], {
+                encoding: 'utf8',
+                env: process.env,
+                timeout: 30000,
+            });
+        // Plain `ps -A` truncates the NAME column to the 80-column terminal width when the
+        // output is a pipe (run 51888400540: no match); `-o USER,PID,NAME` prints the full name.
+        let ps = '';
+        for (const args of [['ps', '-A', '-o', 'USER,PID,NAME'], ['ps', '-A']]) {
+            try {
+                ps = runPs(args);
+            } catch (e) {
+                result.psError = e && e.message ? e.message : String(e);
+                continue;
+            }
+            if (ps.includes('com.genymobile.scrcpy.Server')) break;
+        }
+        const lines = ps.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const line = lines.find((l) => l.includes('com.genymobile.scrcpy.Server'));
+        result.scrcpyServer = line ? { user: line.split(/\s+/)[0], line } : null;
+        if (!line) {
+            result.psCandidates = lines
+                .filter((l) => /scrcpy|app_process/i.test(l))
+                .slice(0, 5);
+        }
     } catch (e) {
         result.psError = e && e.message ? e.message : String(e);
     }
@@ -128,13 +146,15 @@ try {
             }
             await page.waitForTimeout(500);
         }
+        // The stream is still open here: probe the device before the browser closes it.
+        // Probe as soon as frames arrive (the stream and scrcpy-server live only while the
+        // page is connected).
+        probeDevice(process.env.ADB_BIN, device);
         // Let the last decoded frame land on the canvas before the screenshot.
         await page.waitForTimeout(1500);
         result.frames = await page.evaluate(() => window.__ldahFrames || 0);
         await page.screenshot({ path: shot, fullPage: false });
         result.shot = true;
-        // The stream is still open here: probe the device before the browser closes it.
-        probeDevice(process.env.ADB_BIN, device);
     } catch (err) {
         result.error = err && err.message ? err.message : String(err);
         try {
