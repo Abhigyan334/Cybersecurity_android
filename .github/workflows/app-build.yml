@@ -275,4 +275,16 @@ jobs:
             artifacts/input-before.xml
             artifacts/input-after.xml
             artifacts/input-command.json
+            artifacts/input-shell-after.xml
+            artifacts/shell-command.json
+            artifacts/relay-heartbeat.txt
+            artifacts/relay-scrcpy-poll.txt
+            artifacts/controller-before.xml
+            artifacts/controller-after.xml
+            artifacts/controller-page.png
+            artifacts/controller-end.png
+            artifacts/controller-driver.txt
+            artifacts/wssw11-stdout.txt
+            artifacts/wssw11-cookies.txt
+            artifacts/wssw-data/logs/ws-scrcpy-web.log
           if-no-files-found: warn

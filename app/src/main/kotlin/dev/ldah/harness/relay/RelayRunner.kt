@@ -1,12 +1,15 @@
 package dev.ldah.harness.relay
 
 import android.content.Context
+import android.os.Build
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.WindowManager
 import dev.ldah.harness.HarnessGuardrails
 import dev.ldah.harness.commands.AccessibilityInput
 import dev.ldah.harness.commands.CommandDispatcher
 import dev.ldah.harness.commands.InputExecutor
-import dev.ldah.harness.commands.ShellInput
+import dev.ldah.harness.commands.KadbShellInput
 import dev.ldah.harness.enrollment.EnrollmentLoad
 import dev.ldah.harness.persistence.HarnessAccessibilityService
 import java.util.concurrent.atomic.AtomicReference
@@ -62,10 +65,10 @@ object RelayRunner {
                     log = log,
                     scrcpyWatcher = scrcpyWatcher,
                 )
-                // D59: the input family goes through the single command dispatcher (scope gate).
+                // D60: the shell fallback runs through the Kadb shell connection (UID 2000), not the app process.
                 val inputExecutor = InputExecutor(
                     accessibility = { HarnessAccessibilityService.instance?.let { AccessibilityInput(it) } },
-                    shell = ShellInput(),
+                    shell = KadbShellInput(context = app, asset = guard.asset, port = config.devicePort, log = log),
                 )
                 val dispatcher = CommandDispatcher(
                     ledger = guard.ledger,
@@ -75,6 +78,9 @@ object RelayRunner {
                     actorId = guard.hostName,
                     executors = InputExecutor.handlers(inputExecutor),
                 )
+                // D61: report the display size so the controller can map a touch on the video to device pixels.
+                val display = displaySize(app)
+                log("LDAH_DISPLAY width=${display.first} height=${display.second}")
                 val client = RelayClient(
                     config = config,
                     publicKey = publicKey,
@@ -83,10 +89,13 @@ object RelayRunner {
                         assetTag = guard.asset,
                         deviceClass = deviceClass,
                         campaignId = guard.campaignId,
+                        displayWidth = display.first,
+                        displayHeight = display.second,
                     ),
                     audit = audit,
                     tunnel = tunnel,
                     dispatcher = dispatcher,
+                    sessionGate = { guard.scopeGate.relayTunnelDenial() },
                     log = log,
                 )
                 clientRef.set(client)
@@ -96,5 +105,20 @@ object RelayRunner {
                 log("LDAH_RELAY_FAIL error=${t.javaClass.simpleName} detail=${t.message ?: ""}")
             }
         }, "ldah-relay").start()
+    }
+
+    /** Current display size in pixels (portrait or landscape as reported now). */
+    private fun displaySize(context: Context): Pair<Int, Int> {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return 0 to 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val bounds = wm.currentWindowMetrics.bounds
+                if (bounds.width() > 0 && bounds.height() > 0) return bounds.width() to bounds.height()
+            }
+        }
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        return metrics.widthPixels to metrics.heightPixels
     }
 }

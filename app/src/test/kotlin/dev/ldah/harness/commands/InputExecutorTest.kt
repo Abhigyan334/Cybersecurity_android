@@ -76,6 +76,24 @@ class InputExecutorTest {
     }
 
     @Test
+    fun withAccessibilityDisabledTheFallbackPathIsExercised() {
+        // D60: Accessibility is off (the service is not bound, so the provider returns null);
+        // every input action then goes to the shell connection.
+        val shell = FakeInput(true)
+        val executor = InputExecutor({ null }, shell)
+
+        val tap = executor.tap(args("x" to JsonValue.Num(540.0), "y" to JsonValue.Num(1320.0)))
+        assertTrue(tap.ok)
+        assertEquals(InputExecutor.IMPL_SHELL, tap.implementation)
+        assertEquals("accessibility service not bound", tap.summary)
+
+        val key = executor.key(args("key" to JsonValue.Str("back")))
+        assertTrue(key.ok)
+        assertEquals(InputExecutor.IMPL_SHELL, key.implementation)
+        assertEquals(listOf("tap:540,1320", "key:back"), shell.calls)
+    }
+
+    @Test
     fun bothPathsFailingReportsInputFailedAndNamesNone() {
         val executor = InputExecutor({ FakeInput(false) }, FakeInput(false))
         val out = executor.key(args("key" to JsonValue.Str("home")))

@@ -2,8 +2,14 @@ package dev.ldah.harness.commands
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.graphics.Path
+import com.flyfishxu.kadb.Kadb
+import com.flyfishxu.kadb.cert.KadbCert
+import com.flyfishxu.kadb.cert.KadbCertPolicy
 import dev.ldah.harness.audit.JsonValue
+import dev.ldah.harness.pairing.AssetIdentity
+import dev.ldah.harness.pairing.SealedKeyStore
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -172,15 +178,25 @@ class AccessibilityInput(private val service: AccessibilityService) : InputActio
 }
 
 /**
- * D59 fallback path: the shell `input` command. The harness app runs as an untrusted
- * app uid, so the platform may refuse input injection here (INJECT_EVENTS); the
- * executor then reports `input_failed` and the row names both attempts.
+ * D60 fallback path: the shell `input` command through the Kadb shell connection (UID 2000),
+ * not from the app process (the app uid cannot inject input: INJECT_EVENTS).
+ *
+ * The harness holds its own paired ADB key (D46, [SealedKeyStore]) and dials the device
+ * loopback ADB port (D21). Commands are built from validated integers and fixed key
+ * names only, so nothing from the request reaches the shell as text.
  */
-class ShellInput : InputActions {
-    override fun tap(x: Int, y: Int): Boolean = run("input", "tap", x.toString(), y.toString())
+class KadbShellInput(
+    private val context: Context,
+    private val asset: String,
+    private val port: Int,
+    private val log: (String) -> Unit = {},
+) : InputActions {
+    private val configured = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    override fun tap(x: Int, y: Int): Boolean = shell("input tap $x $y")
 
     override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean =
-        run("input", "swipe", x1.toString(), y1.toString(), x2.toString(), y2.toString(), durationMs.toString())
+        shell("input swipe $x1 $y1 $x2 $y2 ${durationMs.coerceAtLeast(1)}")
 
     override fun key(key: String): Boolean {
         val code = when (key) {
@@ -189,20 +205,32 @@ class ShellInput : InputActions {
             "recents" -> "KEYCODE_APP_SWITCH"
             else -> return false
         }
-        return run("input", "keyevent", code)
+        return shell("input keyevent $code")
     }
 
-    private fun run(vararg command: String): Boolean = runCatching {
-        val process = ProcessBuilder(*command).redirectErrorStream(true).start()
-        try {
-            process.inputStream.readBytes()
-            process.waitFor(TIMEOUT_MS, TimeUnit.MILLISECONDS) && process.exitValue() == 0
-        } finally {
-            runCatching { process.destroy() }
+    private fun shell(command: String): Boolean = runCatching {
+        ensureIdentity()
+        Kadb.create("127.0.0.1", port).use { kadb ->
+            val response = kadb.shell(command)
+            if (response.exitCode != 0) {
+                log("LDAH_SHELL_INPUT_FAILED exit=${response.exitCode} verb=${command.split(' ').take(2).joinToString(" ")}")
+            }
+            response.exitCode == 0
         }
-    }.getOrDefault(false)
+    }.getOrElse { t ->
+        log("LDAH_SHELL_INPUT_FAILED error=${t.javaClass.simpleName}")
+        false
+    }
 
-    private companion object {
-        const val TIMEOUT_MS = 5_000L
+    private fun ensureIdentity() {
+        if (configured.get()) return
+        synchronized(this) {
+            if (configured.get()) return
+            KadbCert.configure(
+                store = SealedKeyStore(context),
+                policy = KadbCertPolicy(subject = KadbCertPolicy.Subject(cn = AssetIdentity.hostName(asset))),
+            )
+            configured.set(true)
+        }
     }
 }

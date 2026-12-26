@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.ldah.internal/audit.schema.json",
   "title": "LDAH Audit Row",
-  "description": "Append-only, hash-chained audit row. Draft 7 (Slice 10, baseline v0.7-contracts). Covers §0, §7, §11, D2, D8, D9, D11, D13, D14, D16, D18, D20, D21, D22, D23, D24, D28, D29, D30, D31, C1-C7, D50, D52, D54, D55, D58, D59. Draft 5 adds event types onboarding_step (with step and step_name) and audit_chain_broken. Draft 6 adds command_rejected (unsigned, wrongly signed, malformed, expired, unknown or scope-denied relay command) and the Slice 8 tunnel options object for options_hash. Draft 7 adds command_received and command_finished (D59 command path: command_finished requires duration_ms; denial writes command_rejected) and the scrcpy-server options object for options_hash (D58: args observed on the device and scrcpy_server_version).",
+  "description": "Append-only, hash-chained audit row. Draft 7 (Slice 10, baseline v0.7-contracts). Covers §0, §7, §11, D2, D8, D9, D11, D13, D14, D16, D18, D20, D21, D22, D23, D24, D28, D29, D30, D31, C1-C7, D50, D52, D54, D55, D58, D59. Draft 5 adds event types onboarding_step (with step and step_name) and audit_chain_broken. Draft 6 adds command_rejected (unsigned, wrongly signed, malformed, expired, unknown or scope-denied relay command) and the Slice 8 tunnel options object for options_hash. Draft 7 adds command_received and command_finished (D59 command path: command_finished requires duration_ms; denial writes command_rejected) and the scrcpy-server options object for options_hash (D58: args observed on the device and scrcpy_server_version). Draft 8 (D60/D61) requires session_id on session_started and session_ended (controller-initiated stream sessions; remote-initiated indicator rule) and records scrcpy_server_started/scrcpy_server_stopped rows emitted by the controller side (relay ADB poll).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -468,6 +468,18 @@
           "duration_ms": { "type": "integer", "minimum": 0 }
         },
         "required": ["duration_ms"]
+      }
+    },
+    {
+      "if": {
+        "properties": { "event_type": { "enum": ["session_started", "session_ended"] } },
+        "required": ["event_type"]
+      },
+      "then": {
+        "properties": {
+          "session_id": { "type": "string", "minLength": 1 }
+        },
+        "required": ["session_id"]
       }
     },
     {

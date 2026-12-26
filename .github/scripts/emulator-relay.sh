@@ -26,6 +26,13 @@ RELAY_PORT=8443
 DEVICE_PORT=5555
 RELAY_PID=""
 WSSW_PID=""
+WSSW_DIR="${GITHUB_WORKSPACE:-.}/ws-scrcpy-web"
+WSSW_DATA="$PWD/artifacts/wssw-data"
+WSSW_DEPS="$WSSW_DIR/dependencies"
+WSSW_ADB="$WSSW_DEPS/adb/adb"
+WSSW_HTTP=8123
+WSSW_HTTPS=8444
+WSSW_ADB_SERVER_PORT=5038
 WSSW_DEVLIST_OK=0
 WSSW_CAPTURE_OK=0
 WSSW_PS_OK=0
@@ -34,6 +41,15 @@ INPUT_ROUNDTRIP_MS=""
 UI_CHANGED=0
 DENIED_OK=0
 DENIED_DEV_ID=""
+# D60: shell fallback (Accessibility disabled, Kadb shell UID 2000).
+SHELL_CMD_ID=""
+SHELL_OK=0
+SHELL_IMPL=""
+# D61: controller page run.
+CTL_OK=0
+CTL_SESSION_ID=""
+CTL_TUNNEL_PORT=""
+CTL_DRIVER_FILE=artifacts/controller-driver.txt
 # D59: static operator token for the CI run (never printed).
 OP_TOKEN="$(openssl rand -hex 16)"
 
@@ -90,7 +106,9 @@ fi
 say "relay: start wss relay on 127.0.0.1:$RELAY_PORT (Ed25519 key generated per process)"
 node relay/dist/main.js --host 127.0.0.1 --port "$RELAY_PORT" --cert "$CERT" --key "$KEY" \
   --log "$RELAY_LOG" --key-id relay-ci-1 --device-port "$DEVICE_PORT" \
-  --operator-token "$OP_TOKEN" --command-timeout-ms 15000 > "$RELAY_STDOUT" 2>&1 &
+  --operator-token "$OP_TOKEN" --command-timeout-ms 15000 \
+  --wssw-origin "https://127.0.0.1:$WSSW_HTTPS" \
+  --adb-bin "$WSSW_ADB" --adb-server-port "$WSSW_ADB_SERVER_PORT" > "$RELAY_STDOUT" 2>&1 &
 RELAY_PID=$!
 for _ in $(seq 1 40); do
   grep -q "^RELAY_READY " "$RELAY_STDOUT" 2>/dev/null && break
@@ -228,8 +246,9 @@ else
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
     -keyout "$WSSW_DATA/tls/key.pem" -out "$WSSW_DATA/tls/cert.pem" -days 2 \
     -subj "/CN=ldah-wssw-ci" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" >/dev/null 2>&1
-  # D21 reduced profile: HTTPS, login on, frame-ancestors set to the eventual controller origin.
-  printf '%s' '{"webPort":8123,"httpsPort":8444,"firstRunComplete":true,"installMode":"user","frameAncestors":["https://controller.ldah.internal"]}' > "$WSSW_DATA/config.json"
+  # D21 reduced profile: HTTPS, login on. D61: frame-ancestors resolves to the relay origin
+  # (the controller page is served by the relay at https://127.0.0.1:8443).
+  printf '%s' '{"webPort":8123,"httpsPort":8444,"firstRunComplete":true,"installMode":"user","frameAncestors":["https://127.0.0.1:8443"]}' > "$WSSW_DATA/config.json"
   : > "$WSSW_DATA/control/system-install-declined"
 
   ( cd "$WSSW_DIR" && exec env DATA_ROOT="$WSSW_DATA" DEPS_PATH="$WSSW_DEPS" \
@@ -363,6 +382,53 @@ fi
 echo "--- harness relay logcat after the input command ---"
 $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E "LDAH_COMMAND_FINISHED|LDAH_COMMAND_REJECTED|LDAH_SCRCPY" | tail -10 || true
 
+say "D60: heartbeat / channel drop diagnostics (process state + surrounding logcat)"
+HEARTBEAT_FILE=artifacts/relay-heartbeat.txt
+proc_state() {
+  $ADB shell dumpsys activity processes 2>/dev/null | tr -d '\r' | grep -A5 -m1 'dev.ldah.harness' | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-500
+}
+{
+  echo "== process state after the input command =="
+  echo "process_state: $(proc_state)"
+  echo "== LdahRelay connect/disconnect/heartbeat lines =="
+  $ADB logcat -d -v time -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_RELAY_(CONNECTED|DISCONNECTED|RECONNECT|REGISTERED)|LDAH_HEARTBEAT' | tail -30 || true
+  echo "== full logcat around any LDAH_RELAY_DISCONNECTED =="
+  $ADB logcat -d -v time 2>/dev/null | grep -B6 -A6 'LDAH_RELAY_DISCONNECTED' | tail -60 || true
+  echo "disconnect_count=$($ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -c 'LDAH_RELAY_DISCONNECTED' || true)"
+} > "$HEARTBEAT_FILE" 2>&1 || true
+cat "$HEARTBEAT_FILE" 2>/dev/null || true
+
+say "D60: shell fallback with Accessibility disabled (input through the Kadb shell, UID 2000)"
+$ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true
+$ADB shell settings delete secure enabled_accessibility_services >/dev/null 2>&1 || true
+sleep 3
+echo "accessibility after disable: $($ADB shell dumpsys accessibility 2>/dev/null | tr -d '\r' | grep -E 'Bound services|dev.ldah.harness' | head -5 | tr '\n' ' ' | cut -c1-300)"
+if [ -n "${X:-}" ] && [ -n "${Y:-}" ] && [ -n "$DEVICE_ID" ]; then
+  SHELL_BODY="{\"family\":\"input\",\"action\":\"tap\",\"args\":{\"x\":$X,\"y\":$Y}}"
+  SHELL_RESP=""
+  for _ in $(seq 1 20); do
+    SHELL_RESP="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST -d "$SHELL_BODY" \
+      "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/commands" || true)"
+    case "$SHELL_RESP" in *device_not_registered*) sleep 0.5 ;; *) break ;; esac
+  done
+  echo "operator POST input tap (Accessibility disabled) response: $SHELL_RESP"
+  printf '%s' "$SHELL_RESP" > artifacts/shell-command.json
+  SHELL_CMD_ID="$(printf '%s' "$SHELL_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("command_id",""))' 2>/dev/null || true)"
+  SHELL_IMPL="$(printf '%s' "$SHELL_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("implementation","") or "")' 2>/dev/null || true)"
+  sleep 2
+  $ADB shell uiautomator dump /sdcard/ldah-ui-shell-after.xml >/dev/null 2>&1 || true
+  $ADB shell cat /sdcard/ldah-ui-shell-after.xml > artifacts/input-shell-after.xml 2>/dev/null || true
+  echo "tap counter after shell-fallback tap: $(grep -o 'text="TAPS=[0-9]*"' artifacts/input-shell-after.xml 2>/dev/null | head -1)"
+  echo "--- harness relay logcat after the shell-fallback command ---"
+  $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_COMMAND_FINISHED|LDAH_SHELL_INPUT' | tail -6 || true
+  if [ "$SHELL_IMPL" = "shell" ] && grep -q 'text="TAPS=2"' artifacts/input-shell-after.xml 2>/dev/null; then SHELL_OK=1; fi
+fi
+# Re-enable Accessibility for the later stages.
+$ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService >/dev/null 2>&1 || true
+$ADB shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
+sleep 3
+echo "accessibility after re-enable: $($ADB shell dumpsys accessibility 2>/dev/null | tr -d '\r' | grep -E 'Bound services|dev.ldah.harness' | head -5 | tr '\n' ' ' | cut -c1-300)"
+
 say "Slice 10 (D59): denied case - device in UNENROLLED state (no enrollment record)"
 $ADB shell run-as dev.ldah.harness cat files/enrollment/record.json > artifacts/enrollment-record.json 2>/dev/null || true
 $ADB shell am force-stop dev.ldah.harness
@@ -408,6 +474,7 @@ VERIFIED=0
 if [ -s artifacts/relay-ledger.jsonl ]; then
   VERIFY_ARGS=(artifacts/relay-ledger.jsonl --expect-tunnel --relay-log "$RELAY_LOG" --expect-denied)
   [ -n "$INPUT_CMD_ID" ] && VERIFY_ARGS+=(--expect-command "$INPUT_CMD_ID")
+  [ -n "$SHELL_CMD_ID" ] && VERIFY_ARGS+=(--expect-shell-command "$SHELL_CMD_ID")
   if python3 .github/scripts/verify_ledger.py "${VERIFY_ARGS[@]}"; then
     VERIFIED=1
   else
@@ -415,6 +482,118 @@ if [ -s artifacts/relay-ledger.jsonl ]; then
   fi
 else
   echo "(ledger after the input commands is missing or unreadable)"
+fi
+
+say "Slice 11 (D61): controller page v0 + sessions - restore enrollment, restart harness"
+$ADB shell am force-stop dev.ldah.harness
+$ADB shell "run-as dev.ldah.harness sh -c 'mkdir -p files/enrollment; cat > files/enrollment/record.json'" < artifacts/enrollment-record.json
+echo "enrollment record restored: $($ADB shell run-as dev.ldah.harness cat files/enrollment/record.json 2>&1 | tr -d '\r' | cut -c1-160)"
+$ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService >/dev/null 2>&1 || true
+$ADB shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
+# D58 diagnostics from the stream stage: keep them before logcat is cleared.
+$ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_SCRCPY_POLL' > artifacts/relay-scrcpy-poll.txt || true
+$ADB logcat -c
+$ADB root >/dev/null 2>&1 || true
+sleep 3
+adb wait-for-device
+$ADB shell am start -n dev.ldah.harness/.relay.RelayDebugActivity >/dev/null 2>&1 || true
+sleep 2
+$ADB unroot >/dev/null 2>&1 || true
+sleep 4
+adb wait-for-device
+echo "adb shell id: $($ADB shell id | tr -d '\r')"
+BEFORE_LINES="$(wc -l < "$RELAY_STDOUT")"
+for _ in $(seq 1 80); do
+  if tail -n +$((BEFORE_LINES + 1)) "$RELAY_STDOUT" | grep -q "^RELAY_DEVICE_REGISTERED device_id=$DEVICE_ID " && \
+     tail -n +$((BEFORE_LINES + 1)) "$RELAY_STDOUT" | grep -q "^RELAY_TUNNEL_PORT device_id=$DEVICE_ID "; then break; fi
+  sleep 0.5
+done
+echo "--- relay stdout after the enrolled restart ---"
+tail -n +$((BEFORE_LINES + 1)) "$RELAY_STDOUT" 2>/dev/null | head -20 || true
+CTL_TUNNEL_PORT="$(tail -n +$((BEFORE_LINES + 1)) "$RELAY_STDOUT" | awk '/^RELAY_TUNNEL_PORT /{for(i=1;i<=NF;i++) if ($i ~ /^port=/) {sub("port=","",$i); p=$i}} END{print p}')"
+echo "controller run: relay registered $DEVICE_ID, tunnel endpoint 127.0.0.1:$CTL_TUNNEL_PORT"
+if [ -n "$CTL_TUNNEL_PORT" ] && [ -f "$WSSW_DIR/dist/index.js" ]; then
+  say "Slice 11: ws-scrcpy-web with frame-ancestors = relay origin (https://127.0.0.1:$RELAY_PORT)"
+  rm -rf "$WSSW_DATA"
+  mkdir -p "$WSSW_DATA/tls" "$WSSW_DATA/control"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout "$WSSW_DATA/tls/key.pem" -out "$WSSW_DATA/tls/cert.pem" -days 2 \
+    -subj "/CN=ldah-wssw-ci" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" >/dev/null 2>&1
+  printf '%s' '{"webPort":8123,"httpsPort":8444,"firstRunComplete":true,"installMode":"user","frameAncestors":["https://127.0.0.1:8443"]}' > "$WSSW_DATA/config.json"
+  : > "$WSSW_DATA/control/system-install-declined"
+  ( cd "$WSSW_DIR" && exec env DATA_ROOT="$WSSW_DATA" DEPS_PATH="$WSSW_DEPS" \
+      WS_SCRCPY_CONFIG="$WSSW_DATA/config.json" WS_SCRCPY_WEB_PORT="$WSSW_HTTP" \
+      WS_SCRCPY_NO_BROWSER=1 WS_SCRCPY_SKIP_BOOT_LATEST=1 \
+      ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" \
+      node dist/index.js > "$ART/wssw11-stdout.txt" 2>&1 ) &
+  WSSW_PID=$!
+  for _ in $(seq 1 60); do
+    if curl -s -o /dev/null "http://127.0.0.1:$WSSW_HTTP/"; then break; fi
+    sleep 0.5
+  done
+  curl -sk -c artifacts/wssw11-cookies.txt -o /dev/null "https://127.0.0.1:$WSSW_HTTPS/"
+  echo "lockdown: $(curl -sk -b artifacts/wssw11-cookies.txt -c artifacts/wssw11-cookies.txt -H 'content-type: application/json' -X POST "https://127.0.0.1:$WSSW_HTTPS/api/users" -d '{"adminUsername":"ldah-admin","adminPassword":"ldah-ci-pass-1","username":"ldah-operator","role":"admin","password":"ldah-ci-pass-2"}' || true)"
+  echo "login: $(curl -sk -b artifacts/wssw11-cookies.txt -c artifacts/wssw11-cookies.txt -H 'content-type: application/json' -X POST "https://127.0.0.1:$WSSW_HTTPS/api/auth/login" -d '{"username":"ldah-admin","password":"ldah-ci-pass-1"}' || true)"
+  echo "frame-ancestors: $(curl -sk -b artifacts/wssw11-cookies.txt -D - -o /dev/null "https://127.0.0.1:$WSSW_HTTPS/" | grep -i '^content-security-policy' | tr -d '\r' || true)"
+  say "Slice 11: bundled adb connects to the relay tunnel endpoint 127.0.0.1:$CTL_TUNNEL_PORT"
+  OPENED_BEFORE="$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || true)"
+  ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" connect "127.0.0.1:$CTL_TUNNEL_PORT" || true
+  for _ in $(seq 1 40); do
+    if [ "$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || echo 0)" -gt "${OPENED_BEFORE:-0}" ]; then break; fi
+    sleep 0.5
+  done
+  echo "relay tunnel opened for the controller stream: $(grep '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" | tail -1)"
+  sleep 1
+  $ADB shell uiautomator dump /sdcard/ldah-ctl-before.xml >/dev/null 2>&1 || true
+  $ADB shell cat /sdcard/ldah-ctl-before.xml > artifacts/controller-before.xml 2>/dev/null || true
+  CTL_TARGET="$(python3 tools/relay/ui.py pick artifacts/controller-before.xml LDAH_TAP_TARGET 2>/dev/null || true)"
+  echo "controller tap target from uiautomator dump: $CTL_TARGET"
+  CTL_X="$(printf '%s' "$CTL_TARGET" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("x",""))' 2>/dev/null || true)"
+  CTL_Y="$(printf '%s' "$CTL_TARGET" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("y",""))' 2>/dev/null || true)"
+  if [ -n "$CTL_X" ] && [ -n "$CTL_Y" ]; then
+    say "Slice 11: Playwright drives the controller page (list, stream frames, overlay tap, session end)"
+    if WSSW_DIR="$WSSW_DIR" WSSW_URL="https://127.0.0.1:$WSSW_HTTPS" LDAH_USER="ldah-admin" LDAH_PASS="ldah-ci-pass-1" \
+        RELAY_URL="https://127.0.0.1:$RELAY_PORT" OP_TOKEN="$OP_TOKEN" DEVICE_ID="$DEVICE_ID" \
+        TAP_X="$CTL_X" TAP_Y="$CTL_Y" HOST_ADB="adb" HOST_SERIAL="$PRIMARY" \
+        SHOT="artifacts/controller-page.png" SHOT_END="artifacts/controller-end.png" AFTER_XML="artifacts/controller-after.xml" \
+        FRAME_TIMEOUT_MS=120000 node tools/relay/controller.mjs > "$CTL_DRIVER_FILE" 2>&1; then
+      CTL_OK=1
+    fi
+    cat "$CTL_DRIVER_FILE" 2>/dev/null || true
+  else
+    echo "no controller tap target found in the uiautomator dump"
+  fi
+  CTL_SESSION_ID="$(sed -n 's/^LDAH_CONTROLLER_DRIVER //p' "$CTL_DRIVER_FILE" 2>/dev/null | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sessionId") or "")' 2>/dev/null || true)"
+  echo "controller session_id: $CTL_SESSION_ID"
+  say "Slice 11: bundled adb disconnect -> controller-stream tunnel closes; ledger pull"
+  CLOSED_BEFORE="$(grep -c '^RELAY_TUNNEL_CLOSED ' "$RELAY_STDOUT" 2>/dev/null || true)"
+  ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" disconnect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
+  for _ in $(seq 1 40); do
+    if [ "$(grep -c '^RELAY_TUNNEL_CLOSED ' "$RELAY_STDOUT" 2>/dev/null || echo 0)" -gt "${CLOSED_BEFORE:-0}" ]; then break; fi
+    sleep 0.5
+  done
+  if [ -n "$WSSW_PID" ] && kill -0 "$WSSW_PID" 2>/dev/null; then
+    kill -TERM "$WSSW_PID" 2>/dev/null || true
+    for _ in $(seq 1 20); do kill -0 "$WSSW_PID" 2>/dev/null || break; sleep 0.25; done
+  fi
+  WSSW_PID=""
+fi
+say "Slice 11: pull the ledger and verify sessions + scrcpy rows off-device"
+sleep 1
+$ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/relay-ledger.jsonl 2>/dev/null || true
+$ADB logcat -d -s LdahRelay:I 2>/dev/null > artifacts/relay-logcat.txt || true
+VERIFIED=0
+if [ -s artifacts/relay-ledger.jsonl ]; then
+  VERIFY_ARGS=(artifacts/relay-ledger.jsonl --expect-tunnel --relay-log "$RELAY_LOG" --expect-denied --expect-session --expect-scrcpy)
+  [ -n "$INPUT_CMD_ID" ] && VERIFY_ARGS+=(--expect-command "$INPUT_CMD_ID")
+  [ -n "$SHELL_CMD_ID" ] && VERIFY_ARGS+=(--expect-shell-command "$SHELL_CMD_ID")
+  if python3 .github/scripts/verify_ledger.py "${VERIFY_ARGS[@]}"; then
+    VERIFIED=1
+  else
+    echo "(ledger after the controller run is missing, unreadable, or failed verification)"
+  fi
+else
+  echo "(ledger after the controller run is missing or unreadable)"
 fi
 
 say "relay stops; harness logs the channel disconnect"
@@ -489,13 +668,37 @@ else
 fi
 SCRCPY_STARTED="$(grep -c '"event_type":"scrcpy_server_started"' artifacts/relay-ledger.jsonl 2>/dev/null || true)"
 SCRCPY_STOPPED="$(grep -c '"event_type":"scrcpy_server_stopped"' artifacts/relay-ledger.jsonl 2>/dev/null || true)"
-POLL_LINE="$(grep -m1 'LDAH_SCRCPY_POLL ' artifacts/relay-logcat.txt 2>/dev/null || true)"
-POLL_SUMMARY="$(grep -m1 'LDAH_SCRCPY_POLL_SUMMARY' artifacts/relay-logcat.txt 2>/dev/null || true)"
-echo "RESULT: ledger has ${SCRCPY_STARTED:-0} scrcpy_server_started and ${SCRCPY_STOPPED:-0} scrcpy_server_stopped rows (D58); poll: ${POLL_LINE:-none}; summary: ${POLL_SUMMARY:-none}"
+POLL_LINE="$(grep -m1 'LDAH_SCRCPY_POLL ' artifacts/relay-scrcpy-poll.txt 2>/dev/null || true)"
+POLL_SUMMARY="$(grep -m1 'LDAH_SCRCPY_POLL_SUMMARY' artifacts/relay-scrcpy-poll.txt 2>/dev/null || true)"
+echo "RESULT: ledger has ${SCRCPY_STARTED:-0} scrcpy_server_started and ${SCRCPY_STOPPED:-0} scrcpy_server_stopped rows (D58/D61); harness poll: ${POLL_LINE:-none}; summary: ${POLL_SUMMARY:-none}"
 if [ "${SCRCPY_STARTED:-0}" -ge 1 ] && [ "${SCRCPY_STOPPED:-0}" -ge 1 ]; then
-  echo "RESULT: harness polling observed scrcpy-server start/stop (D58)"
+  echo "RESULT: scrcpy-server start/stop rows emitted by the controller side (relay ADB poll, D60/D61)"
 else
-  echo "RESULT: WARN harness polling emitted no scrcpy-server rows; see relay-logcat.txt LDAH_SCRCPY_POLL (D58)"
+  echo "RESULT: FAIL no scrcpy-server start/stop rows in the ledger (D60/D61); see relay-stdout.txt RELAY_SCRCPY_POLL"; OK=0
+fi
+HB_DISCONNECTS="$(grep -o 'disconnect_count=[0-9]*' artifacts/relay-heartbeat.txt 2>/dev/null | tail -1 || true)"
+echo "RESULT: heartbeat diagnostics ${HB_DISCONNECTS:-disconnect_count=unknown}; process state and logcat in relay-heartbeat.txt (D60)"
+if [ "$SHELL_OK" = "1" ]; then
+  echo "RESULT: shell fallback with Accessibility disabled ran through the Kadb shell (implementation=shell, command_id=$SHELL_CMD_ID) (D60)"
+else
+  echo "RESULT: FAIL shell fallback with Accessibility disabled did not run through the Kadb shell (implementation=${SHELL_IMPL:-none}) (D60)"; OK=0
+fi
+CTL_SUMMARY="$(sed -n 's/^LDAH_CONTROLLER_DRIVER //p' "$CTL_DRIVER_FILE" 2>/dev/null | tail -1 || true)"
+echo "RESULT: controller driver: ${CTL_SUMMARY:-none}"
+if [ "$CTL_OK" = "1" ] && [ -n "$CTL_SESSION_ID" ]; then
+  echo "RESULT: controller page listed the device, opened the stream (first media frame), overlay tap incremented the counter, session closed (session_id=$CTL_SESSION_ID) (D61)"
+else
+  echo "RESULT: FAIL controller page run did not meet the checks (D61)"; OK=0
+fi
+SESSION_STARTED="$(grep -c '"event_type":"session_started"' artifacts/relay-ledger.jsonl 2>/dev/null || true)"
+SESSION_ENDED="$(grep -c '"event_type":"session_ended"' artifacts/relay-ledger.jsonl 2>/dev/null || true)"
+RELAY_SESSIONS_STARTED="$(grep -c '"event_type":"session_started"' "$RELAY_LOG" 2>/dev/null || true)"
+RELAY_SESSIONS_ENDED="$(grep -c '"event_type":"session_ended"' "$RELAY_LOG" 2>/dev/null || true)"
+echo "RESULT: ledger has ${SESSION_STARTED:-0} session_started and ${SESSION_ENDED:-0} session_ended rows; relay log has ${RELAY_SESSIONS_STARTED:-0}/${RELAY_SESSIONS_ENDED:-0} (D61)"
+if [ "${SESSION_STARTED:-0}" -ge 1 ] && [ "${SESSION_ENDED:-0}" -ge 1 ] && [ "${RELAY_SESSIONS_STARTED:-0}" -ge 1 ] && [ "${RELAY_SESSIONS_ENDED:-0}" -ge 1 ]; then
+  echo "RESULT: session_start/session_end rows with initiator=controller and indicator_location=controller (D61)"
+else
+  echo "RESULT: FAIL session rows missing from the harness ledger or the relay log (D61)"; OK=0
 fi
 if [ "$UI_CHANGED" = "1" ] && [ -n "$INPUT_CMD_ID" ]; then
   echo "RESULT: input tap changed the screen; command_id=$INPUT_CMD_ID round-trip=${INPUT_ROUNDTRIP_MS} ms (D59)"

@@ -26,6 +26,7 @@ class RelayClient(
     private val audit: RelayAudit,
     private val tunnel: RelayTunnel,
     private val dispatcher: CommandDispatcher,
+    private val sessionGate: () -> String? = { null },
     private val log: (String) -> Unit,
 ) {
     data class RegisterInfo(
@@ -33,6 +34,8 @@ class RelayClient(
         val assetTag: String,
         val deviceClass: String,
         val campaignId: String,
+        val displayWidth: Int = 0,
+        val displayHeight: Int = 0,
     )
 
     private inner class Session(val socket: SSLSocket, val ws: WebSocketClient) {
@@ -50,6 +53,9 @@ class RelayClient(
 
     @Volatile
     private var session: Session? = null
+
+    /** D61: controller stream sessions opened on this channel (session ids). */
+    private val activeSessions = java.util.Collections.synchronizedSet(HashSet<String>())
 
     fun sendBinary(data: ByteArray) {
         val s = session ?: return
@@ -176,17 +182,24 @@ class RelayClient(
         "heartbeats_sent=${current.heartbeatsSent.get()} heartbeat_acks=${current.heartbeatAcks.get()}"
 
     private fun registerMessage(): String {
-        val register = JsonValue.Obj(
-            linkedMapOf(
-                "type" to JsonValue.Str("register"),
-                "protocol" to JsonValue.Num(PROTOCOL_VERSION.toDouble()),
-                "device_id" to JsonValue.Str(info.deviceId),
-                "asset_tag" to JsonValue.Str(info.assetTag),
-                "device_class" to JsonValue.Str(info.deviceClass),
-                "campaign_id" to JsonValue.Str(info.campaignId),
-            ),
+        val fields = linkedMapOf<String, JsonValue>(
+            "type" to JsonValue.Str("register"),
+            "protocol" to JsonValue.Num(PROTOCOL_VERSION.toDouble()),
+            "device_id" to JsonValue.Str(info.deviceId),
+            "asset_tag" to JsonValue.Str(info.assetTag),
+            "device_class" to JsonValue.Str(info.deviceClass),
+            "campaign_id" to JsonValue.Str(info.campaignId),
         )
-        return Rfc8785.canonicalize(register)
+        // D61: display size (w, h) lets the controller map a touch on the video to device pixels.
+        if (info.displayWidth > 0 && info.displayHeight > 0) {
+            fields["display"] = JsonValue.Obj(
+                linkedMapOf(
+                    "w" to JsonValue.Num(info.displayWidth.toDouble()),
+                    "h" to JsonValue.Num(info.displayHeight.toDouble()),
+                ),
+            )
+        }
+        return Rfc8785.canonicalize(JsonValue.Obj(fields))
     }
 
     private fun onText(current: Session, message: JsonValue.Obj, registered: Boolean): Boolean {
@@ -247,6 +260,11 @@ class RelayClient(
                     // D59: the input family is our own command, relay -> harness -> Accessibility / input.
                     command.command in InputCommandNames || command.command.startsWith("input.") ->
                         handleInputCommand(current, command)
+                    // D61: controller stream sessions and relay-observed scrcpy-server rows.
+                    command.command == "session.start" -> handleSessionStart(current, command)
+                    command.command == "session.end" -> handleSessionEnd(current, command)
+                    command.command == "scrcpy.server.started" || command.command == "scrcpy.server.stopped" ->
+                        handleScrcpyObservation(current, command)
                     else -> reject(
                         current, command.commandId, command.sessionId, command.command,
                         "unknown_command", "command is not supported by this harness", command.signingKeyId,
@@ -276,6 +294,78 @@ class RelayClient(
                 sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
             }
         }
+    }
+
+    /** D61: verified `session.start` -> scope gate -> `session_started` row (controller initiator). */
+    private fun handleSessionStart(current: Session, command: VerifiedCommand) {
+        if (command.optionsHash != dispatcher.optionsHash(command.params.fields)) {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                "options_hash_mismatch", "options_hash does not match the argument object",
+                command.signingKeyId,
+            )
+            return
+        }
+        val denial = sessionGate()
+        if (denial != null) {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                denial, "controller session denied by scope gate: $denial", command.signingKeyId,
+            )
+            return
+        }
+        activeSessions.add(command.sessionId)
+        audit.sessionStarted(command)
+        log("LDAH_SESSION_STARTED session=${command.sessionId} command_id=${command.commandId}")
+        sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
+    }
+
+    /** D61: verified `session.end` -> `session_ended` row; the session must be open. */
+    private fun handleSessionEnd(current: Session, command: VerifiedCommand) {
+        if (command.optionsHash != dispatcher.optionsHash(command.params.fields)) {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                "options_hash_mismatch", "options_hash does not match the argument object",
+                command.signingKeyId,
+            )
+            return
+        }
+        if (!activeSessions.remove(command.sessionId)) {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                "session_not_active", "no controller session with this session_id is open",
+                command.signingKeyId,
+            )
+            return
+        }
+        val reason = (command.params.fields["reason"] as? JsonValue.Str)?.value
+            ?.takeIf { it in SESSION_END_REASONS } ?: "controller_closed"
+        audit.sessionEnded(command, reason)
+        log("LDAH_SESSION_ENDED session=${command.sessionId} reason=$reason")
+        sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
+    }
+
+    /**
+     * D60/D61: the relay (controller side) observed scrcpy-server through its own ADB view of
+     * the device. The harness records the row; the envelope carries the D28 scrcpy options hash.
+     */
+    private fun handleScrcpyObservation(current: Session, command: VerifiedCommand) {
+        val params = command.params.fields
+        val observation = LinkedHashMap<String, JsonValue>()
+        (params["pid"] as? JsonValue.Num)?.let { observation["pid"] = it }
+        (params["user"] as? JsonValue.Str)?.let { observation["user"] = it }
+        (params["comm"] as? JsonValue.Str)?.let { observation["comm"] = it }
+        (params["version"] as? JsonValue.Str)?.let { observation["scrcpy_server_version"] = it }
+        observation["matched"] = JsonValue.Str(ScrcpyServerWatcher.MARKER)
+        if (command.command == "scrcpy.server.started") {
+            audit.scrcpyServerStarted(command, command.optionsHash, observation)
+            log("LDAH_SCRCPY_SERVER_STARTED session=${command.sessionId} source=relay pid=${params["pid"] ?: ""} version=${params["version"] ?: ""}")
+        } else {
+            val reason = (params["reason"] as? JsonValue.Str)?.value ?: "process_gone"
+            audit.scrcpyServerStopped(command, command.optionsHash, observation, reason)
+            log("LDAH_SCRCPY_SERVER_STOPPED session=${command.sessionId} source=relay reason=$reason")
+        }
+        sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
     }
 
     /** D59: verified input command -> CommandDispatcher (scope gate) -> result. */
@@ -364,6 +454,7 @@ class RelayClient(
 
     companion object {
         private val InputCommandNames = setOf("input.tap", "input.swipe", "input.key")
+        private val SESSION_END_REASONS = setOf("controller_closed", "session_timeout", "device_disconnected")
         const val PROTOCOL_VERSION = 1
         private const val INITIAL_BACKOFF_MS = 1_000L
         private const val MAX_BACKOFF_MS = 30_000L

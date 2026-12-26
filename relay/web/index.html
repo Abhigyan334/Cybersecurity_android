@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LDAH controller</title>
+<link rel="stylesheet" href="/controller.css">
+</head>
+<body>
+<header class="top">
+  <h1>LDAH controller</h1>
+  <span id="conn" class="muted"></span>
+</header>
+
+<section id="login" class="card">
+  <label for="token">Operator token</label>
+  <input id="token" type="password" autocomplete="off" spellcheck="false">
+  <button id="loginBtn" type="button">Sign in</button>
+  <span id="loginErr" class="error"></span>
+</section>
+
+<main>
+  <section id="devices" class="card">
+    <h2>Devices</h2>
+    <ul id="deviceList"></ul>
+  </section>
+
+  <section id="session" hidden>
+    <div id="chip" data-testid="session-chip">
+      <span id="chipDevice" class="chip-device"></span>
+      <span id="chipElapsed" class="chip-elapsed">00:00</span>
+      <button id="endBtn" type="button">End session</button>
+      <span id="chipResult" data-testid="command-result"></span>
+    </div>
+    <div id="stage" data-testid="stage">
+      <iframe id="stream" title="device stream" allow="autoplay" referrerpolicy="no-referrer"></iframe>
+      <div id="overlay" data-testid="touch-overlay" aria-label="touch overlay"></div>
+    </div>
+  </section>
+</main>
+<script src="/controller.js"></script>
+</body>
+</html>

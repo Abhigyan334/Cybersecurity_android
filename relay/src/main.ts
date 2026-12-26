@@ -8,11 +8,13 @@
 //   both ways as WebSocket binary frames until either side closes.
 // - Relay-side tunnel log (adb_tunnel_opened / adb_tunnel_closed with session_id and
 //   options_hash) is appended to the JSONL file passed with --log.
+import { execFile } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as https from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as net from "node:net";
+import * as path from "node:path";
 import type { Duplex } from "node:stream";
 import { canonical, type Json } from "./jcs";
 import {
@@ -23,6 +25,15 @@ import {
   tunnelOptionsHash,
 } from "./protocol";
 import { INPUT_FAMILY_WIRE, inputOptionsHash, validateInputCommand } from "./commands";
+import {
+  parseDisplay,
+  parseScrcpyPs,
+  scrcpyOptionsHash,
+  scrcpyParams,
+  scrcpyStoppedParams,
+  sessionOptionsHash,
+  type ScrcpyObservation,
+} from "./scrcpy";
 import { WsConnection } from "./ws";
 
 interface Args {
@@ -36,6 +47,11 @@ interface Args {
   heartbeatTimeoutMs: number;
   operatorToken: string;
   commandTimeoutMs: number;
+  // D61: ws-scrcpy-web origin for the controller embed and the frame-src CSP entry.
+  wsswOrigin: string;
+  // D61: ADB binary (ws-scrcpy-web's bundled adb) used to observe scrcpy-server on the device.
+  adbBin: string;
+  adbServerPort: number;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -50,6 +66,9 @@ function parseArgs(argv: string[]): Args {
     heartbeatTimeoutMs: 15_000,
     operatorToken: "",
     commandTimeoutMs: 15_000,
+    wsswOrigin: "",
+    adbBin: "",
+    adbServerPort: 0,
   };
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i];
@@ -95,6 +114,18 @@ function parseArgs(argv: string[]): Args {
         args.commandTimeoutMs = Number(value);
         i++;
         break;
+      case "--wssw-origin":
+        args.wsswOrigin = value;
+        i++;
+        break;
+      case "--adb-bin":
+        args.adbBin = value;
+        i++;
+        break;
+      case "--adb-server-port":
+        args.adbServerPort = Number(value);
+        i++;
+        break;
       default:
         throw new Error(`unknown argument: ${name}`);
     }
@@ -132,12 +163,22 @@ interface ActiveTunnel {
   optionsHash: string;
 }
 
+interface ControllerSession {
+  sessionId: string;
+  startedAt: number;
+}
+
 class Device {
   ws: WsConnection | null = null;
   listener: net.Server | null = null;
   lastSeen = Date.now();
   pending: PendingOpen | null = null;
   active: ActiveTunnel | null = null;
+  // D61: registry fields shown on the controller page.
+  online = false;
+  display: { w: number; h: number } | null = null;
+  tunnelPort: number | null = null;
+  session: ControllerSession | null = null;
 
   constructor(
     readonly deviceId: string,
@@ -208,6 +249,211 @@ function sendCommand(
   logLine(`RELAY_COMMAND_SENT device_id=${device.deviceId} command=${command} session_id=${sessionId}`);
 }
 
+// D61: controller sessions and relay-observed scrcpy-server rows.
+const SCRCPY_POLL_MS = 750;
+
+interface ScrcpyWatch {
+  timer: NodeJS.Timeout;
+  sessionId: string;
+  polling: boolean;
+  polls: number;
+  seen: ScrcpyObservation | null;
+  lastError: string | null;
+}
+
+const scrcpyWatches = new Map<string, ScrcpyWatch>();
+
+function sendSignedCommand(
+  device: Device,
+  command: string,
+  family: string,
+  sessionId: string,
+  params: Record<string, Json>,
+  optionsHash: string,
+): string {
+  if (!device.ws || device.ws.isClosed) return "";
+  const commandId = crypto.randomUUID();
+  const envelope = buildEnvelope({
+    command,
+    commandFamily: family,
+    deviceId: device.deviceId,
+    campaignId: device.campaignId,
+    sessionId,
+    params,
+    optionsHash,
+    signingKeyId: args.keyId,
+    commandId,
+  });
+  device.ws.sendText(commandMessage(envelope, relayPrivateKey));
+  logLine(
+    `RELAY_COMMAND_SENT device_id=${device.deviceId} command=${command} session_id=${sessionId} command_id=${commandId}`,
+  );
+  return commandId;
+}
+
+function waitForResult(commandId: string): Promise<CommandResult> {
+  return new Promise<CommandResult>((resolve) => {
+    const timer = setTimeout(() => {
+      pendingCommands.delete(commandId);
+      resolve({ status: "timeout", error_code: "result_timeout", duration_ms: null, implementation: null });
+    }, args.commandTimeoutMs);
+    pendingCommands.set(commandId, { resolve, timer });
+  });
+}
+
+function sendScrcpyStopped(device: Device, sessionId: string, seen: ScrcpyObservation, reason: string): void {
+  const optionsHash = scrcpyOptionsHash(seen.args, seen.version);
+  sendSignedCommand(device, "scrcpy.server.stopped", "screen", sessionId, scrcpyStoppedParams(seen, reason), optionsHash);
+  logRow({
+    event_type: "scrcpy_server_stopped",
+    action: "scrcpy.server.stop",
+    device_id: device.deviceId,
+    campaign_id: device.campaignId,
+    session_id: sessionId,
+    options_hash: optionsHash,
+    reason,
+    initiator: "controller",
+    indicator_location: "controller",
+    signing_key_id: args.keyId,
+    after_state: {
+      pid: Number(seen.pid),
+      user: seen.user ?? "",
+      comm: seen.comm ?? "",
+      scrcpy_server_version: seen.version,
+      source: "relay_adb",
+    },
+    timestamp: nowIso(),
+  });
+  logLine(`RELAY_SCRCPY_SERVER_STOPPED device_id=${device.deviceId} session_id=${sessionId} reason=${reason}`);
+}
+
+function pollScrcpy(device: Device, watch: ScrcpyWatch, serial: string): void {
+  if (watch.polling) return;
+  watch.polling = true;
+  const env = { ...process.env };
+  if (args.adbServerPort > 0) env["ANDROID_ADB_SERVER_PORT"] = String(args.adbServerPort);
+  execFile(
+    args.adbBin,
+    ["-s", serial, "shell", "ps -A -o USER,PID,NAME,ARGS"],
+    { env, timeout: 5000 },
+    (error, stdout) => {
+      watch.polling = false;
+      watch.polls += 1;
+      if (scrcpyWatches.get(device.deviceId) !== watch) return;
+      if (error) {
+        const message = error.message.replace(/\s+/g, " ").slice(0, 160);
+        if (watch.lastError !== message) {
+          watch.lastError = message;
+          logLine(`RELAY_SCRCPY_POLL_ERROR device_id=${device.deviceId} error=${message}`);
+        }
+        return;
+      }
+      const observation = parseScrcpyPs(String(stdout));
+      if (observation && !watch.seen) {
+        watch.seen = observation;
+        const optionsHash = scrcpyOptionsHash(observation.args, observation.version);
+        sendSignedCommand(
+          device,
+          "scrcpy.server.started",
+          "screen",
+          watch.sessionId,
+          scrcpyParams(observation),
+          optionsHash,
+        );
+        logRow({
+          event_type: "scrcpy_server_started",
+          action: "scrcpy.server.start",
+          device_id: device.deviceId,
+          campaign_id: device.campaignId,
+          session_id: watch.sessionId,
+          options_hash: optionsHash,
+          initiator: "controller",
+          indicator_location: "controller",
+          signing_key_id: args.keyId,
+          after_state: {
+            pid: Number(observation.pid),
+            user: observation.user ?? "",
+            comm: observation.comm ?? "",
+            scrcpy_server_version: observation.version,
+            source: "relay_adb",
+          },
+          timestamp: nowIso(),
+        });
+        logLine(
+          `RELAY_SCRCPY_SERVER_STARTED device_id=${device.deviceId} session_id=${watch.sessionId} ` +
+            `pid=${observation.pid} user=${observation.user ?? ""} version=${observation.version}`,
+        );
+      } else if (!observation && watch.seen) {
+        const seen = watch.seen;
+        watch.seen = null;
+        sendScrcpyStopped(device, watch.sessionId, seen, "process_gone");
+      }
+    },
+  );
+}
+
+function startScrcpyWatch(device: Device, sessionId: string): void {
+  stopScrcpyWatch(device, "session_ended");
+  if (!args.adbBin) {
+    logLine(`RELAY_SCRCPY_POLL_SKIPPED device_id=${device.deviceId} reason=no_adb_bin`);
+    return;
+  }
+  if (!device.tunnelPort) {
+    logLine(`RELAY_SCRCPY_POLL_SKIPPED device_id=${device.deviceId} reason=no_tunnel_port`);
+    return;
+  }
+  const serial = `127.0.0.1:${device.tunnelPort}`;
+  const watch: ScrcpyWatch = {
+    sessionId,
+    polling: false,
+    polls: 0,
+    seen: null,
+    lastError: null,
+    timer: setInterval(() => pollScrcpy(device, watch, serial), SCRCPY_POLL_MS),
+  };
+  scrcpyWatches.set(device.deviceId, watch);
+  logLine(`RELAY_SCRCPY_POLL_START device_id=${device.deviceId} session_id=${sessionId} serial=${serial}`);
+}
+
+function stopScrcpyWatch(device: Device, reason: string): void {
+  const watch = scrcpyWatches.get(device.deviceId);
+  if (!watch) return;
+  scrcpyWatches.delete(device.deviceId);
+  clearInterval(watch.timer);
+  const hadSeen = watch.seen !== null;
+  if (watch.seen) {
+    const seen = watch.seen;
+    watch.seen = null;
+    sendScrcpyStopped(device, watch.sessionId, seen, reason);
+  }
+  logLine(
+    `RELAY_SCRCPY_POLL_STOP device_id=${device.deviceId} session_id=${watch.sessionId} ` +
+      `polls=${watch.polls} scrcpy_seen=${hadSeen ? "yes" : "no"} reason=${reason}`,
+  );
+}
+
+function closeSessionRelay(device: Device, reason: string): void {
+  const session = device.session;
+  if (!session) return;
+  device.session = null;
+  stopScrcpyWatch(device, "session_ended");
+  logRow({
+    event_type: "session_ended",
+    action: "session.end",
+    device_id: device.deviceId,
+    campaign_id: device.campaignId,
+    session_id: session.sessionId,
+    session_type: "mirror",
+    initiator: "controller",
+    indicator_location: "controller",
+    reason,
+    duration_ms: Date.now() - session.startedAt,
+    signing_key_id: args.keyId,
+    timestamp: nowIso(),
+  });
+  logLine(`RELAY_SESSION_ENDED device_id=${device.deviceId} session_id=${session.sessionId} reason=${reason}`);
+}
+
 function closeTunnelRow(device: Device, sessionId: string, optionsHash: string, reason: string): void {
   logRow({
     event_type: "adb_tunnel_closed",
@@ -228,6 +474,7 @@ function createTunnelListener(device: Device): void {
   listener.listen(0, "127.0.0.1", () => {
     const address = listener.address() as net.AddressInfo;
     device.listener = listener;
+    device.tunnelPort = address.port;
     logLine(`RELAY_TUNNEL_PORT device_id=${device.deviceId} port=${address.port}`);
   });
 }
@@ -425,6 +672,7 @@ function registerDevice(
     ws.close(1002);
     return;
   }
+  const display = parseDisplay(msg["display"]);
   const previous = devices.get(deviceId);
   if (previous) {
     // One channel per device: a new registration replaces the old channel.
@@ -432,19 +680,23 @@ function registerDevice(
   }
   const device = new Device(deviceId, assetTag, deviceClass, campaignId);
   device.ws = ws;
+  device.online = true;
+  device.display = display;
   devices.set(deviceId, device);
   conn.device = device;
   logLine(
-    `RELAY_DEVICE_REGISTERED device_id=${deviceId} asset_tag=${assetTag} device_class=${deviceClass} campaign_id=${campaignId}`,
+    `RELAY_DEVICE_REGISTERED device_id=${deviceId} asset_tag=${assetTag} device_class=${deviceClass} ` +
+      `campaign_id=${campaignId} display=${display ? `${display.w}x${display.h}` : "none"}`,
   );
   sendJson(ws, { type: "registered", device_id: deviceId, campaign_id: campaignId, signing_key_id: args.keyId });
   createTunnelListener(device);
 }
 
 function disconnectDevice(device: Device, reason: string): void {
-  if (devices.get(device.deviceId) === device) devices.delete(device.deviceId);
+  // D61: keep the registry record so the controller list shows the device offline with last-seen.
   device.listener?.close();
   device.listener = null;
+  device.tunnelPort = null;
   const pending = device.pending;
   if (pending) {
     device.pending = null;
@@ -456,8 +708,11 @@ function disconnectDevice(device: Device, reason: string): void {
     active.socket.destroy();
     closeTunnelRow(device, active.sessionId, active.optionsHash, reason);
   }
+  if (device.session) closeSessionRelay(device, "device_disconnected");
+  else stopScrcpyWatch(device, "device_disconnected");
   device.ws?.close(1000);
   device.ws = null;
+  device.online = false;
   logLine(`RELAY_DEVICE_DISCONNECTED device_id=${device.deviceId} reason=${reason}`);
 }
 
@@ -503,28 +758,179 @@ function readBody(req: IncomingMessage, limit = 65536): Promise<string> {
   });
 }
 
-async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const path = (req.url ?? "/").split("?")[0];
-  const route = /^\/v1\/devices\/([^/]+)\/commands$/.exec(path);
-  if (path.startsWith("/v1/")) {
-    if (!operatorAuthorized(req)) {
-      logLine(`RELAY_OPERATOR_AUTH_REJECTED path=${path}`);
-      sendResponse(res, 401, { error: "unauthorized" });
-      return;
-    }
-    if (!route) {
-      sendResponse(res, 404, { error: "not_found" });
-      return;
-    }
-    if (req.method !== "POST") {
-      sendResponse(res, 405, { error: "method_not_allowed" });
-      return;
-    }
-  } else {
-    sendResponse(res, 404, { error: "not_found" });
+const WEB_DIR = path.join(__dirname, "..", "web");
+
+function sendStatic(
+  res: ServerResponse,
+  file: string,
+  type: string,
+  headers: Record<string, string> = {},
+): void {
+  try {
+    const body = fs.readFileSync(path.join(WEB_DIR, file));
+    res.writeHead(200, {
+      "Content-Type": type,
+      "Content-Length": String(body.length),
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      ...headers,
+    });
+    res.end(body);
+  } catch (e) {
+    logLine(`RELAY_WEB_ERROR file=${file} error=${(e as Error).message}`);
+    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.end("not found");
+  }
+}
+
+/** D61 CSP of the controller page: same-origin script/style, stream iframe from ws-scrcpy-web, never framed. */
+function controllerCsp(): string {
+  const frameSrc = args.wsswOrigin ? `'self' ${args.wsswOrigin}` : "'self'";
+  return (
+    `default-src 'self'; script-src 'self'; style-src 'self'; frame-src ${frameSrc}; ` +
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+  );
+}
+
+/** D61: device list from the relay registry. */
+function deviceList(): Json[] {
+  const out: Json[] = [];
+  for (const d of devices.values()) {
+    out.push({
+      device_id: d.deviceId,
+      asset_tag: d.assetTag,
+      device_class: d.deviceClass,
+      campaign_id: d.campaignId,
+      online: d.online && !!d.ws && !d.ws.isClosed,
+      last_seen: new Date(d.lastSeen).toISOString(),
+      tunnel_state: d.active ? "active" : d.pending ? "opening" : "idle",
+      tunnel_endpoint: d.tunnelPort ? `127.0.0.1:${d.tunnelPort}` : null,
+      display: d.display ? { w: d.display.w, h: d.display.h } : null,
+      session: d.session
+        ? { session_id: d.session.sessionId, started_at: new Date(d.session.startedAt).toISOString() }
+        : null,
+    });
+  }
+  out.sort((a, b) =>
+    String((a as Record<string, Json>)["device_id"]).localeCompare(String((b as Record<string, Json>)["device_id"])),
+  );
+  return out;
+}
+
+/** D61: opening a stream = session_start (controller-initiated; the harness writes the session rows). */
+async function startSession(res: ServerResponse, deviceId: string): Promise<void> {
+  const device = devices.get(deviceId);
+  if (!device || !device.ws || device.ws.isClosed) {
+    logLine(`RELAY_SESSION_REJECTED device_id=${deviceId} error=device_not_registered`);
+    sendResponse(res, 409, { error: "device_not_registered" });
     return;
   }
+  if (!device.active) {
+    logLine(`RELAY_SESSION_REJECTED device_id=${deviceId} error=tunnel_not_open`);
+    sendResponse(res, 409, { error: "tunnel_not_open" });
+    return;
+  }
+  if (device.session) {
+    sendResponse(res, 409, { error: "session_already_open", session_id: device.session.sessionId });
+    return;
+  }
+  const sessionId = crypto.randomUUID();
+  const params: Record<string, Json> = {};
+  const commandId = sendSignedCommand(device, "session.start", "session", sessionId, params, sessionOptionsHash(params));
+  if (!commandId) {
+    sendResponse(res, 409, { error: "device_not_registered" });
+    return;
+  }
+  const outcome = await waitForResult(commandId);
+  if (outcome.status !== "ok") {
+    logLine(
+      `RELAY_SESSION_REJECTED device_id=${deviceId} session_id=${sessionId} status=${outcome.status} ` +
+        `error_code=${outcome.error_code ?? ""}`,
+    );
+    sendResponse(res, 403, {
+      error: "session_denied",
+      error_code: outcome.error_code ?? outcome.status,
+      session_id: sessionId,
+    });
+    return;
+  }
+  device.session = { sessionId, startedAt: Date.now() };
+  logRow({
+    event_type: "session_started",
+    action: "session.start",
+    device_id: device.deviceId,
+    campaign_id: device.campaignId,
+    session_id: sessionId,
+    session_type: "mirror",
+    initiator: "controller",
+    indicator_location: "controller",
+    signing_key_id: args.keyId,
+    timestamp: nowIso(),
+  });
+  logLine(`RELAY_SESSION_STARTED device_id=${deviceId} session_id=${sessionId}`);
+  startScrcpyWatch(device, sessionId);
+  const endpoint = device.tunnelPort ? `127.0.0.1:${device.tunnelPort}` : null;
+  const embedBase = args.wsswOrigin ? args.wsswOrigin.replace(/\/+$/, "") : "";
+  const wsScrcpyUrl =
+    embedBase && endpoint
+      ? `${embedBase}/embed.html?device=${encodeURIComponent(endpoint)}` +
+        "&codec=h264&audio=false&keyboard=false&maxSize=1024&secure=true"
+      : null;
+  sendResponse(res, 200, {
+    session_id: sessionId,
+    device_id: device.deviceId,
+    asset_tag: device.assetTag,
+    display: device.display ? { w: device.display.w, h: device.display.h } : null,
+    tunnel_endpoint: endpoint,
+    ws_scrcpy_url: wsScrcpyUrl,
+  });
+}
 
+/** D61: closing the stream = session_end. */
+async function endSession(res: ServerResponse, deviceId: string, sessionId: string): Promise<void> {
+  const device = devices.get(deviceId);
+  const session = device?.session;
+  if (!device || !session || session.sessionId !== sessionId) {
+    sendResponse(res, 404, { error: "session_not_found" });
+    return;
+  }
+  const params: Record<string, Json> = { reason: "controller_closed" };
+  let outcome: CommandResult = { status: "ok", error_code: null, duration_ms: null, implementation: null };
+  const commandId = sendSignedCommand(device, "session.end", "session", sessionId, params, sessionOptionsHash(params));
+  if (commandId) outcome = await waitForResult(commandId);
+  const durationMs = Date.now() - session.startedAt;
+  if (outcome.status !== "ok") {
+    logLine(
+      `RELAY_SESSION_END_FAILED device_id=${deviceId} session_id=${sessionId} status=${outcome.status} ` +
+        `error_code=${outcome.error_code ?? ""}`,
+    );
+  }
+  device.session = null;
+  stopScrcpyWatch(device, "session_ended");
+  logRow({
+    event_type: "session_ended",
+    action: "session.end",
+    device_id: device.deviceId,
+    campaign_id: device.campaignId,
+    session_id: sessionId,
+    session_type: "mirror",
+    initiator: "controller",
+    indicator_location: "controller",
+    reason: "controller_closed",
+    duration_ms: durationMs,
+    signing_key_id: args.keyId,
+    timestamp: nowIso(),
+  });
+  logLine(`RELAY_SESSION_ENDED device_id=${deviceId} session_id=${sessionId} reason=controller_closed duration_ms=${durationMs}`);
+  sendResponse(res, outcome.status === "ok" ? 200 : 502, {
+    session_id: sessionId,
+    status: outcome.status,
+    error_code: outcome.error_code,
+    duration_ms: durationMs,
+  });
+}
+
+async function handleCommandRequest(req: IncomingMessage, res: ServerResponse, deviceId: string): Promise<void> {
   let parsed: Json;
   try {
     const text = await readBody(req);
@@ -539,7 +945,6 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
     sendResponse(res, 400, { error: "invalid_request", detail: validation.error });
     return;
   }
-  const deviceId = decodeURIComponent(route[1]);
   const device = devices.get(deviceId);
   if (!device || !device.ws || device.ws.isClosed) {
     logLine(`RELAY_OPERATOR_COMMAND_REJECTED device_id=${deviceId} error=device_not_registered`);
@@ -547,7 +952,8 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
     return;
   }
   const commandId = crypto.randomUUID();
-  const sessionId = crypto.randomUUID();
+  // D61: an input command belongs to the open controller session; otherwise a fresh id (D59).
+  const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
   const commandName = `input.${validation.action}`;
   const envelope = buildEnvelope({
     command: commandName,
@@ -560,13 +966,7 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
     signingKeyId: args.keyId,
     commandId,
   });
-  const result = new Promise<CommandResult>((resolve) => {
-    const timer = setTimeout(() => {
-      pendingCommands.delete(commandId);
-      resolve({ status: "timeout", error_code: "result_timeout", duration_ms: null, implementation: null });
-    }, args.commandTimeoutMs);
-    pendingCommands.set(commandId, { resolve, timer });
-  });
+  const result = waitForResult(commandId);
   device.ws.sendText(commandMessage(envelope, relayPrivateKey));
   logLine(
     `RELAY_OPERATOR_COMMAND device_id=${deviceId} command_id=${commandId} session_id=${sessionId} command=${commandName}`,
@@ -585,6 +985,67 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
     duration_ms: outcome.duration_ms,
     implementation: outcome.implementation,
   });
+}
+
+async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const urlPath = (req.url ?? "/").split("?")[0];
+  if (!urlPath.startsWith("/v1/")) {
+    if (req.method === "GET" && urlPath === "/") {
+      sendStatic(res, "index.html", "text/html; charset=utf-8", { "Content-Security-Policy": controllerCsp() });
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/controller.js") {
+      sendStatic(res, "controller.js", "text/javascript; charset=utf-8");
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/controller.css") {
+      sendStatic(res, "controller.css", "text/css; charset=utf-8");
+      return;
+    }
+    sendResponse(res, 404, { error: "not_found" });
+    return;
+  }
+  if (!operatorAuthorized(req)) {
+    logLine(`RELAY_OPERATOR_AUTH_REJECTED path=${urlPath}`);
+    sendResponse(res, 401, { error: "unauthorized" });
+    return;
+  }
+  const commandRoute = /^\/v1\/devices\/([^/]+)\/commands$/.exec(urlPath);
+  const sessionOpenRoute = /^\/v1\/devices\/([^/]+)\/sessions$/.exec(urlPath);
+  const sessionCloseRoute = /^\/v1\/devices\/([^/]+)\/sessions\/([^/]+)$/.exec(urlPath);
+  if (urlPath === "/v1/devices") {
+    if (req.method !== "GET") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    sendResponse(res, 200, { devices: deviceList() });
+    return;
+  }
+  if (commandRoute) {
+    if (req.method !== "POST") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    await handleCommandRequest(req, res, decodeURIComponent(commandRoute[1]));
+    return;
+  }
+  if (sessionOpenRoute) {
+    if (req.method !== "POST") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    await startSession(res, decodeURIComponent(sessionOpenRoute[1]));
+    return;
+  }
+  if (sessionCloseRoute) {
+    if (req.method !== "DELETE") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    await endSession(res, decodeURIComponent(sessionCloseRoute[1]), decodeURIComponent(sessionCloseRoute[2]));
+    return;
+  }
+  sendResponse(res, 404, { error: "not_found" });
 }
 server.on("request", (req: IncomingMessage, res: ServerResponse) => {
   handleOperatorRequest(req, res).catch((e) => {

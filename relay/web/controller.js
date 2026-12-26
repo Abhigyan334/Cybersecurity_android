@@ -1,0 +1,458 @@
+// LDAH controller page v0 (D61).
+//
+// - Device list from the relay registry (asset tag, class, campaign, online / last-seen,
+//   tunnel state).
+// - Click a device -> POST /v1/devices/{id}/sessions (session_start) -> the relay returns the
+//   ws-scrcpy embed URL; the session chip shows device, elapsed time and End session
+//   (session_end).
+// - Touch overlay: a transparent layer over the stream. One-finger tap -> input.tap,
+//   one-finger drag -> input.swipe. A CSS point inside the video rect maps to device pixels:
+//   the ws-scrcpy embed shows the video left of its 3.715rem toolbar at the device aspect
+//   ratio, so the video rect inside the iframe follows from the reported display size.
+// - The last command result (accepted / denied / latency) shows in the chip.
+(function () {
+  'use strict';
+
+  var TOKEN_KEY = 'ldah_operator_token';
+  var POLL_MS = 1500;
+  // ws-scrcpy-web v0.5.13 embed layout: .control-buttons-list is 3.715rem wide (root 16px);
+  // the video canvas is right-aligned next to it, capped by the viewport, aspect preserved.
+  var TOOLBAR_PX = 3.715 * 16;
+  var RESULT_VISIBLE_MS = 10000;
+  var TAP_MAX_MOVE_PX = 8;
+
+  var state = {
+    token: '',
+    devices: [],
+    session: null,
+    lastResult: null,
+    pointerStart: null,
+    pollTimer: null,
+    elapsedTimer: null,
+    resultTimer: null,
+  };
+
+  function el(id) {
+    return document.getElementById(id);
+  }
+
+  function setText(id, text) {
+    var node = el(id);
+    if (node) node.textContent = text;
+  }
+
+  function api(method, path, body) {
+    var init = {
+      method: method,
+      headers: { Authorization: 'Bearer ' + state.token },
+      cache: 'no-store',
+    };
+    if (body !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    return fetch(path, init)
+      .then(function (res) {
+        return res.text().then(function (text) {
+          var data = null;
+          try {
+            data = text ? JSON.parse(text) : null;
+          } catch (e) {
+            data = { raw: text };
+          }
+          return { status: res.status, ok: res.ok, data: data };
+        });
+      })
+      .catch(function (err) {
+        return { status: 0, ok: false, data: { error: String(err && err.message ? err.message : err) } };
+      });
+  }
+
+  function renderDevices() {
+    var list = el('deviceList');
+    while (list.firstChild) list.removeChild(list.firstChild);
+    state.devices.forEach(function (d) {
+      var li = document.createElement('li');
+      li.setAttribute('data-device-id', d.device_id);
+
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'device';
+      button.setAttribute('data-testid', 'device-item');
+      button.setAttribute('data-device-id', d.device_id);
+      button.disabled = !!state.session;
+      var name = document.createElement('span');
+      name.textContent = d.asset_tag || d.device_id;
+      var tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = d.device_id;
+      button.appendChild(name);
+      button.appendChild(tag);
+      button.addEventListener('click', function () {
+        openSession(d);
+      });
+      li.appendChild(button);
+
+      var meta1 = document.createElement('div');
+      meta1.className = 'device-meta';
+      var online = document.createElement('span');
+      online.className = d.online ? 'online' : 'offline';
+      online.textContent = d.online ? 'online' : 'offline';
+      online.setAttribute('data-testid', 'device-online');
+      meta1.appendChild(online);
+      var rest = document.createElement('span');
+      rest.textContent =
+        ' · ' +
+        d.device_class +
+        ' · ' +
+        d.campaign_id +
+        ' · last seen ' +
+        (d.last_seen || '').replace('T', ' ').replace(/\.\d+Z$/, 'Z') +
+        ' · tunnel ' +
+        d.tunnel_state;
+      meta1.appendChild(rest);
+      li.appendChild(meta1);
+
+      var meta2 = document.createElement('div');
+      meta2.className = 'device-meta';
+      meta2.setAttribute(
+        'data-testid',
+        'device-meta',
+      );
+      meta2.textContent =
+        'display ' +
+        (d.display ? d.display.w + 'x' + d.display.h : 'unknown') +
+        ' · session ' +
+        (d.session ? d.session.session_id : 'none');
+      li.appendChild(meta2);
+
+      list.appendChild(li);
+    });
+  }
+
+  function refresh() {
+    if (!state.token) return Promise.resolve();
+    return api('GET', '/v1/devices').then(function (res) {
+      if (res.status === 401) {
+        showLogin('token rejected');
+        return;
+      }
+      if (res.ok && res.data && Array.isArray(res.data.devices)) {
+        state.devices = res.data.devices;
+        setText('conn', 'signed in · ' + state.devices.length + ' device(s)');
+        renderDevices();
+      } else {
+        setText('conn', 'registry error: ' + ((res.data && res.data.error) || res.status));
+      }
+    });
+  }
+
+  function showLogin(message) {
+    stopPolling();
+    state.token = '';
+    sessionStorage.removeItem(TOKEN_KEY);
+    el('loginErr').textContent = message || '';
+    setText('conn', 'not signed in');
+  }
+
+  function start() {
+    el('loginErr').textContent = '';
+    refresh();
+    if (!state.pollTimer) {
+      state.pollTimer = setInterval(function () {
+        if (!state.session) refresh();
+      }, POLL_MS);
+    }
+  }
+
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function formatElapsed(ms) {
+    var total = Math.floor(ms / 1000);
+    var mm = Math.floor(total / 60);
+    var ss = total % 60;
+    return (mm < 10 ? '0' : '') + mm + ':' + (ss < 10 ? '0' : '') + ss;
+  }
+
+  function updateElapsed() {
+    if (!state.session) return;
+    setText('chipElapsed', formatElapsed(Date.now() - state.session.startedAtMs));
+  }
+
+  function showResult(result) {
+    var chip = el('chipResult');
+    var text = result.action;
+    if (result.action === 'tap') {
+      text += ' (' + result.args.x + ',' + result.args.y + ')';
+    } else if (result.action === 'swipe') {
+      text +=
+        ' (' +
+        result.args.x1 +
+        ',' +
+        result.args.y1 +
+        ' -> ' +
+        result.args.x2 +
+        ',' +
+        result.args.y2 +
+        ' ' +
+        result.args.duration_ms +
+        ' ms)';
+    }
+    var detail = result.status;
+    if (result.error_code) detail += ' ' + result.error_code;
+    if (result.implementation) detail += ' · ' + result.implementation;
+    detail += ' · ' + result.latency_ms + ' ms';
+    chip.textContent = text + ': ' + detail;
+    chip.className = result.status === 'ok' ? 'ok' : 'denied';
+    if (state.resultTimer) clearTimeout(state.resultTimer);
+    state.resultTimer = setTimeout(function () {
+      chip.textContent = '';
+      chip.className = '';
+    }, RESULT_VISIBLE_MS);
+  }
+
+  function openSession(device) {
+    if (state.session) return;
+    el('loginErr').textContent = '';
+    api('POST', '/v1/devices/' + encodeURIComponent(device.device_id) + '/sessions').then(function (res) {
+      if (!res.ok || !res.data || !res.data.session_id) {
+        var why = (res.data && (res.data.error_code || res.data.error)) || res.status;
+        el('loginErr').textContent = 'session start failed: ' + why;
+        return;
+      }
+      var data = res.data;
+      state.session = {
+        sessionId: data.session_id,
+        deviceId: data.device_id,
+        assetTag: data.asset_tag || data.device_id,
+        display: data.display,
+        tunnelEndpoint: data.tunnel_endpoint,
+        wsScrcpyUrl: data.ws_scrcpy_url,
+        startedAtMs: Date.now(),
+      };
+      state.lastResult = null;
+      setText('chipDevice', state.session.assetTag + ' · ' + state.session.deviceId);
+      setText('chipElapsed', '00:00');
+      el('chipResult').textContent = '';
+      el('chipResult').className = '';
+      el('session').hidden = false;
+      if (data.display) {
+        el('stage').style.aspectRatio = data.display.w + ' / ' + data.display.h;
+      }
+      el('stream').src = data.ws_scrcpy_url || 'about:blank';
+      if (state.elapsedTimer) clearInterval(state.elapsedTimer);
+      state.elapsedTimer = setInterval(updateElapsed, 250);
+      renderDevices();
+    });
+  }
+
+  function endSession() {
+    var session = state.session;
+    if (!session) return;
+    el('endBtn').disabled = true;
+    api(
+      'DELETE',
+      '/v1/devices/' + encodeURIComponent(session.deviceId) + '/sessions/' + encodeURIComponent(session.sessionId),
+    ).then(function (res) {
+      el('endBtn').disabled = false;
+      if (!res.ok && res.status !== 404) {
+        el('loginErr').textContent = 'session end failed: ' + ((res.data && res.data.error) || res.status);
+        return;
+      }
+      teardownSession();
+      refresh();
+    });
+  }
+
+  function teardownSession() {
+    state.session = null;
+    state.lastResult = null;
+    state.pointerStart = null;
+    if (state.elapsedTimer) {
+      clearInterval(state.elapsedTimer);
+      state.elapsedTimer = null;
+    }
+    if (state.resultTimer) {
+      clearTimeout(state.resultTimer);
+      state.resultTimer = null;
+    }
+    el('stream').src = 'about:blank';
+    el('session').hidden = true;
+    el('chipResult').textContent = '';
+    el('chipResult').className = '';
+    renderDevices();
+  }
+
+  // Video rect inside the stage (the iframe fills the stage). Mirrors the ws-scrcpy embed CSS.
+  function layout() {
+    var session = state.session;
+    if (!session || !session.display) return null;
+    var dw = session.display.w;
+    var dh = session.display.h;
+    var stage = el('stage');
+    var vw = stage.clientWidth;
+    var vh = stage.clientHeight;
+    if (!vw || !vh) return null;
+    var availW = Math.max(1, vw - TOOLBAR_PX);
+    var scale = Math.min(availW / dw, vh / dh);
+    var videoW = dw * scale;
+    var videoH = dh * scale;
+    return {
+      vw: vw,
+      vh: vh,
+      dw: dw,
+      dh: dh,
+      scale: scale,
+      videoX: vw - TOOLBAR_PX - videoW,
+      videoY: (vh - videoH) / 2,
+    };
+  }
+
+  function clamp(value, lo, hi) {
+    return Math.max(lo, Math.min(hi, value));
+  }
+
+  function mapDeviceToClient(x, y) {
+    var l = layout();
+    if (!l) return null;
+    var rect = el('overlay').getBoundingClientRect();
+    return { x: rect.left + l.videoX + x * l.scale, y: rect.top + l.videoY + y * l.scale };
+  }
+
+  function clientToDevice(clientX, clientY) {
+    var l = layout();
+    if (!l) return null;
+    var rect = el('overlay').getBoundingClientRect();
+    var dx = (clientX - rect.left - l.videoX) / l.scale;
+    var dy = (clientY - rect.top - l.videoY) / l.scale;
+    return { x: clamp(Math.round(dx), 0, l.dw - 1), y: clamp(Math.round(dy), 0, l.dh - 1) };
+  }
+
+  function sendInput(action, args) {
+    var session = state.session;
+    if (!session) return Promise.resolve(null);
+    var body = { family: 'input', action: action, args: args };
+    var startedAt = performance.now();
+    return api('POST', '/v1/devices/' + encodeURIComponent(session.deviceId) + '/commands', body).then(
+      function (res) {
+        var latency = Math.round(performance.now() - startedAt);
+        var data = res.data || {};
+        var result = {
+          action: action,
+          args: args,
+          status: data.status || (res.ok ? 'ok' : 'denied'),
+          error_code: data.error_code || (res.ok ? null : data.error || String(res.status)),
+          implementation: data.implementation || null,
+          duration_ms: typeof data.duration_ms === 'number' ? data.duration_ms : null,
+          latency_ms: latency,
+          command_id: data.command_id || null,
+          session_id: session.sessionId,
+        };
+        state.lastResult = result;
+        showResult(result);
+        return result;
+      },
+    );
+  }
+
+  function bindOverlay() {
+    var overlay = el('overlay');
+    overlay.addEventListener('pointerdown', function (e) {
+      if (!state.session) return;
+      if (e.button !== undefined && e.button !== 0) return;
+      try {
+        overlay.setPointerCapture(e.pointerId);
+      } catch (err) {
+        // pointer capture is best effort
+      }
+      state.pointerStart = { x: e.clientX, y: e.clientY, t: performance.now() };
+      e.preventDefault();
+    });
+    overlay.addEventListener('pointerup', function (e) {
+      var start = state.pointerStart;
+      state.pointerStart = null;
+      if (!start || !state.session) return;
+      var dx = e.clientX - start.x;
+      var dy = e.clientY - start.y;
+      var distance = Math.sqrt(dx * dx + dy * dy);
+      var elapsed = performance.now() - start.t;
+      if (distance < TAP_MAX_MOVE_PX) {
+        var tap = clientToDevice(e.clientX, e.clientY);
+        if (tap) sendInput('tap', { x: tap.x, y: tap.y });
+      } else {
+        var from = clientToDevice(start.x, start.y);
+        var to = clientToDevice(e.clientX, e.clientY);
+        if (from && to) {
+          sendInput('swipe', {
+            x1: from.x,
+            y1: from.y,
+            x2: to.x,
+            y2: to.y,
+            duration_ms: clamp(Math.round(elapsed), 100, 1500),
+          });
+        }
+      }
+      e.preventDefault();
+    });
+    overlay.addEventListener('pointercancel', function () {
+      state.pointerStart = null;
+    });
+  }
+
+  window.__ldahController = {
+    getState: function () {
+      return {
+        session: state.session
+          ? {
+              session_id: state.session.sessionId,
+              device_id: state.session.deviceId,
+              asset_tag: state.session.assetTag,
+              display: state.session.display,
+              tunnel_endpoint: state.session.tunnelEndpoint,
+              ws_scrcpy_url: state.session.wsScrcpyUrl,
+            }
+          : null,
+        lastResult: state.lastResult,
+        devices: state.devices,
+      };
+    },
+    mapDeviceToClient: mapDeviceToClient,
+    clientToDevice: clientToDevice,
+    layout: layout,
+  };
+
+  function init() {
+    bindOverlay();
+    el('loginBtn').addEventListener('click', function () {
+      var token = el('token').value.trim();
+      if (!token) {
+        el('loginErr').textContent = 'enter the operator token';
+        return;
+      }
+      state.token = token;
+      sessionStorage.setItem(TOKEN_KEY, token);
+      start();
+    });
+    el('endBtn').addEventListener('click', function () {
+      endSession();
+    });
+    var saved = sessionStorage.getItem(TOKEN_KEY);
+    if (saved) {
+      state.token = saved;
+      start();
+    } else {
+      setText('conn', 'not signed in');
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

@@ -14,6 +14,8 @@ Usage:
   verify_ledger.py <ledger.jsonl> [--expect-onboarding] [--expect-tunnel]
                    [--relay-log <relay-log.jsonl>]
                    [--expect-command <command_id>] [--expect-denied]
+                   [--expect-shell-command <command_id>]
+                   [--expect-session] [--expect-scrcpy]
 
 Exit code 0 only when the chain verifies, and:
   --expect-onboarding  the ledger reads 6 onboarding_step rows, then pairing_attempted,
@@ -25,8 +27,16 @@ Exit code 0 only when the chain verifies, and:
   --expect-command ID  command_received then command_finished for command_id ID: input_automation
                        family, relay signing key, controller initiator, options_hash, result
                        success, duration_ms, after_state.implementation (D59)
+  --expect-shell-command ID  the same check, and after_state.implementation must be `shell`
+                       (D60: fallback through the Kadb shell with Accessibility disabled)
   --expect-denied      a command_rejected row for input_automation with result.status denied
                        and error_code scope_denied (D59 UNENROLLED denial)
+  --expect-session     a controller session_started row followed by a matching session_ended
+                       row: session family, controller initiator and indicator_location,
+                       relay signing key, success (D61)
+  --expect-scrcpy      a scrcpy_server_started row followed by a matching scrcpy_server_stopped
+                       row: same session_id and 64-hex options_hash, controller initiator and
+                       indicator_location, relay signing key, version in after_state (D60/D61)
 """
 import hashlib
 import json
@@ -208,6 +218,99 @@ def check_command(rows, command_id):
     )
 
 
+def check_controller_session(rows):
+    started = [r for r in rows if r.get("event_type") == "session_started"]
+    ended = [r for r in rows if r.get("event_type") == "session_ended"]
+    if not started:
+        return False, "no session_started row in the ledger"
+    if not ended:
+        return False, "no session_ended row in the ledger"
+    for row in started + ended:
+        label = f"seq {row.get('seq')} {row.get('event_type')}"
+        if row.get("command_family") != "session":
+            return False, f"{label} command_family is {row.get('command_family')!r}, expected session"
+        if not isinstance(row.get("session_id"), str) or not row["session_id"]:
+            return False, f"{label} has no session_id"
+        if row.get("initiator") != "controller" or row.get("indicator_location") != "controller":
+            return False, f"{label} initiator/indicator_location must be controller (D61)"
+        if not isinstance(row.get("signing_key_id"), str) or not row["signing_key_id"]:
+            return False, f"{label} has no signing_key_id (relay-signed command)"
+        if result_status(row) != "success":
+            return False, f"{label} result is not success: {row.get('result')!r}"
+    if len(started) != len(ended):
+        return False, f"{len(started)} session_started rows but {len(ended)} session_ended rows"
+    used = set()
+    pairs = []
+    for st in started:
+        match = None
+        for en in ended:
+            if en.get("seq") in used:
+                continue
+            if en.get("seq") > st.get("seq") and en.get("session_id") == st.get("session_id"):
+                match = en
+                break
+        if match is None:
+            return False, f"session_started seq {st.get('seq')} has no later session_ended with the same session_id"
+        used.add(match.get("seq"))
+        pairs.append((st, match))
+    st, en = pairs[-1]
+    return True, (
+        f"{len(pairs)} controller session(s); session_id={st['session_id']} "
+        f"seq {st.get('seq')} started -> seq {en.get('seq')} ended reason={en.get('reason')}"
+    )
+
+
+def check_scrcpy(rows):
+    started = [r for r in rows if r.get("event_type") == "scrcpy_server_started"]
+    stopped = [r for r in rows if r.get("event_type") == "scrcpy_server_stopped"]
+    if not started:
+        return False, "no scrcpy_server_started row in the ledger"
+    if not stopped:
+        return False, "no scrcpy_server_stopped row in the ledger"
+    for row in started + stopped:
+        label = f"seq {row.get('seq')} {row.get('event_type')}"
+        if not is_hex64(row.get("options_hash")):
+            return False, f"{label} has no 64-hex options_hash"
+        if not isinstance(row.get("session_id"), str) or not row["session_id"]:
+            return False, f"{label} has no session_id"
+        if row.get("initiator") != "controller" or row.get("indicator_location") != "controller":
+            return False, f"{label} initiator/indicator_location must be controller (D21)"
+        if not isinstance(row.get("signing_key_id"), str) or not row["signing_key_id"]:
+            return False, f"{label} has no signing_key_id (relay-signed command)"
+        if result_status(row) != "success":
+            return False, f"{label} result is not success: {row.get('result')!r}"
+        after = row.get("after_state")
+        if not isinstance(after, dict) or not isinstance(after.get("scrcpy_server_version"), str):
+            return False, f"{label} after_state has no scrcpy_server_version: {after!r}"
+    if len(started) != len(stopped):
+        return False, f"{len(started)} scrcpy_server_started rows but {len(stopped)} scrcpy_server_stopped rows"
+    used = set()
+    pairs = []
+    for st in started:
+        match = None
+        for sp in stopped:
+            if sp.get("seq") in used:
+                continue
+            if (
+                sp.get("seq") > st.get("seq")
+                and sp.get("session_id") == st.get("session_id")
+                and sp.get("options_hash") == st.get("options_hash")
+            ):
+                match = sp
+                break
+        if match is None:
+            return False, f"scrcpy_server_started seq {st.get('seq')} has no later matching scrcpy_server_stopped"
+        used.add(match.get("seq"))
+        pairs.append((st, match))
+    st, sp = pairs[-1]
+    after = st.get("after_state") or {}
+    return True, (
+        f"{len(pairs)} scrcpy-server start/stop pair(s); session_id={st['session_id']} "
+        f"options_hash={st['options_hash']} version={after.get('scrcpy_server_version')} "
+        f"seq {st.get('seq')} started -> seq {sp.get('seq')} stopped reason={sp.get('reason')}"
+    )
+
+
 def check_denied(rows):
     denied = [
         r for r in rows
@@ -236,7 +339,10 @@ def main():
     expect_onboarding = "--expect-onboarding" in args
     expect_tunnel = "--expect-tunnel" in args
     expect_denied = "--expect-denied" in args
+    expect_session = "--expect-session" in args
+    expect_scrcpy = "--expect-scrcpy" in args
     expect_commands = []
+    expect_shell_commands = []
     relay_log = None
     rest = []
     i = 0
@@ -253,6 +359,13 @@ def main():
                 print("usage: --expect-command needs a command id")
                 return 2
             expect_commands.append(args[i + 1])
+            i += 2
+            continue
+        if args[i] == "--expect-shell-command":
+            if i + 1 >= len(args):
+                print("usage: --expect-shell-command needs a command id")
+                return 2
+            expect_shell_commands.append(args[i + 1])
             i += 2
             continue
         if not args[i].startswith("--"):
@@ -306,6 +419,29 @@ def main():
         print(f"command ledger: {'OK' if ok5 else 'MISMATCH'} - {msg5}")
         if not ok5:
             print(f"LEDGER VERIFY FAIL: {msg5}")
+            return 1
+    for command_id in expect_shell_commands:
+        ok7, msg7 = check_command(rows, command_id)
+        if ok7:
+            fin = next(r for r in rows if r.get("event_type") == "command_finished" and r.get("command_id") == command_id)
+            impl = (fin.get("after_state") or {}).get("implementation")
+            if impl != "shell":
+                ok7, msg7 = False, f"command {command_id} implementation is {impl!r}, expected shell (D60 fallback)"
+        print(f"shell fallback ledger: {'OK' if ok7 else 'MISMATCH'} - {msg7}")
+        if not ok7:
+            print(f"LEDGER VERIFY FAIL: {msg7}")
+            return 1
+    if expect_session:
+        ok8, msg8 = check_controller_session(rows)
+        print(f"controller session ledger: {'OK' if ok8 else 'MISMATCH'} - {msg8}")
+        if not ok8:
+            print(f"LEDGER VERIFY FAIL: {msg8}")
+            return 1
+    if expect_scrcpy:
+        ok9, msg9 = check_scrcpy(rows)
+        print(f"scrcpy observation ledger: {'OK' if ok9 else 'MISMATCH'} - {msg9}")
+        if not ok9:
+            print(f"LEDGER VERIFY FAIL: {msg9}")
             return 1
     if expect_denied:
         ok6, msg6 = check_denied(rows)

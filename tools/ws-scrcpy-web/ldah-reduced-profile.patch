@@ -142,6 +142,56 @@ index 319ea3f..fe4f2e0 100644
  
              // v0.1.9: auto-open browser on FIRST run, but only when this
              // is a normal user instance (not running as a service —
+diff --git a/src/server/security/frameGuard.ts b/src/server/security/frameGuard.ts
+index a3423f5..9f58a68 100644
+--- a/src/server/security/frameGuard.ts
++++ b/src/server/security/frameGuard.ts
+@@ -125,6 +125,23 @@ export function hasFrameAncestors(): boolean {
+     return configuredFrameAncestors.length > 0;
+ }
+ 
++/**
++ * LDAH (D61): true when `origin` is one of the configured frame ancestors. The embed consent
++ * (`frameAncestors`) also allows that origin's WebSocket `Origin` header: an embed page in an
++ * iframe on the allowed origin opens its stream WebSocket with that cross-port origin, which
++ * the same-origin check would otherwise refuse (#641 consent flow).
++ */
++export function isFrameAncestorOrigin(origin: string | undefined): boolean {
++    if (!origin || configuredFrameAncestors.length === 0) return false;
++    let normalized: string;
++    try {
++        normalized = new URL(origin).origin.toLowerCase();
++    } catch {
++        return false;
++    }
++    return configuredFrameAncestors.some((entry) => entry.trim().toLowerCase() === normalized);
++}
++
+ /**
+  * Security headers for every static response. Returns a fresh object each call
+  * so callers can spread it alongside their own headers.
+diff --git a/src/server/security/originGuard.ts b/src/server/security/originGuard.ts
+index 4c0e6f9..567c950 100644
+--- a/src/server/security/originGuard.ts
++++ b/src/server/security/originGuard.ts
+@@ -1,4 +1,5 @@
+ import { isIP } from 'node:net';
++import { isFrameAncestorOrigin } from './frameGuard';
+ 
+ export interface OriginCheckResult {
+     allowed: boolean;
+@@ -107,6 +108,11 @@ export function isRequestAllowed(origin: string | undefined, host: string | unde
+         const expectedHttp = `http://${host}`.toLowerCase();
+         const expectedHttps = `https://${host}`.toLowerCase();
+         if (normalizedOrigin !== expectedHttp && normalizedOrigin !== expectedHttps) {
++            // LDAH (D61): an origin the operator allowed to frame the app (frameAncestors) may
++            // also open its stream WebSocket from inside that frame.
++            if (isFrameAncestorOrigin(origin)) {
++                return { allowed: true };
++            }
+             return { allowed: false, reason: 'cross-origin request rejected' };
+         }
+     }
 diff --git a/src/server/services/HttpServer.ts b/src/server/services/HttpServer.ts
 index 4fd4290..e4857f4 100644
 --- a/src/server/services/HttpServer.ts

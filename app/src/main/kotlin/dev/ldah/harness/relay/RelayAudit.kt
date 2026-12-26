@@ -124,6 +124,50 @@ class RelayAudit(
         ),
     )
 
+    /** D61: controller stream session opened. Remote-initiated: indicator stays in the controller. */
+    fun sessionStarted(command: VerifiedCommand): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = command.commandId,
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "session_started",
+            action = "session.start",
+            commandFamily = "session",
+            actorId = actorId,
+            status = "success",
+            optionsHash = command.optionsHash,
+            signingKeyId = command.signingKeyId,
+            sessionId = command.sessionId,
+            initiator = INITIATOR_CONTROLLER,
+            indicatorLocation = INDICATOR_CONTROLLER,
+            after = linkedMapOf(
+                "stream" to JsonValue.Str("ws_scrcpy"),
+                "remote_initiated" to JsonValue.Bool(true),
+            ),
+        ),
+    )
+
+    /** D61: controller stream session closed. */
+    fun sessionEnded(command: VerifiedCommand, reason: String): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = command.commandId,
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "session_ended",
+            action = "session.end",
+            commandFamily = "session",
+            actorId = actorId,
+            status = "success",
+            optionsHash = command.optionsHash,
+            reason = reason,
+            signingKeyId = command.signingKeyId,
+            sessionId = command.sessionId,
+            initiator = INITIATOR_CONTROLLER,
+            indicatorLocation = INDICATOR_CONTROLLER,
+            after = linkedMapOf("reason" to JsonValue.Str(reason)),
+        ),
+    )
+
     fun tunnelOpened(command: VerifiedCommand, devicePort: Int): JsonValue.Obj = ledger.append(
         AuditRows.build(
             commandId = command.commandId,
