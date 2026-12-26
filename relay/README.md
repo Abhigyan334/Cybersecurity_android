@@ -58,4 +58,9 @@ The relay prints `RELAY_SPKI_PIN`, `RELAY_PUBKEY`, `RELAY_READY`, `RELAY_DEVICE_
 `RELAY_SESSION_DISCONNECT_END`,
 `RELAY_SCRCPY_POLL_START`, `RELAY_SCRCPY_SERVER_STARTED`, `RELAY_SCRCPY_SERVER_STOPPED`,
 `RELAY_SCRCPY_POLL_STOP`. The operator token is a static per-run token (temporary; seat
-identity later). See `contracts/README.md` (Slice 8 to Slice 11) for the wire protocol.
+identity later). See `contracts/README.md` (Slice 8 to Slice 12) for the wire protocol.
+
+CI result (run 51913996358): `state.get` / `app.list` / `app.action` / `perm.action`
+returned their `data` payloads, the Tools panel showed the state block and 243 apps with
+the search filter, and a dropped tunnel produced `RELAY_SESSION_DISCONNECT_END` +
+`RELAY_SESSION_ENDED ... reason=device_disconnected`.

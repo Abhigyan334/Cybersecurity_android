@@ -28,6 +28,9 @@ A ws-scrcpy-web version bump is now a migration, not a routine change:
 5. re-check the overlay mapping constants in `relay/web/controller.js` (`TOOLBAR_PX`,
    video rect) against the new embed layout.
 
+The v0.5.13 pin was last verified with the full CI stream check in run 51913996358
+(D61/D63: controller page stream frames, overlay tap, Tools panel, scrcpy observation).
+
 ## PHASE0-01 result (D33)
 
 Upstream v0.5.13 has **no configuration switch** for: mirror-only (input/control), the ADB
