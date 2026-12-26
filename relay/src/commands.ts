@@ -91,6 +91,8 @@ export interface OperatorPlan {
   command: string;
   wireFamily: string;
   args: JsonObject;
+  // D66: set for a D8 destructive action; the relay opens an approval request instead of sending it.
+  destructive?: string;
 }
 
 export type OperatorValidation =
@@ -126,6 +128,23 @@ export function validateOperatorCommand(body: Json): OperatorValidation {
       if (!exactKeys(rawArgs, [])) return { ok: false, error: "app.list args must be empty" };
       return { ok: true, plan: { command: "app.list", wireFamily: "app_management", args: {} } };
     }
+    if (action === "uninstall") {
+      // D66: D8 destructive action; needs two approvals before the relay signs it.
+      if (!exactKeys(rawArgs, ["package"])) return { ok: false, error: "app.uninstall args must be exactly package" };
+      const pkg = rawArgs["package"];
+      if (typeof pkg !== "string" || !PACKAGE_RE.test(pkg)) {
+        return { ok: false, error: "package must be a valid package name" };
+      }
+      return {
+        ok: true,
+        plan: {
+          command: "app.uninstall",
+          wireFamily: "app_management",
+          args: { package: pkg },
+          destructive: "uninstall_enrolled_app",
+        },
+      };
+    }
     if (action === "action") {
       if (!exactKeys(rawArgs, ["package", "action"])) {
         return { ok: false, error: "app.action args must be exactly package, action" };
@@ -140,7 +159,7 @@ export function validateOperatorCommand(body: Json): OperatorValidation {
       }
       return { ok: true, plan: { command: "app.action", wireFamily: "app_management", args: { package: pkg, action: act } } };
     }
-    return { ok: false, error: "app action must be list or action" };
+    return { ok: false, error: "app action must be list, action or uninstall" };
   }
   if (family === "perm") {
     if (action !== "action") return { ok: false, error: "perm action must be action" };

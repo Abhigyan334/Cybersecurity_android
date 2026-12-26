@@ -129,6 +129,98 @@ class CommandDispatcherTest {
     }
 
     @Test
+    fun destructiveActionWithoutTwoDistinctApprovalRefsIsRejectedAndAudited() {
+        val (base, ledger) = dispatcher(DeviceClass.TEST_TARGET)
+        val dispatcher = base.withExecutors(
+            mapOf("app.uninstall" to CommandHandler { ExecutionOutcome(true, implementation = "shell") }),
+        )
+        val args = mapOf("package" to JsonValue.Str("com.android.calculator2"))
+        // No refs, one ref and the same ref twice are all refused.
+        for (refs in listOf(emptyList(), listOf("r1"), listOf("r1", "r1"))) {
+            val denied = dispatcher.dispatch(
+                family = CommandFamily.APP_MANAGEMENT,
+                action = "app.uninstall",
+                args = args,
+                commandId = "cmd-uninstall",
+                signingKeyId = "relay-ci-1",
+                sessionId = "11111111-1111-4111-8111-111111111111",
+                approvalRefs = refs,
+                destructiveAction = "uninstall_enrolled_app",
+            )
+            assertFalse(denied.allowed)
+            assertEquals("denied", denied.status)
+            assertEquals(CommandDispatcher.APPROVAL_REQUIRED, denied.errorCode)
+        }
+        assertEquals(3, ledger.size)
+        val row = ledger.rows().last()
+        assertEquals("command_rejected", eventType(row))
+        assertEquals("denied", (resultOf(row).fields["status"] as JsonValue.Str).value)
+        assertEquals("approval_required", (resultOf(row).fields["error_code"] as JsonValue.Str).value)
+        assertEquals("app.uninstall", (row.fields["action"] as JsonValue.Str).value)
+        assertEquals("app_management", (row.fields["command_family"] as JsonValue.Str).value)
+        assertEquals("controller", (row.fields["initiator"] as JsonValue.Str).value)
+        // Schema: destructive_action requires two approval_refs, so the rejected row leaves it null
+        // and records only the distinct refs the envelope actually carried (the duplicate r1 is folded).
+        assertEquals(JsonValue.Null, row.fields["destructive_action"])
+        assertEquals(
+            listOf("r1"),
+            (row.fields["approval_refs"] as JsonValue.Arr).items.map { (it as JsonValue.Str).value },
+        )
+        assertEquals(0, (ledger.rows()[0].fields["approval_refs"] as JsonValue.Arr).items.size)
+    }
+
+    @Test
+    fun destructiveActionWithTwoApprovalRefsIsReceivedAndFinishedWithRefs() {
+        val (base, ledger) = dispatcher(DeviceClass.TEST_TARGET)
+        val dispatcher = base.withExecutors(
+            mapOf("app.uninstall" to CommandHandler { ExecutionOutcome(true, implementation = "shell") }),
+        )
+        val result = dispatcher.dispatch(
+            family = CommandFamily.APP_MANAGEMENT,
+            action = "app.uninstall",
+            args = mapOf("package" to JsonValue.Str("com.android.calculator2")),
+            signingKeyId = "relay-ci-1",
+            sessionId = "11111111-1111-4111-8111-111111111111",
+            approvalRefs = listOf("approval-record-1", "approval-record-2"),
+            destructiveAction = "uninstall_enrolled_app",
+        )
+        assertTrue(result.allowed)
+        assertEquals("success", result.status)
+        assertEquals(2, ledger.size)
+        for (row in ledger.rows()) {
+            assertEquals("uninstall_enrolled_app", (row.fields["destructive_action"] as JsonValue.Str).value)
+            assertEquals(
+                listOf("approval-record-1", "approval-record-2"),
+                (row.fields["approval_refs"] as JsonValue.Arr).items.map { (it as JsonValue.Str).value },
+            )
+        }
+        assertEquals("command_received", eventType(ledger.rows()[0]))
+        assertEquals("command_finished", eventType(ledger.rows()[1]))
+    }
+
+    @Test
+    fun nonDestructiveCommandKeepsNullDestructiveActionAndEmptyApprovalRefs() {
+        val (base, ledger) = dispatcher(DeviceClass.TEST_TARGET)
+        val dispatcher = base.withExecutors(
+            mapOf("app.list" to CommandHandler { ExecutionOutcome(true, implementation = "shell") }),
+        )
+        val result = dispatcher.dispatch(
+            CommandFamily.APP_MANAGEMENT,
+            "app.list",
+            emptyMap(),
+            approvalRefs = listOf("stray-ref"),
+        )
+        assertTrue(result.allowed)
+        for (row in ledger.rows()) {
+            assertEquals(JsonValue.Null, row.fields["destructive_action"])
+            assertEquals(
+                listOf("stray-ref"),
+                (row.fields["approval_refs"] as JsonValue.Arr).items.map { (it as JsonValue.Str).value },
+            )
+        }
+    }
+
+    @Test
     fun tapOptionsHashMatchesTheNodeRelay() {
         val (dispatcher, _) = dispatcher(DeviceClass.TEST_TARGET)
         // Node-computed: SHA-256 of RFC 8785 {"x":540,"y":960} (relay inputOptionsHash).

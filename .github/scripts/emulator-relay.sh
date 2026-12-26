@@ -69,8 +69,25 @@ TOOL_DENIED_OK=0
 DISC_SESSION_ID=""
 BG_DISC_BEFORE=""
 BG_DISC_AFTER=""
-# D59: static operator token for the CI run (never printed).
-OP_TOKEN="$(openssl rand -hex 16)"
+# D66: per-seat tokens from the relay seat registry (never printed).
+SEATS=artifacts/seats.json
+OP_TOKEN=""
+APPROVER_B_TOKEN=""
+APPROVER_C_TOKEN=""
+SEAT_A_ID=""
+SEAT_B_ID=""
+SEAT_C_ID=""
+# D66: two-admin approval flow for the destructive app.uninstall.
+UNINSTALL_PKG=""
+APPROVAL_ID=""
+SELF_APPROVAL_OK=0
+APPROVAL_ONE_OK=0
+STILL_INSTALLED_OK=0
+APPROVAL_FLOW_OK=0
+UNINSTALL_GONE_OK=0
+UNINSTALL_RESTORE_OK=0
+SEAT_REVOKE_OK=0
+UNAPPROVED_OK=0
 
 say() { echo; echo "=== $* ==="; }
 
@@ -122,10 +139,27 @@ if ! [[ "$SPKI_PIN" =~ ^[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 
+say "D66: seat registry bootstrap (requester seat A, approver seats B and C; tokens printed once, never shown)"
+rm -f "$SEATS"
+SEAT_A_JSON="$(node relay/dist/seats.js --seats "$SEATS" create --name "Requester A" --operator-id op-a --role operator)"
+SEAT_B_JSON="$(node relay/dist/seats.js --seats "$SEATS" create --name "Approver B" --operator-id op-b --role approver)"
+SEAT_C_JSON="$(node relay/dist/seats.js --seats "$SEATS" create --name "Approver C" --operator-id op-c --role approver)"
+OP_TOKEN="$(printf '%s' "$SEAT_A_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' 2>/dev/null || true)"
+APPROVER_B_TOKEN="$(printf '%s' "$SEAT_B_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' 2>/dev/null || true)"
+APPROVER_C_TOKEN="$(printf '%s' "$SEAT_C_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' 2>/dev/null || true)"
+SEAT_A_ID="$(printf '%s' "$SEAT_A_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["seat_id"])' 2>/dev/null || true)"
+SEAT_B_ID="$(printf '%s' "$SEAT_B_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["seat_id"])' 2>/dev/null || true)"
+SEAT_C_ID="$(printf '%s' "$SEAT_C_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["seat_id"])' 2>/dev/null || true)"
+echo "seat registry: $(node relay/dist/seats.js --seats "$SEATS" list 2>/dev/null || true)"
+if [ -z "$OP_TOKEN" ] || [ -z "$APPROVER_B_TOKEN" ] || [ -z "$APPROVER_C_TOKEN" ]; then
+  echo "RESULT: FAIL could not create the three seats"
+  exit 1
+fi
+
 say "relay: start wss relay on 127.0.0.1:$RELAY_PORT (Ed25519 key generated per process)"
 node relay/dist/main.js --host 127.0.0.1 --port "$RELAY_PORT" --cert "$CERT" --key "$KEY" \
   --log "$RELAY_LOG" --key-id relay-ci-1 --device-port "$DEVICE_PORT" \
-  --operator-token "$OP_TOKEN" --command-timeout-ms 15000 \
+  --seats "$SEATS" --test-hooks --command-timeout-ms 15000 \
   --wssw-origin "https://127.0.0.1:$WSSW_HTTPS" \
   --adb-bin "$WSSW_ADB" --adb-server-port "$WSSW_ADB_SERVER_PORT" > "$RELAY_STDOUT" 2>&1 &
 RELAY_PID=$!
@@ -582,20 +616,30 @@ if [ -n "$CTL_TUNNEL_PORT" ] && [ -f "$WSSW_DIR/dist/index.js" ]; then
   CTL_X="$(printf '%s' "$CTL_TARGET" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("x",""))' 2>/dev/null || true)"
   CTL_Y="$(printf '%s' "$CTL_TARGET" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("y",""))' 2>/dev/null || true)"
   if [ -n "$CTL_X" ] && [ -n "$CTL_Y" ]; then
-    say "Slice 11: Playwright drives the controller page (list, stream frames, overlay tap, session end)"
+    # D66: disposable system package for the destructive app.uninstall (uninstalled for user 0, then restored).
+    for p in com.android.calculator2 com.android.deskclock com.android.calendar com.android.gallery3d com.android.camera2; do
+      if $ADB shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$p"; then UNINSTALL_PKG="$p"; break; fi
+    done
+    echo "D66 disposable uninstall package: ${UNINSTALL_PKG:-none}"
+    say "Slice 11: Playwright drives the controller page (list, stream frames, overlay tap, session end, Tools panel, uninstall approval request)"
     if WSSW_DIR="$WSSW_DIR" WSSW_URL="https://127.0.0.1:$WSSW_HTTPS" LDAH_USER="ldah-admin" LDAH_PASS="ldah-ci-pass-1" \
         RELAY_URL="https://127.0.0.1:$RELAY_PORT" OP_TOKEN="$OP_TOKEN" DEVICE_ID="$DEVICE_ID" \
         TAP_X="$CTL_X" TAP_Y="$CTL_Y" HOST_ADB="adb" HOST_SERIAL="$PRIMARY" \
         SHOT="artifacts/controller-page.png" SHOT_END="artifacts/controller-end.png" AFTER_XML="artifacts/controller-after.xml" \
+        UNINSTALL_PKG="$UNINSTALL_PKG" \
         FRAME_TIMEOUT_MS=120000 node tools/relay/controller.mjs > "$CTL_DRIVER_FILE" 2>&1; then
       CTL_OK=1
     fi
     cat "$CTL_DRIVER_FILE" 2>/dev/null || true
+    sed -n 's/^LDAH_CONTROLLER_DRIVER //p' "$CTL_DRIVER_FILE" 2>/dev/null | tail -1 > artifacts/controller-driver.json || true
   else
     echo "no controller tap target found in the uiautomator dump"
   fi
   CTL_SESSION_ID="$(sed -n 's/^LDAH_CONTROLLER_DRIVER //p' "$CTL_DRIVER_FILE" 2>/dev/null | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sessionId") or "")' 2>/dev/null || true)"
   echo "controller session_id: $CTL_SESSION_ID"
+  # D66: approval request opened from the Tools panel Uninstall button (202 pending).
+  APPROVAL_ID="$(python3 -c 'import json; print(json.load(open("artifacts/controller-driver.json")).get("approvalId") or "")' 2>/dev/null || true)"
+  echo "controller approval request id: ${APPROVAL_ID:-none}"
   say "Slice 11: bundled adb disconnect -> controller-stream tunnel closes; ledger pull"
   CLOSED_BEFORE="$(grep -c '^RELAY_TUNNEL_CLOSED ' "$RELAY_STDOUT" 2>/dev/null || true)"
   ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" disconnect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
@@ -697,6 +741,71 @@ if [ -n "$TOOL_PKG" ]; then
   if tool_ok "$REVOKE_RESP" && printf '%s' "$REVOKE_LINE" | grep -q 'granted=false'; then REVOKE_OK=1; fi
 fi
 
+say "D66 (Slice 13): two-admin approval for the destructive app.uninstall (${UNINSTALL_PKG:-none})"
+approval_decision() { # token approval_id decision body_path -> prints the HTTP status code
+  curl -sk -o "$4" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'content-type: application/json' \
+    -X POST -d "{\"decision\":\"$3\"}" \
+    "https://127.0.0.1:$RELAY_PORT/v1/approvals/$2/decisions" || true
+}
+if [ -n "$UNINSTALL_PKG" ]; then
+  if [ -z "$APPROVAL_ID" ]; then
+    echo "driver returned no approval id; opening the approval request by API"
+    REQ_CODE="$(curl -sk -o artifacts/tool-uninstall.json -w '%{http_code}' -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST \
+      -d "{\"family\":\"app\",\"action\":\"uninstall\",\"args\":{\"package\":\"$UNINSTALL_PKG\"}}" \
+      "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/commands" || true)"
+    echo "app.uninstall request http=$REQ_CODE body=$(cat artifacts/tool-uninstall.json 2>/dev/null || true)"
+    APPROVAL_ID="$(python3 -c 'import json; print(json.load(open("artifacts/tool-uninstall.json")).get("approval_id",""))' 2>/dev/null || true)"
+  fi
+  echo "approval request id: ${APPROVAL_ID:-none}"
+  curl -sk -H "Authorization: Bearer $OP_TOKEN" "https://127.0.0.1:$RELAY_PORT/v1/approvals" -o artifacts/approvals-pending.json || true
+  echo "pending approvals: $(cat artifacts/approvals-pending.json 2>/dev/null || true)"
+  if [ -n "$APPROVAL_ID" ]; then
+    # Requester's own seat may not approve: 403 self_approval_forbidden.
+    SELF_CODE="$(approval_decision "$OP_TOKEN" "$APPROVAL_ID" granted artifacts/approval-self.json)"
+    echo "seat A self-approval http=$SELF_CODE body=$(cat artifacts/approval-self.json 2>/dev/null || true)"
+    if [ "$SELF_CODE" = "403" ] && grep -q '"error":"self_approval_forbidden"' artifacts/approval-self.json 2>/dev/null; then SELF_APPROVAL_OK=1; fi
+    # Approver B grants: request stays pending (1 of 2); package still installed.
+    B_CODE="$(approval_decision "$APPROVER_B_TOKEN" "$APPROVAL_ID" granted artifacts/approval-b.json)"
+    echo "seat B approval http=$B_CODE body=$(cat artifacts/approval-b.json 2>/dev/null || true)"
+    if [ "$B_CODE" = "200" ] && grep -q '"status":"pending"' artifacts/approval-b.json 2>/dev/null; then APPROVAL_ONE_OK=1; fi
+    sleep 1
+    if $ADB shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$UNINSTALL_PKG"; then STILL_INSTALLED_OK=1; fi
+    echo "package still installed after one approval: $STILL_INSTALLED_OK"
+    # Approver C grants: second approval -> relay signs app.uninstall with two approval_refs.
+    C_CODE="$(approval_decision "$APPROVER_C_TOKEN" "$APPROVAL_ID" granted artifacts/approval-c.json)"
+    echo "seat C approval http=$C_CODE body=$(cat artifacts/approval-c.json 2>/dev/null || true)"
+    if grep -q '"status":"granted"' artifacts/approval-c.json 2>/dev/null && grep -q '"command_status":"ok"' artifacts/approval-c.json 2>/dev/null; then APPROVAL_FLOW_OK=1; fi
+    sleep 2
+    if ! $ADB shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$UNINSTALL_PKG"; then UNINSTALL_GONE_OK=1; fi
+    echo "package gone from pm list packages: $UNINSTALL_GONE_OK"
+    echo "--- harness relay logcat after the approved uninstall ---"
+    $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_APPROVAL|LDAH_COMMAND_FINISHED' | tail -12 || true
+    # Restore the disposable system package so later stages are unaffected.
+    $ADB shell cmd package install-existing "$UNINSTALL_PKG" >/dev/null 2>&1 || true
+    sleep 2
+    if $ADB shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$UNINSTALL_PKG"; then UNINSTALL_RESTORE_OK=1; fi
+    echo "package restored with cmd package install-existing: $UNINSTALL_RESTORE_OK"
+    # D66 A: a revoked seat token is rejected immediately.
+    node relay/dist/seats.js --seats "$SEATS" revoke --seat-id "$SEAT_B_ID" > artifacts/seat-b-revoked.json
+    REVOKED_CODE="$(curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $APPROVER_B_TOKEN" "https://127.0.0.1:$RELAY_PORT/v1/devices" || true)"
+    echo "revoked seat B token http=$REVOKED_CODE"
+    if [ "$REVOKED_CODE" = "401" ]; then SEAT_REVOKE_OK=1; fi
+  fi
+  # D66 C negative: a signed app.uninstall without two approval_refs is rejected by the harness.
+  if [ -n "$DEVICE_ID" ]; then
+    UNRESP="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST \
+      -d "{\"package\":\"$UNINSTALL_PKG\"}" \
+      "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/_test/unapproved-uninstall" || true)"
+    echo "unapproved app.uninstall response: $UNRESP"
+    printf '%s' "$UNRESP" > artifacts/tool-unapproved-uninstall.json
+    case "$UNRESP" in
+      *'"status":"denied"'*) case "$UNRESP" in *'"error_code":"approval_required"'*) UNAPPROVED_OK=1 ;; esac ;;
+    esac
+  fi
+else
+  echo "no disposable uninstall package candidate found on this image (D66 flow skipped)"
+fi
+
 say "D62: session.end when the device disconnects mid-session (drop the tunnel)"
 if [ -n "$CTL_TUNNEL_PORT" ] && [ -x "$WSSW_ADB" ]; then
   OPENED_BEFORE="$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || true)"
@@ -741,6 +850,8 @@ if [ -s artifacts/relay-ledger.jsonl ]; then
   [ -n "$CLEAR_CMD_ID" ] && VERIFY_ARGS+=(--expect-tool-command "$CLEAR_CMD_ID")
   [ -n "$GRANT_CMD_ID" ] && VERIFY_ARGS+=(--expect-tool-command "$GRANT_CMD_ID")
   [ -n "$REVOKE_CMD_ID" ] && VERIFY_ARGS+=(--expect-tool-command "$REVOKE_CMD_ID")
+  [ -n "$UNINSTALL_PKG" ] && VERIFY_ARGS+=(--expect-approval-flow "$UNINSTALL_PKG")
+  [ "$UNAPPROVED_OK" = "1" ] && VERIFY_ARGS+=(--expect-unapproved-rejection)
   if python3 .github/scripts/verify_ledger.py "${VERIFY_ARGS[@]}"; then
     VERIFIED=1
   else
@@ -905,6 +1016,21 @@ if [ -n "$DISC_SESSION_ID" ] && grep -q "^RELAY_SESSION_ENDED device_id=$DEVICE_
   echo "RESULT: dropped tunnel ended the session (reason=device_disconnected, session_id=$DISC_SESSION_ID) (D62)"
 else
   echo "RESULT: FAIL dropped tunnel did not end the session in the relay log (D62)"; OK=0
+fi
+if [ "$SELF_APPROVAL_OK" = "1" ] && [ "$APPROVAL_ONE_OK" = "1" ] && [ "$STILL_INSTALLED_OK" = "1" ] && [ "$APPROVAL_FLOW_OK" = "1" ] && [ "$UNINSTALL_GONE_OK" = "1" ] && [ "$UNINSTALL_RESTORE_OK" = "1" ]; then
+  echo "RESULT: two-admin approval for app.uninstall: seat A request -> 202 pending, self-approval 403 self_approval_forbidden, seat B approved (still pending, package still installed), seat C approved -> command ran and $UNINSTALL_PKG was gone from pm list packages (restored afterwards) (D66)"
+else
+  echo "RESULT: FAIL two-admin approval flow (self=$SELF_APPROVAL_OK one=$APPROVAL_ONE_OK still=$STILL_INSTALLED_OK flow=$APPROVAL_FLOW_OK gone=$UNINSTALL_GONE_OK restored=$UNINSTALL_RESTORE_OK pkg=${UNINSTALL_PKG:-none}) (D66)"; OK=0
+fi
+if [ "$UNAPPROVED_OK" = "1" ]; then
+  echo "RESULT: harness rejected a signed app.uninstall without two approval_refs (approval_required, audited) (D66)"
+else
+  echo "RESULT: FAIL unapproved app.uninstall was not rejected with approval_required (D66)"; OK=0
+fi
+if [ "$SEAT_REVOKE_OK" = "1" ]; then
+  echo "RESULT: revoked seat token rejected immediately (HTTP 401) (D66)"
+else
+  echo "RESULT: FAIL revoked seat token was not rejected immediately (D66)"; OK=0
 fi
 echo "RESULT: backgrounded 45 s: disconnect_count ${BG_DISC_BEFORE:-?} -> ${BG_DISC_AFTER:-?} (D62; artifacts/relay-background.txt)"
 if [ "$UI_CHANGED" = "1" ] && [ -n "$INPUT_CMD_ID" ]; then

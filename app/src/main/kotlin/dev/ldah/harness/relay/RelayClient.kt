@@ -270,6 +270,8 @@ class RelayClient(
                     // D63: device state and app management through the UID-2000 shell.
                     command.command in DeviceCommandFamilies ->
                         handleDeviceCommand(current, command, DeviceCommandFamilies.getValue(command.command))
+                    // D66: approval events from the relay (approval family).
+                    command.command in ApprovalCommandNames -> handleApprovalCommand(current, command)
                     else -> reject(
                         current, command.commandId, command.sessionId, command.command,
                         "unknown_command", "command is not supported by this harness", command.signingKeyId,
@@ -435,6 +437,8 @@ class RelayClient(
             commandId = command.commandId,
             signingKeyId = command.signingKeyId,
             sessionId = command.sessionId,
+            approvalRefs = command.approvalRefs,
+            destructiveAction = DestructiveActions[command.command],
         )
         val status = if (result.status == "success") "ok" else result.status
         log(
@@ -452,6 +456,53 @@ class RelayClient(
             implementation = result.implementation,
             data = result.response,
         )
+    }
+
+    /**
+     * D66 B: `approval.requested`, `approval.granted`, `approval.denied` (family approval).
+     * The options hash covers the params object; rows are written with actor operator/approver.
+     */
+    private fun handleApprovalCommand(current: Session, command: VerifiedCommand) {
+        if (command.commandFamily != "approval") {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                "unsupported_family", "command_family must be approval for ${command.command}",
+                command.signingKeyId,
+            )
+            return
+        }
+        if (command.optionsHash != dispatcher.optionsHash(command.params.fields)) {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                "options_hash_mismatch", "options_hash does not match the argument object",
+                command.signingKeyId,
+            )
+            return
+        }
+        when (command.command) {
+            "approval.requested" -> {
+                audit.approvalRequested(command)
+                log(
+                    "LDAH_APPROVAL_REQUESTED approval_id=${(command.params.fields["approval_id"] as? JsonValue.Str)?.value ?: ""} " +
+                        "command_id=${command.commandId}",
+                )
+            }
+            "approval.granted" -> {
+                audit.approvalDecided(command, denied = false)
+                log(
+                    "LDAH_APPROVAL_GRANTED approval_id=${(command.params.fields["approval_id"] as? JsonValue.Str)?.value ?: ""} " +
+                        "approver=${(command.params.fields["approver_id"] as? JsonValue.Str)?.value ?: ""}",
+                )
+            }
+            "approval.denied" -> {
+                audit.approvalDecided(command, denied = true)
+                log(
+                    "LDAH_APPROVAL_DENIED approval_id=${(command.params.fields["approval_id"] as? JsonValue.Str)?.value ?: ""} " +
+                        "approver=${(command.params.fields["approver_id"] as? JsonValue.Str)?.value ?: ""}",
+                )
+            }
+        }
+        sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
     }
 
     private fun reject(
@@ -502,6 +553,14 @@ class RelayClient(
             "app.list" to CommandFamily.APP_MANAGEMENT,
             "app.action" to CommandFamily.APP_MANAGEMENT,
             "perm.action" to CommandFamily.APP_MANAGEMENT,
+            // D66: destructive family member; the dispatcher rejects it without two approval_refs.
+            "app.uninstall" to CommandFamily.APP_MANAGEMENT,
+        )
+        private val ApprovalCommandNames = setOf("approval.requested", "approval.granted", "approval.denied")
+
+        /** D66 / D8 destructive actions (approval.schema.json action name). Only app.uninstall is implemented. */
+        private val DestructiveActions = mapOf(
+            "app.uninstall" to RelayAudit.DESTRUCTIVE_UNINSTALL,
         )
         private val SESSION_END_REASONS = setOf("controller_closed", "session_timeout", "device_disconnected")
         const val PROTOCOL_VERSION = 1

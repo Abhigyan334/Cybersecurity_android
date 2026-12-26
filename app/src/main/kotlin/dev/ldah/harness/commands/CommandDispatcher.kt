@@ -72,10 +72,40 @@ class CommandDispatcher(
         commandId: String = UUID.randomUUID().toString(),
         signingKeyId: String? = null,
         sessionId: String? = null,
+        // D66: D8 destructive gate. A destructive action needs two distinct approval_refs on the envelope.
+        approvalRefs: List<String> = emptyList(),
+        destructiveAction: String? = null,
     ): DispatchResult {
         val optionsHash = optionsHash(args)
         val initiator = if (sessionId != null) INITIATOR_CONTROLLER else null
         val indicator = if (sessionId != null) INDICATOR_CONTROLLER else null
+        val refs = approvalRefs.filter { it.isNotEmpty() }.distinct()
+        if (destructiveAction != null && refs.size < REQUIRED_APPROVAL_REFS) {
+            // Rejected before any handler runs; audited without destructive_action (schema: that field
+            // requires two approval_refs) and with the approval_refs the envelope actually carried.
+            val row = ledger.append(
+                AuditRows.build(
+                    commandId = commandId,
+                    deviceId = deviceId,
+                    campaignId = campaignId,
+                    eventType = "command_rejected",
+                    action = action,
+                    commandFamily = family.wire,
+                    actorId = actorId,
+                    status = "denied",
+                    errorCode = APPROVAL_REQUIRED,
+                    reason = "destructive action $action requires two distinct approval_refs",
+                    optionsHash = optionsHash,
+                    signingKeyId = signingKeyId,
+                    sessionId = sessionId,
+                    initiator = initiator,
+                    indicatorLocation = indicator,
+                    approvalRefs = refs,
+                    after = linkedMapOf("command" to JsonValue.Str(action)),
+                ),
+            )
+            return DispatchResult(auditIdOf(row), family, allowed = false, status = "denied", errorCode = APPROVAL_REQUIRED)
+        }
         val denial = gate.denialReason(family)
         if (denial != null) {
             val row = ledger.append(
@@ -95,6 +125,7 @@ class CommandDispatcher(
                     sessionId = sessionId,
                     initiator = initiator,
                     indicatorLocation = indicator,
+                    approvalRefs = refs,
                     after = linkedMapOf("command" to JsonValue.Str(action)),
                 ),
             )
@@ -116,6 +147,8 @@ class CommandDispatcher(
                 sessionId = sessionId,
                 initiator = initiator,
                 indicatorLocation = indicator,
+                approvalRefs = refs,
+                destructiveAction = destructiveAction,
                 after = linkedMapOf("command" to JsonValue.Str(action)),
             ),
         )
@@ -153,6 +186,8 @@ class CommandDispatcher(
                 sessionId = sessionId,
                 initiator = initiator,
                 indicatorLocation = indicator,
+                approvalRefs = refs,
+                destructiveAction = destructiveAction,
                 after = if (after.isEmpty()) null else after,
                 extra = mapOf("duration_ms" to JsonValue.Num(durationMs.toDouble())),
             ),
@@ -181,6 +216,8 @@ class CommandDispatcher(
     companion object {
         const val NOT_IMPLEMENTED = "not_implemented"
         const val EXECUTION_FAILED = "execution_failed"
+        const val APPROVAL_REQUIRED = "approval_required"
+        const val REQUIRED_APPROVAL_REFS = 2
         const val INITIATOR_CONTROLLER = "controller"
         const val INDICATOR_CONTROLLER = "controller"
     }

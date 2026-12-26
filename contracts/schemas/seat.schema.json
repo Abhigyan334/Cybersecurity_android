@@ -2,16 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.ldah.internal/seat.schema.json",
   "title": "LDAH Operator Seat",
-  "description": "D54 (Slice 8, baseline v0.6-contracts). Operator seat registry record (D11, D20b). Seats are a separate registry; a seat is never a target device. The operator app authenticates to the relay with its seat token and client certificate. The registry record stores no secret: only the seat id, the operator, the certificate SPKI SHA-256 pin, and an opaque token id. Seat enrolment and revocation write audit rows seat_enrolled and seat_revoked (device_id null, seat_id set).",
+  "description": "D54 (Slice 8, baseline v0.6-contracts; draft 10, D66, v0.10-contracts). Operator seat registry record (D11, D20b, D66 A). Seats are a separate registry; a seat is never a target device. The operator app authenticates to the relay with its seat token (Bearer <token_id>.<secret>, D66 A replaces the D59 static operator token). The registry record stores no secret: only the seat id, the operator, the role (operator | approver), the certificate SPKI SHA-256 pin (nullable for seat CLI bootstrap without a client certificate), the opaque token id, the SHA-256 of the token secret (token_sha256, never the token), who enrolled the seat and when. Seat enrolment and revocation write audit rows seat_enrolled and seat_revoked (device_id null, seat_id set). Revocation is immediate: the relay reloads the seat file when its mtime changes. Two-admin approval of D8 destructive actions (D66 B): the requester's own seat may not approve; only seats with role approver may decide.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "seat_id",
     "operator_id",
     "display_name",
+    "role",
     "status",
     "client_cert_spki_sha256",
     "token_id",
+    "token_sha256",
+    "enrolled_by",
     "enrolled_at"
   ],
   "properties": {
@@ -30,20 +33,35 @@
       "minLength": 1,
       "description": "Operator-facing seat name."
     },
+    "role": {
+      "type": "string",
+      "enum": ["operator", "approver"],
+      "description": "D66 A: operator seats request commands; approver seats decide approval requests. Any active seat may use the device, command and session endpoints; only an approver seat may approve or deny."
+    },
     "status": {
       "type": "string",
       "enum": ["active", "revoked"],
       "description": "Only an active seat may authenticate. Revocation is permanent for that seat id; a new seat gets a new seat_id."
     },
     "client_cert_spki_sha256": {
-      "type": "string",
+      "type": ["string", "null"],
       "pattern": "^[0-9a-f]{64}$",
-      "description": "Lowercase hex SHA-256 of the seat client certificate's SubjectPublicKeyInfo. The seat private key and token are never in the registry record."
+      "description": "Lowercase hex SHA-256 of the seat client certificate's SubjectPublicKeyInfo. Null when the seat was created by the seat CLI without a client certificate. The seat private key and token are never in the registry record."
     },
     "token_id": {
       "type": "string",
       "minLength": 1,
-      "description": "Opaque identifier of the seat token, not the token value."
+      "description": "Opaque identifier of the seat token, not the token value. The token format is <token_id>.<secret>."
+    },
+    "token_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase hex SHA-256 of the token secret. The token value is printed once by the seat CLI and never stored or written to the audit ledger."
+    },
+    "enrolled_by": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Seat or operator id that enrolled this seat (for example relay-operator for the seat CLI bootstrap)."
     },
     "enrolled_at": {
       "type": "string",

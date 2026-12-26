@@ -11,10 +11,14 @@ import dev.ldah.harness.audit.JsonValue
  * - `app.list` (app_management): package, label, version, uid, installed at, enabled.
  * - `app.action` (app_management): force-stop | clear-data | enable | disable.
  * - `perm.action` (app_management): grant | revoke a runtime permission.
+ * - `app.uninstall` (app_management, D66): pm uninstall --user 0 <package>. This is a D8
+ *   destructive action: the dispatcher rejects it unless the envelope carries two distinct
+ *   approval_refs (error approval_required). Other D8 destructive actions are wired to the
+ *   same gate when they are added.
  *
  * Arguments are validated and hashed, never stored. Packages and permissions are
  * checked against a strict name pattern, so nothing from the request reaches the shell
- * as free text. Destructive actions (uninstall, factory reset, disarm) are not here (D8).
+ * as free text.
  */
 object DeviceParsers {
     val PACKAGE_RE = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
@@ -281,6 +285,18 @@ class DeviceExecutor(private val shell: ShellConnection, private val log: (Strin
         )
     }
 
+    /** D66: destructive `app.uninstall` (D8); the dispatcher already checked the two approval_refs. */
+    fun appUninstall(args: Map<String, JsonValue>): ExecutionOutcome {
+        if (args.keys != setOf("package")) return invalid("expected package")
+        val pkg = (args["package"] as? JsonValue.Str)?.value
+        if (pkg == null || !DeviceParsers.PACKAGE_RE.matches(pkg)) return invalid("expected a valid package name")
+        return runShell(
+            "pm uninstall --user 0 $pkg",
+            linkedMapOf("package" to JsonValue.Str(pkg), "action" to JsonValue.Str("uninstall")),
+            ACTION_APP_UNINSTALL,
+        )
+    }
+
     private fun runShell(command: String, fields: Map<String, JsonValue>, action: String): ExecutionOutcome {
         val result = shell.exec(command) ?: return shellUnavailable()
         val output = result.output.trim()
@@ -313,6 +329,7 @@ class DeviceExecutor(private val shell: ShellConnection, private val log: (Strin
         const val ACTION_APP_LIST = "app.list"
         const val ACTION_APP_ACTION = "app.action"
         const val ACTION_PERM_ACTION = "perm.action"
+        const val ACTION_APP_UNINSTALL = "app.uninstall"
         val APP_ACTIONS = setOf("force-stop", "clear-data", "enable", "disable")
         val PERM_ACTIONS = setOf("grant", "revoke")
 
@@ -336,6 +353,7 @@ class DeviceExecutor(private val shell: ShellConnection, private val log: (Strin
             ACTION_APP_LIST to CommandHandler { args -> executor.appList(args) },
             ACTION_APP_ACTION to CommandHandler { args -> executor.appAction(args) },
             ACTION_PERM_ACTION to CommandHandler { args -> executor.permAction(args) },
+            ACTION_APP_UNINSTALL to CommandHandler { args -> executor.appUninstall(args) },
         )
     }
 }

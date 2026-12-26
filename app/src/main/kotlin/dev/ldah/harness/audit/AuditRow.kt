@@ -31,6 +31,9 @@ object AuditRows {
         sessionId: String? = null,
         initiator: String? = null,
         indicatorLocation: String? = null,
+        // D66: D8 approval record ids and the exact destructive action name (null for all other rows).
+        approvalRefs: List<String> = emptyList(),
+        destructiveAction: String? = null,
         extra: Map<String, JsonValue> = emptyMap(),
         timestamp: String = nowIso(),
     ): JsonValue.Obj {
@@ -51,11 +54,11 @@ object AuditRows {
         fields["actor_type"] = JsonValue.Str(actorType)
         fields["actor_id"] = JsonValue.Str(actorId)
         fields["signing_key_id"] = signingKeyId?.let { JsonValue.Str(it) } ?: JsonValue.Null
-        fields["approval_refs"] = JsonValue.Arr(emptyList())
+        fields["approval_refs"] = JsonValue.Arr(approvalRefs.map { JsonValue.Str(it) })
         fields["before_state"] = before?.let { JsonValue.Obj(it) } ?: JsonValue.Null
         fields["after_state"] = after?.let { JsonValue.Obj(it) } ?: JsonValue.Null
         fields["result"] = JsonValue.Obj(result)
-        fields["destructive_action"] = JsonValue.Null
+        fields["destructive_action"] = destructiveAction?.let { JsonValue.Str(it) } ?: JsonValue.Null
         if (optionsHash != null) fields["options_hash"] = JsonValue.Str(optionsHash)
         if (reason != null) fields["reason"] = JsonValue.Str(reason)
         if (sessionId != null) {

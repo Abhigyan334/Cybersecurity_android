@@ -207,6 +207,76 @@ class DeviceCommandsTest {
     }
 
     @Test
+    fun d66AppUninstallRunsPmUninstallForUserZeroAndRejectsBadArgs() {
+        val shell = FakeShell(ShellResult(0, "Success"))
+        val out = DeviceExecutor(shell).appUninstall(mapOf("package" to JsonValue.Str("com.android.calculator2")))
+        assertTrue(out.ok)
+        assertEquals("shell", out.implementation)
+        assertEquals(1, shell.calls.size)
+        assertTrue(shell.calls.single().contains("pm uninstall --user 0 com.android.calculator2"))
+        val after = out.after ?: emptyMap()
+        assertEquals("com.android.calculator2", (after["package"] as JsonValue.Str).value)
+        assertEquals("uninstall", (after["action"] as JsonValue.Str).value)
+
+        val missing = DeviceExecutor(FakeShell(ShellResult(0, "Success"))).appUninstall(emptyMap())
+        assertFalse(missing.ok)
+        assertEquals("invalid_args", missing.errorCode)
+
+        val injection = DeviceExecutor(FakeShell(ShellResult(0, "Success")))
+            .appUninstall(mapOf("package" to JsonValue.Str("com.x; rm -rf /")))
+        assertFalse(injection.ok)
+        assertEquals("invalid_args", injection.errorCode)
+
+        val extra = DeviceExecutor(FakeShell(ShellResult(0, "Success")))
+            .appUninstall(mapOf("package" to JsonValue.Str("com.x.y"), "user" to JsonValue.Num(0.0)))
+        assertFalse(extra.ok)
+        assertEquals("invalid_args", extra.errorCode)
+
+        val failed = DeviceExecutor(FakeShell(ShellResult(1, "Failure [DELETE_FAILED_INTERNAL_ERROR]")))
+            .appUninstall(mapOf("package" to JsonValue.Str("com.x.y")))
+        assertFalse(failed.ok)
+        assertEquals("shell_failed", failed.errorCode)
+    }
+
+    @Test
+    fun d66DispatcherRejectsUninstallWithoutTwoApprovalRefsBeforeTheHandlerRuns() {
+        val ledger = AuditLedger(InMemoryAuditRowSink())
+        val shell = FakeShell(ShellResult(0, "Success"))
+        val dispatcher = CommandDispatcher(
+            ledger = ledger,
+            gate = ScopeGate(DeviceClass.TEST_TARGET, true),
+            deviceId = "LAB-DEV-01",
+            campaignId = "campaign-1",
+            actorId = "ldah-admin@LAB-01",
+            executors = DeviceExecutor.handlers(DeviceExecutor(shell)),
+        )
+        val args = mapOf("package" to JsonValue.Str("com.android.calculator2"))
+        val denied = dispatcher.dispatch(
+            CommandFamily.APP_MANAGEMENT,
+            "app.uninstall",
+            args,
+            approvalRefs = emptyList(),
+            destructiveAction = "uninstall_enrolled_app",
+        )
+        assertFalse(denied.allowed)
+        assertEquals("approval_required", denied.errorCode)
+        assertEquals(0, shell.calls.size)
+        assertEquals("command_rejected", (ledger.rows().single().fields["event_type"] as JsonValue.Str).value)
+
+        val ok = dispatcher.dispatch(
+            CommandFamily.APP_MANAGEMENT,
+            "app.uninstall",
+            args,
+            approvalRefs = listOf("approval-record-1", "approval-record-2"),
+            destructiveAction = "uninstall_enrolled_app",
+        )
+        assertTrue(ok.allowed)
+        assertEquals("success", ok.status)
+        assertEquals(1, shell.calls.size)
+        assertTrue(shell.calls.single().contains("pm uninstall --user 0 com.android.calculator2"))
+    }
+
+    @Test
     fun dispatcherGatesStateAndAppFamiliesAndPassesResponseSeparately() {
         val ledger = AuditLedger(InMemoryAuditRowSink())
         val shell = object : ShellConnection {

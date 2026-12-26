@@ -371,6 +371,149 @@ class RelayChannelTest {
         assertEquals(2, ledger.size)
     }
 
+    private fun relayCommand(
+        command: String,
+        family: String,
+        commandId: String,
+        params: Map<String, JsonValue>,
+        approvalRefs: List<String> = emptyList(),
+    ): VerifiedCommand = VerifiedCommand(
+        commandId = commandId,
+        command = command,
+        commandFamily = family,
+        deviceId = "emulator-5554",
+        campaignId = "campaign-ci",
+        sessionId = SESSION_ID,
+        params = JsonValue.Obj(params),
+        optionsHash = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        issuedAt = "2026-01-01T00:00:00.000Z",
+        expiresAt = "2026-01-01T00:01:00.000Z",
+        signingKeyId = "relay-ci-1",
+        operatorId = "op-a",
+        seatId = "seat-a",
+        approvalRefs = approvalRefs,
+    )
+
+    @Test
+    fun d66ApprovalRowsCarryOperatorApproverActorsAndTheRequestId() {
+        val ledger = AuditLedger(InMemoryAuditRowSink())
+        val audit = RelayAudit(ledger, "emulator-5554", "campaign-ci", "ldah-admin@LAB-01")
+        val request = relayCommand(
+            "approval.requested",
+            "approval",
+            "cmd-approval-requested",
+            mapOf(
+                "approval_id" to JsonValue.Str("approval-request-1"),
+                "action" to JsonValue.Str("uninstall_enrolled_app"),
+                "requested_by" to JsonValue.Str("op-a"),
+            ),
+        )
+        val requested = audit.approvalRequested(request)
+        assertEquals("approval_requested", (requested.fields["event_type"] as JsonValue.Str).value)
+        assertEquals("approval", (requested.fields["command_family"] as JsonValue.Str).value)
+        assertEquals("operator", (requested.fields["actor_type"] as JsonValue.Str).value)
+        assertEquals("op-a", (requested.fields["operator_id"] as JsonValue.Str).value)
+        assertEquals("uninstall_enrolled_app", (requested.fields["action"] as JsonValue.Str).value)
+        assertEquals(
+            listOf("approval-request-1"),
+            (requested.fields["approval_refs"] as JsonValue.Arr).items.map { (it as JsonValue.Str).value },
+        )
+
+        val granted = audit.approvalDecided(
+            relayCommand(
+                "approval.granted",
+                "approval",
+                "cmd-approval-granted",
+                mapOf(
+                    "approval_id" to JsonValue.Str("approval-request-1"),
+                    "approver_id" to JsonValue.Str("op-b"),
+                    "action" to JsonValue.Str("uninstall_enrolled_app"),
+                    "approval_record_id" to JsonValue.Str("approval-record-1"),
+                ),
+            ),
+            denied = false,
+        )
+        assertEquals("approval_granted", (granted.fields["event_type"] as JsonValue.Str).value)
+        assertEquals("approver", (granted.fields["actor_type"] as JsonValue.Str).value)
+        assertEquals("op-b", (granted.fields["operator_id"] as JsonValue.Str).value)
+        assertEquals("approval", (granted.fields["command_family"] as JsonValue.Str).value)
+        assertEquals(
+            listOf("approval-request-1"),
+            (granted.fields["approval_refs"] as JsonValue.Arr).items.map { (it as JsonValue.Str).value },
+        )
+
+        val denied = audit.approvalDecided(
+            relayCommand(
+                "approval.denied",
+                "approval",
+                "cmd-approval-denied",
+                mapOf(
+                    "approval_id" to JsonValue.Str("approval-request-2"),
+                    "approver_id" to JsonValue.Str("op-c"),
+                    "action" to JsonValue.Str("uninstall_enrolled_app"),
+                ),
+            ),
+            denied = true,
+        )
+        assertEquals("approval_denied", (denied.fields["event_type"] as JsonValue.Str).value)
+        assertEquals("approver", (denied.fields["actor_type"] as JsonValue.Str).value)
+        assertEquals("op-c", (denied.fields["operator_id"] as JsonValue.Str).value)
+        // The row itself was recorded successfully; the decision is in after_state.
+        assertEquals("success", ((denied.fields["result"] as JsonValue.Obj).fields["status"] as JsonValue.Str).value)
+        val deniedAfter = denied.fields["after_state"] as JsonValue.Obj
+        assertEquals("denied", (deniedAfter.fields["decision"] as JsonValue.Str).value)
+        assertEquals(3, ledger.size)
+    }
+
+    @Test
+    fun d66RejectedDestructiveCommandRowKeepsDestructiveActionNull() {
+        val ledger = AuditLedger(InMemoryAuditRowSink())
+        val audit = RelayAudit(ledger, "emulator-5554", "campaign-ci", "ldah-admin@LAB-01")
+        val row = audit.commandRejected(
+            commandId = "cmd-uninstall",
+            command = "app.uninstall",
+            errorCode = "approval_required",
+            reason = "destructive action app.uninstall requires two distinct approval_refs",
+            signingKeyId = "relay-ci-1",
+            action = "app.uninstall",
+            commandFamily = "app_management",
+            optionsHash = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+            sessionId = SESSION_ID,
+            approvalRefs = emptyList(),
+        )
+        assertEquals("command_rejected", (row.fields["event_type"] as JsonValue.Str).value)
+        assertEquals("app.uninstall", (row.fields["action"] as JsonValue.Str).value)
+        assertEquals("app_management", (row.fields["command_family"] as JsonValue.Str).value)
+        assertEquals("approval_required", ((row.fields["result"] as JsonValue.Obj).fields["error_code"] as JsonValue.Str).value)
+        assertEquals(JsonValue.Null, row.fields["destructive_action"])
+        assertEquals(SESSION_ID, (row.fields["session_id"] as JsonValue.Str).value)
+        assertEquals("controller", (row.fields["initiator"] as JsonValue.Str).value)
+        assertEquals("controller", (row.fields["indicator_location"] as JsonValue.Str).value)
+        assertEquals(64, (row.fields["options_hash"] as JsonValue.Str).value.length)
+        assertEquals(0, (row.fields["approval_refs"] as JsonValue.Arr).items.size)
+    }
+
+    @Test
+    fun d66VerifiedCommandParsesApprovalRefsOperatorAndSeat() {
+        val envelope = message().fields["envelope"] as JsonValue.Obj
+        val fields = LinkedHashMap(envelope.fields)
+        fields["approval_refs"] = JsonValue.Arr(listOf(JsonValue.Str("approval-record-1"), JsonValue.Str("approval-record-2")))
+        fields["operator_id"] = JsonValue.Str("op-a")
+        fields["seat_id"] = JsonValue.Str("seat-a")
+        val signed = JsonValue.Obj(linkedMapOf("envelope" to JsonValue.Obj(fields), "signature" to message().fields["signature"]!!))
+        // The envelope bytes changed, so the old signature must fail.
+        val tampered = CommandEnvelopeVerifier.verify(signed, publicKey(), "emulator-5554", IsoTime.parseMillis(NOW_IN_WINDOW)!!)
+        assertTrue(tampered is EnvelopeCheck.Rejected)
+        assertEquals(CommandEnvelopeVerifier.ERR_SIGNATURE_INVALID, (tampered as EnvelopeCheck.Rejected).errorCode)
+        // The fixture envelope has empty approval_refs and null operator/seat, parsed as defaults.
+        val unmodified = CommandEnvelopeVerifier.verify(message(), publicKey(), "emulator-5554", IsoTime.parseMillis(NOW_IN_WINDOW)!!)
+        assertTrue(unmodified is EnvelopeCheck.Valid)
+        val command = (unmodified as EnvelopeCheck.Valid).command
+        assertEquals(emptyList<String>(), command.approvalRefs)
+        assertEquals(null, command.operatorId)
+        assertEquals(null, command.seatId)
+    }
+
     private fun waitUntil(timeoutMs: Long = 3000, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {

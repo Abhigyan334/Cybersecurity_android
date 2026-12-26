@@ -33,6 +33,10 @@ export interface EnvelopeInput {
   signingKeyId: string;
   nowMs?: number;
   commandId?: string;
+  // D66: operator seat and approval references (D8 destructive actions).
+  operatorId?: string | null;
+  seatId?: string | null;
+  approvalRefs?: string[];
 }
 
 export function buildEnvelope(input: EnvelopeInput): Record<string, Json> {
@@ -49,9 +53,9 @@ export function buildEnvelope(input: EnvelopeInput): Record<string, Json> {
     options_hash: input.optionsHash,
     issued_at: new Date(now).toISOString(),
     expires_at: new Date(now + COMMAND_TTL_MS).toISOString(),
-    operator_id: null,
-    seat_id: null,
-    approval_refs: [],
+    operator_id: input.operatorId ?? null,
+    seat_id: input.seatId ?? null,
+    approval_refs: input.approvalRefs ?? [],
     signing_key_id: input.signingKeyId,
   };
 }

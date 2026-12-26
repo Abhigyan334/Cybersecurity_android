@@ -294,6 +294,15 @@ jobs:
             artifacts/tool-revoke.json
             artifacts/disconnect-session.json
             artifacts/relay-background.txt
+            artifacts/seats.json
+            artifacts/approvals-pending.json
+            artifacts/approval-self.json
+            artifacts/approval-b.json
+            artifacts/approval-c.json
+            artifacts/controller-driver.json
+            artifacts/tool-uninstall.json
+            artifacts/tool-unapproved-uninstall.json
+            artifacts/seat-b-revoked.json
             artifacts/wssw11-stdout.txt
             artifacts/wssw11-cookies.txt
             artifacts/wssw-data/logs/ws-scrcpy-web.log

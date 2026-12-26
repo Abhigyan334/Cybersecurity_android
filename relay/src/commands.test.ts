@@ -117,6 +117,66 @@ test("operator command validation rejects unsafe packages and unknown actions (D
   }
 });
 
+test("D66: app.uninstall maps to the destructive gate and rejects unsafe packages", () => {
+  const plan = validateOperatorCommand({
+    family: "app",
+    action: "uninstall",
+    args: { package: "com.android.calculator2" },
+  });
+  assert.deepEqual(plan, {
+    ok: true,
+    plan: {
+      command: "app.uninstall",
+      wireFamily: "app_management",
+      args: { package: "com.android.calculator2" },
+      destructive: "uninstall_enrolled_app",
+    },
+  });
+  const bad: unknown[] = [
+    { family: "app", action: "uninstall", args: {} },
+    { family: "app", action: "uninstall", args: { package: "com.android; reboot" } },
+    { family: "app", action: "uninstall", args: { package: "nodot" } },
+    { family: "app", action: "uninstall", args: { package: "com.example.app", extra: true } },
+    { family: "app", action: "uninstall", args: { package: 42 } },
+  ];
+  for (const body of bad) {
+    const result = validateOperatorCommand(body as Parameters<typeof validateOperatorCommand>[0]);
+    assert.equal(result.ok, false, JSON.stringify(body));
+  }
+});
+
+test("D66: buildEnvelope carries operator_id, seat_id and approval_refs", () => {
+  const envelope = buildEnvelope({
+    command: "app.uninstall",
+    commandFamily: "app_management",
+    deviceId: "emulator-5554",
+    campaignId: "campaign-ci",
+    sessionId: "11111111-1111-4111-8111-111111111111",
+    params: { package: "com.android.calculator2" },
+    optionsHash: inputOptionsHash({ package: "com.android.calculator2" }),
+    signingKeyId: "relay-ci-1",
+    operatorId: "op-a",
+    seatId: "seat-a",
+    approvalRefs: ["approval-1", "approval-2"],
+  });
+  assert.equal(envelope["operator_id"], "op-a");
+  assert.equal(envelope["seat_id"], "seat-a");
+  assert.deepEqual(envelope["approval_refs"], ["approval-1", "approval-2"]);
+  const plain = buildEnvelope({
+    command: "state.get",
+    commandFamily: "state_inventory",
+    deviceId: "emulator-5554",
+    campaignId: "campaign-ci",
+    sessionId: "11111111-1111-4111-8111-111111111111",
+    params: {},
+    optionsHash: inputOptionsHash({}),
+    signingKeyId: "relay-ci-1",
+  });
+  assert.equal(plain["operator_id"], null);
+  assert.equal(plain["seat_id"], null);
+  assert.deepEqual(plain["approval_refs"], []);
+});
+
 test("signed input.tap envelope verifies over canonical JSON", () => {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
   const args = { x: 540, y: 960 };

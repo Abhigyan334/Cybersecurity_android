@@ -19,6 +19,10 @@ data class VerifiedCommand(
     val issuedAt: String,
     val expiresAt: String,
     val signingKeyId: String,
+    // D66: requester seat/operator and the D8 approval record ids (>= 2 for a destructive action).
+    val operatorId: String? = null,
+    val seatId: String? = null,
+    val approvalRefs: List<String> = emptyList(),
 )
 
 /** Result of verifying one relay `command` message. */
@@ -102,6 +106,22 @@ object CommandEnvelopeVerifier {
         if (nowMs > expiresMillis) {
             return EnvelopeCheck.Rejected(ERR_ENVELOPE_EXPIRED, "command envelope has expired", commandName, commandIdentifier, keyId)
         }
+        // D66: approval_refs must be an array of non-empty strings (empty allowed on non-destructive commands).
+        val approvalRefs: List<String> = when (val refs = envelope.fields["approval_refs"]) {
+            null, is JsonValue.Null -> emptyList()
+            is JsonValue.Arr -> {
+                val out = ArrayList<String>()
+                for (item in refs.items) {
+                    val value = (item as? JsonValue.Str)?.value
+                    if (value.isNullOrEmpty()) return reject("approval_refs must be an array of non-empty strings")
+                    out.add(value)
+                }
+                out
+            }
+            else -> return reject("approval_refs must be an array of non-empty strings")
+        }
+        val operatorId = text("operator_id")
+        val seatId = text("seat_id")
         return EnvelopeCheck.Valid(
             VerifiedCommand(
                 commandId = commandIdentifier,
@@ -115,6 +135,9 @@ object CommandEnvelopeVerifier {
                 issuedAt = issuedAt,
                 expiresAt = expiresAt,
                 signingKeyId = keyId,
+                operatorId = operatorId,
+                seatId = seatId,
+                approvalRefs = approvalRefs,
             ),
         )
     }

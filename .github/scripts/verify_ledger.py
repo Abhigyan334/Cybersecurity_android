@@ -18,6 +18,7 @@ Usage:
                    [--expect-session] [--expect-scrcpy]
                    [--expect-tool-command <command_id>] [--expect-tool-denied]
                    [--expect-disconnect-session <session_id>]
+                   [--expect-approval-flow <package>] [--expect-unapproved-rejection]
 
 Exit code 0 only when the chain verifies, and:
   --expect-onboarding  the ledger reads 6 onboarding_step rows, then pairing_attempted,
@@ -48,6 +49,17 @@ Exit code 0 only when the chain verifies, and:
   --expect-disconnect-session ID  session_started then session_ended for session_id ID with
                        reason device_disconnected: session family, controller initiator and
                        indicator_location, relay signing key, success (D62)
+  --expect-approval-flow PKG  D66 two-approval flow for app.uninstall of PKG: an
+                       approval_requested row (actor_type operator, approval_refs with the
+                       request id), then two approval_granted rows after it with actor_type
+                       approver and two distinct operator ids, then command_received and
+                       command_finished for app.uninstall (app_management) with two distinct
+                       approval_refs, destructive_action uninstall_enrolled_app, options_hash,
+                       controller initiator/indicator, success and implementation shell;
+                       after_state records the uninstalled package PKG
+  --expect-unapproved-rejection  a command_rejected row for app.uninstall (app_management)
+                       with result.status denied, error_code approval_required, fewer than
+                       two approval_refs and destructive_action null (D66 destructive gate)
 """
 import hashlib
 import json
@@ -439,6 +451,134 @@ def check_denied(rows):
     )
 
 
+def check_approval_flow(rows, package):
+    requested = [r for r in rows if r.get("event_type") == "approval_requested"]
+    granted = [r for r in rows if r.get("event_type") == "approval_granted"]
+    if not requested:
+        return False, "no approval_requested row in the ledger"
+    req = requested[-1]
+    label = f"seq {req.get('seq')} approval_requested"
+    if result_status(req) != "success":
+        return False, f"{label} result is not success: {req.get('result')!r}"
+    if req.get("command_family") != "approval":
+        return False, f"{label} command_family is {req.get('command_family')!r}, expected approval"
+    if req.get("actor_type") != "operator" or not isinstance(req.get("operator_id"), str) or not req["operator_id"]:
+        return False, f"{label} must have actor_type operator and an operator_id"
+    refs = req.get("approval_refs") or []
+    if not refs or not isinstance(refs[0], str) or not refs[0]:
+        return False, f"{label} has no approval request id in approval_refs"
+    approval_id = refs[0]
+    req_after = req.get("after_state") or {}
+    if req_after.get("action") != "uninstall_enrolled_app":
+        return False, f"{label} after_state.action is {req_after.get('action')!r}, expected uninstall_enrolled_app"
+    grants = [
+        g for g in granted
+        if isinstance(g.get("seq"), int) and g["seq"] > req.get("seq") and approval_id in (g.get("approval_refs") or [])
+    ]
+    if len(grants) < 2:
+        return False, f"expected at least 2 approval_granted rows after seq {req.get('seq')} for {approval_id}, found {len(grants)}"
+    grants = grants[-2:]
+    approvers = []
+    for g in grants:
+        glabel = f"seq {g.get('seq')} approval_granted"
+        if g.get("actor_type") != "approver":
+            return False, f"{glabel} actor_type is {g.get('actor_type')!r}, expected approver"
+        if not isinstance(g.get("operator_id"), str) or not g["operator_id"]:
+            return False, f"{glabel} has no operator_id"
+        if g.get("command_family") != "approval":
+            return False, f"{glabel} command_family is {g.get('command_family')!r}, expected approval"
+        if result_status(g) != "success":
+            return False, f"{glabel} result is not success: {g.get('result')!r}"
+        approvers.append(g["operator_id"])
+    if len(set(approvers)) < 2:
+        return False, f"the two approval_granted rows must come from two distinct approvers: {approvers}"
+    if req.get("operator_id") in approvers:
+        return False, f"the requester {req.get('operator_id')} must not be one of the approvers: {approvers}"
+    received = [
+        r for r in rows
+        if r.get("event_type") == "command_received"
+        and r.get("action") == "app.uninstall"
+        and r.get("command_family") == "app_management"
+    ]
+    if not received:
+        return False, "no command_received row for app.uninstall (app_management)"
+    rec = received[-1]
+    fins = [r for r in rows if r.get("event_type") == "command_finished" and r.get("command_id") == rec.get("command_id")]
+    if len(fins) != 1:
+        return False, f"expected 1 command_finished row for {rec.get('command_id')}, found {len(fins)}"
+    fin = fins[0]
+    if rec.get("seq") <= max(g["seq"] for g in grants):
+        return False, f"app.uninstall command_received seq {rec.get('seq')} is not after the second approval"
+    if fin.get("seq") <= rec.get("seq"):
+        return False, f"command_finished seq {fin.get('seq')} is not after command_received seq {rec.get('seq')}"
+    for row in (rec, fin):
+        rlabel = f"seq {row.get('seq')} {row.get('event_type')}"
+        row_refs = row.get("approval_refs") or []
+        if len(row_refs) < 2 or len(set(row_refs)) < 2:
+            return False, f"{rlabel} must carry two distinct approval_refs, got {row_refs!r}"
+        if row.get("destructive_action") != "uninstall_enrolled_app":
+            return False, f"{rlabel} destructive_action is {row.get('destructive_action')!r}, expected uninstall_enrolled_app"
+        if not is_hex64(row.get("options_hash")):
+            return False, f"{rlabel} has no 64-hex options_hash"
+        if not isinstance(row.get("signing_key_id"), str) or not row["signing_key_id"]:
+            return False, f"{rlabel} has no signing_key_id"
+        if row.get("initiator") != "controller" or row.get("indicator_location") != "controller":
+            return False, f"{rlabel} initiator/indicator_location must be controller"
+        if not isinstance(row.get("session_id"), str) or not row["session_id"]:
+            return False, f"{rlabel} has no session_id"
+    if rec.get("options_hash") != fin.get("options_hash"):
+        return False, "options_hash differs between command_received and command_finished"
+    if set(rec.get("approval_refs") or []) != set(fin.get("approval_refs") or []):
+        return False, "approval_refs differ between command_received and command_finished"
+    if result_status(fin) != "success":
+        return False, f"command_finished result is not success: {fin.get('result')!r}"
+    duration = fin.get("duration_ms")
+    if not isinstance(duration, int) or isinstance(duration, bool) or duration < 0:
+        return False, f"command_finished duration_ms is invalid: {duration!r}"
+    fin_after = fin.get("after_state") or {}
+    if fin_after.get("implementation") != "shell":
+        return False, f"command_finished after_state.implementation is invalid: {fin_after!r}"
+    if fin_after.get("package") != package:
+        return False, f"command_finished after_state.package is {fin_after.get('package')!r}, expected {package}"
+    return True, (
+        f"approval flow: seq {req.get('seq')} approval_requested ({approval_id}) -> "
+        f"seq {grants[0].get('seq')}/{grants[1].get('seq')} approval_granted by {approvers} -> "
+        f"seq {rec.get('seq')} command_received app.uninstall -> seq {fin.get('seq')} command_finished "
+        f"success implementation=shell package={package} approval_refs={sorted(set(fin.get('approval_refs') or []))}"
+    )
+
+
+def check_unapproved_rejection(rows):
+    rejected = [
+        r for r in rows
+        if r.get("event_type") == "command_rejected"
+        and r.get("action") == "app.uninstall"
+        and r.get("command_family") == "app_management"
+        and result_status(r) == "denied"
+        and (r.get("result") or {}).get("error_code") == "approval_required"
+    ]
+    if not rejected:
+        return False, "no command_rejected row for app.uninstall with approval_required"
+    row = rejected[-1]
+    refs = row.get("approval_refs") or []
+    if len(refs) >= 2 and len(set(refs)) >= 2:
+        return False, f"seq {row.get('seq')} rejected app.uninstall must carry fewer than two approval_refs, got {refs!r}"
+    if row.get("destructive_action") is not None:
+        return False, f"seq {row.get('seq')} rejected app.uninstall must have destructive_action null"
+    if not is_hex64(row.get("options_hash")):
+        return False, f"seq {row.get('seq')} command_rejected has no 64-hex options_hash"
+    if not isinstance(row.get("signing_key_id"), str) or not row["signing_key_id"]:
+        return False, f"seq {row.get('seq')} command_rejected has no signing_key_id"
+    if row.get("initiator") != "controller" or row.get("indicator_location") != "controller":
+        return False, f"seq {row.get('seq')} command_rejected initiator/indicator_location must be controller"
+    if not isinstance(row.get("session_id"), str) or not row["session_id"]:
+        return False, f"seq {row.get('seq')} command_rejected has no session_id"
+    return True, (
+        f"seq {row.get('seq')} command_rejected app.uninstall family=app_management "
+        f"error_code=approval_required approval_refs={refs!r} destructive_action=null"
+    )
+
+
 def main():
     args = sys.argv[1:]
     expect_onboarding = "--expect-onboarding" in args
@@ -447,6 +587,8 @@ def main():
     expect_session = "--expect-session" in args
     expect_scrcpy = "--expect-scrcpy" in args
     expect_tool_denied = "--expect-tool-denied" in args
+    expect_unapproved_rejection = "--expect-unapproved-rejection" in args
+    expect_approval_flows = []
     expect_commands = []
     expect_shell_commands = []
     expect_tool_commands = []
@@ -481,6 +623,13 @@ def main():
                 print("usage: --expect-tool-command needs a command id")
                 return 2
             expect_tool_commands.append(args[i + 1])
+            i += 2
+            continue
+        if args[i] == "--expect-approval-flow":
+            if i + 1 >= len(args):
+                print("usage: --expect-approval-flow needs a package name")
+                return 2
+            expect_approval_flows.append(args[i + 1])
             i += 2
             continue
         if args[i] == "--expect-disconnect-session":
@@ -582,6 +731,18 @@ def main():
         print(f"disconnect session ledger: {'OK' if ok12 else 'MISMATCH'} - {msg12}")
         if not ok12:
             print(f"LEDGER VERIFY FAIL: {msg12}")
+            return 1
+    for package in expect_approval_flows:
+        ok13, msg13 = check_approval_flow(rows, package)
+        print(f"approval flow ledger: {'OK' if ok13 else 'MISMATCH'} - {msg13}")
+        if not ok13:
+            print(f"LEDGER VERIFY FAIL: {msg13}")
+            return 1
+    if expect_unapproved_rejection:
+        ok14, msg14 = check_unapproved_rejection(rows)
+        print(f"unapproved rejection ledger: {'OK' if ok14 else 'MISMATCH'} - {msg14}")
+        if not ok14:
+            print(f"LEDGER VERIFY FAIL: {msg14}")
             return 1
     if expect_denied:
         ok6, msg6 = check_denied(rows)

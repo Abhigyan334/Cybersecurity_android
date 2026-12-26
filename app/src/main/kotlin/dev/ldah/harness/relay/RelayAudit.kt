@@ -42,25 +42,106 @@ class RelayAudit(
         errorCode: String,
         reason: String,
         signingKeyId: String? = null,
+        action: String? = null,
+        commandFamily: String? = null,
+        optionsHash: String? = null,
+        sessionId: String? = null,
+        approvalRefs: List<String> = emptyList(),
     ): JsonValue.Obj = ledger.append(
         AuditRows.build(
             commandId = commandId?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString(),
             deviceId = deviceId,
             campaignId = campaignId,
             eventType = "command_rejected",
-            action = "relay.command_verify",
-            commandFamily = "validation",
+            action = action ?: "relay.command_verify",
+            commandFamily = commandFamily ?: "validation",
             actorId = actorId,
             status = "denied",
             errorCode = errorCode,
             reason = reason,
+            optionsHash = optionsHash,
             signingKeyId = signingKeyId,
+            sessionId = sessionId,
+            initiator = if (sessionId != null) INITIATOR_CONTROLLER else null,
+            indicatorLocation = if (sessionId != null) INDICATOR_CONTROLLER else null,
+            approvalRefs = approvalRefs,
             after = linkedMapOf(
                 "command" to JsonValue.Str(command ?: "unknown"),
                 "reason" to JsonValue.Str(reason),
             ),
         ),
     )
+
+    /** D66 B: `approval_requested` row written from the signed `approval.requested` command. */
+    fun approvalRequested(command: VerifiedCommand): JsonValue.Obj {
+        val fields = command.params.fields
+        val approvalId = (fields["approval_id"] as? JsonValue.Str)?.value ?: command.commandId
+        val requestedBy = (fields["requested_by"] as? JsonValue.Str)?.value ?: actorId
+        val action = (fields["action"] as? JsonValue.Str)?.value ?: DESTRUCTIVE_UNINSTALL
+        val sessionId = command.sessionId.takeIf { it.isNotEmpty() }
+        return ledger.append(
+            AuditRows.build(
+                commandId = command.commandId,
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "approval_requested",
+                action = action,
+                commandFamily = "approval",
+                actorId = requestedBy,
+                actorType = "operator",
+                operatorId = requestedBy,
+                status = "success",
+                optionsHash = command.optionsHash,
+                signingKeyId = command.signingKeyId,
+                sessionId = sessionId,
+                initiator = if (sessionId != null) INITIATOR_CONTROLLER else null,
+                indicatorLocation = if (sessionId != null) INDICATOR_CONTROLLER else null,
+                approvalRefs = listOf(approvalId),
+                after = linkedMapOf(
+                    "approval_id" to JsonValue.Str(approvalId),
+                    "action" to JsonValue.Str(action),
+                    "requested_by" to JsonValue.Str(requestedBy),
+                ),
+            ),
+        )
+    }
+
+    /** D66 B: `approval_granted` / `approval_denied` row (actor is the approver seat's operator). */
+    fun approvalDecided(command: VerifiedCommand, denied: Boolean): JsonValue.Obj {
+        val fields = command.params.fields
+        val approvalId = (fields["approval_id"] as? JsonValue.Str)?.value ?: command.commandId
+        val approverId = (fields["approver_id"] as? JsonValue.Str)?.value ?: actorId
+        val action = (fields["action"] as? JsonValue.Str)?.value ?: DESTRUCTIVE_UNINSTALL
+        val recordId = (fields["approval_record_id"] as? JsonValue.Str)?.value
+        val sessionId = command.sessionId.takeIf { it.isNotEmpty() }
+        val after = linkedMapOf<String, JsonValue>(
+            "approval_id" to JsonValue.Str(approvalId),
+            "approver_id" to JsonValue.Str(approverId),
+            "decision" to JsonValue.Str(if (denied) "denied" else "granted"),
+        )
+        recordId?.let { after["approval_record_id"] = JsonValue.Str(it) }
+        return ledger.append(
+            AuditRows.build(
+                commandId = command.commandId,
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = if (denied) "approval_denied" else "approval_granted",
+                action = action,
+                commandFamily = "approval",
+                actorId = approverId,
+                actorType = "approver",
+                operatorId = approverId,
+                status = "success",
+                optionsHash = command.optionsHash,
+                signingKeyId = command.signingKeyId,
+                sessionId = sessionId,
+                initiator = if (sessionId != null) INITIATOR_CONTROLLER else null,
+                indicatorLocation = if (sessionId != null) INDICATOR_CONTROLLER else null,
+                approvalRefs = listOf(approvalId),
+                after = after,
+            ),
+        )
+    }
 
     /** D28 scrcpy-server options hash: `{args:[...], scrcpy_server_version}` from the observed argv. */
     fun scrcpyOptionsHash(args: List<String>, version: String): String {
@@ -259,5 +340,8 @@ class RelayAudit(
         const val SCRCPY_SERVER_VERSION = "none"
         const val INITIATOR_CONTROLLER = "controller"
         const val INDICATOR_CONTROLLER = "controller"
+
+        /** D8 approval action name for `app.uninstall` (approval.schema.json action enum). */
+        const val DESTRUCTIVE_UNINSTALL = "uninstall_enrolled_app"
     }
 }

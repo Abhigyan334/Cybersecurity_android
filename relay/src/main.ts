@@ -25,6 +25,14 @@ import {
   tunnelOptionsHash,
 } from "./protocol";
 import { inputOptionsHash, validateOperatorCommand } from "./commands";
+import { authenticateSeat, loadSeats, type SeatRecord } from "./seats";
+import {
+  approvalView,
+  createApprovalRequest,
+  decideApproval,
+  type ApprovalActor,
+  type ApprovalRequest,
+} from "./approvals";
 import {
   parseDisplay,
   parseScrcpyPs,
@@ -45,7 +53,10 @@ interface Args {
   keyId: string;
   devicePort: number;
   heartbeatTimeoutMs: number;
-  operatorToken: string;
+  // D66: seat registry file (per-seat tokens replace the D59 static token).
+  seats: string;
+  // D66: CI-only test hook routes (unapproved destructive envelope for the harness negative check).
+  testHooks: boolean;
   commandTimeoutMs: number;
   // D61: ws-scrcpy-web origin for the controller embed and the frame-src CSP entry.
   wsswOrigin: string;
@@ -64,7 +75,8 @@ function parseArgs(argv: string[]): Args {
     keyId: "relay-1",
     devicePort: 5555,
     heartbeatTimeoutMs: 15_000,
-    operatorToken: "",
+    seats: "seats.json",
+    testHooks: false,
     commandTimeoutMs: 15_000,
     wsswOrigin: "",
     adbBin: "",
@@ -106,9 +118,12 @@ function parseArgs(argv: string[]): Args {
         args.heartbeatTimeoutMs = Number(value);
         i++;
         break;
-      case "--operator-token":
-        args.operatorToken = value;
+      case "--seats":
+        args.seats = value;
         i++;
+        break;
+      case "--test-hooks":
+        args.testHooks = value !== "false";
         break;
       case "--command-timeout-ms":
         args.commandTimeoutMs = Number(value);
@@ -190,6 +205,27 @@ class Device {
 
 const devices = new Map<string, Device>();
 
+// D66: seat registry (reloaded when the seat file's mtime changes, so revocation is immediate).
+let seatsCache: { mtimeMs: number; seats: SeatRecord[] } = { mtimeMs: -1, seats: [] };
+function currentSeats(): SeatRecord[] {
+  try {
+    const mtimeMs = fs.statSync(args.seats).mtimeMs;
+    if (mtimeMs !== seatsCache.mtimeMs) {
+      seatsCache = { mtimeMs, seats: loadSeats(args.seats) };
+      logLine(`RELAY_SEATS_LOADED path=${args.seats} count=${seatsCache.seats.length}`);
+    }
+  } catch {
+    if (seatsCache.mtimeMs !== -2) {
+      seatsCache = { mtimeMs: -2, seats: [] };
+      logLine(`RELAY_SEATS_MISSING path=${args.seats}`);
+    }
+  }
+  return seatsCache.seats;
+}
+
+// D66: pending and closed approval requests (in memory; events are written to the relay log).
+const approvalRequests = new Map<string, ApprovalRequest>();
+
 // D59: operator commands sent over the HTTPS API and still waiting for the harness result.
 interface CommandResult {
   status: string;
@@ -265,6 +301,13 @@ interface ScrcpyWatch {
 
 const scrcpyWatches = new Map<string, ScrcpyWatch>();
 
+interface EnvelopeExtra {
+  commandId?: string;
+  operatorId?: string | null;
+  seatId?: string | null;
+  approvalRefs?: string[];
+}
+
 function sendSignedCommand(
   device: Device,
   command: string,
@@ -272,9 +315,10 @@ function sendSignedCommand(
   sessionId: string,
   params: Record<string, Json>,
   optionsHash: string,
+  extra: EnvelopeExtra = {},
 ): string {
   if (!device.ws || device.ws.isClosed) return "";
-  const commandId = crypto.randomUUID();
+  const commandId = extra.commandId ?? crypto.randomUUID();
   const envelope = buildEnvelope({
     command,
     commandFamily: family,
@@ -285,6 +329,9 @@ function sendSignedCommand(
     optionsHash,
     signingKeyId: args.keyId,
     commandId,
+    operatorId: extra.operatorId ?? null,
+    seatId: extra.seatId ?? null,
+    approvalRefs: extra.approvalRefs ?? [],
   });
   device.ws.sendText(commandMessage(envelope, relayPrivateKey));
   logLine(
@@ -764,14 +811,17 @@ function sendResponse(res: ServerResponse, status: number, body: Record<string, 
   res.end(text);
 }
 
-function operatorAuthorized(req: IncomingMessage): boolean {
-  if (!args.operatorToken) return false;
+/** D66 A: per-seat bearer token (replaces the D59 static operator token). */
+function authenticateRequest(req: IncomingMessage): SeatRecord | null {
   const header = req.headers["authorization"];
-  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
-  const given = header.slice("Bearer ".length);
-  const a = crypto.createHash("sha256").update(given, "utf8").digest();
-  const b = crypto.createHash("sha256").update(args.operatorToken, "utf8").digest();
-  return crypto.timingSafeEqual(a, b);
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return null;
+  const token = header.slice("Bearer ".length).trim();
+  const result = authenticateSeat(currentSeats(), token);
+  if (!result.ok) {
+    logLine(`RELAY_SEAT_AUTH_REJECTED reason=${result.reason}`);
+    return null;
+  }
+  return result.seat;
 }
 
 function readBody(req: IncomingMessage, limit = 65536): Promise<string> {
@@ -964,7 +1014,78 @@ async function endSession(res: ServerResponse, deviceId: string, sessionId: stri
   });
 }
 
-async function handleCommandRequest(req: IncomingMessage, res: ServerResponse, deviceId: string): Promise<void> {
+/** D66 B: a destructive command opens an approval request; it is not sent to the device yet. */
+async function openApprovalRequest(
+  device: Device,
+  seat: SeatRecord,
+  plan: { command: string; args: { [key: string]: Json }; destructive?: string },
+  res: ServerResponse,
+): Promise<void> {
+  const pkg = String(plan.args["package"] ?? "");
+  const request = createApprovalRequest({
+    device_id: device.deviceId,
+    campaign_id: device.campaignId,
+    command: plan.command,
+    package: pkg,
+    actor: { seat_id: seat.seat_id, operator_id: seat.operator_id, role: seat.role },
+    command_id: crypto.randomUUID(),
+  });
+  request.requested_by_name = seat.display_name;
+  approvalRequests.set(request.approval_id, request);
+  const params: Record<string, Json> = {
+    approval_id: request.approval_id,
+    action: request.action,
+    requested_by: request.requested_by,
+    command: request.command,
+    package: pkg,
+  };
+  const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
+  const approvalCommandId = sendSignedCommand(
+    device,
+    "approval.requested",
+    "approval",
+    sessionId,
+    params,
+    sessionOptionsHash(params),
+    { operatorId: seat.operator_id, seatId: seat.seat_id },
+  );
+  if (approvalCommandId) await waitForResult(approvalCommandId);
+  logRow({
+    event_type: "approval_requested",
+    action: request.action,
+    device_id: device.deviceId,
+    campaign_id: device.campaignId,
+    approval_id: request.approval_id,
+    requested_by: request.requested_by,
+    seat_id: seat.seat_id,
+    package: pkg,
+    approval_refs: [request.approval_id],
+    signing_key_id: args.keyId,
+    timestamp: nowIso(),
+  });
+  logLine(
+    `RELAY_APPROVAL_REQUESTED approval_id=${request.approval_id} device_id=${device.deviceId} ` +
+      `action=${request.action} requested_by=${request.requested_by} package=${pkg}`,
+  );
+  sendResponse(res, 202, {
+    status: "pending",
+    approval_id: request.approval_id,
+    action: request.action,
+    command: request.command,
+    package: pkg,
+    device_id: device.deviceId,
+    requested_by: request.requested_by,
+    required_approvals: 2,
+    expires_at: request.expires_at,
+  });
+}
+
+async function handleCommandRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deviceId: string,
+  seat: SeatRecord,
+): Promise<void> {
   let parsed: Json;
   try {
     const text = await readBody(req);
@@ -986,6 +1107,10 @@ async function handleCommandRequest(req: IncomingMessage, res: ServerResponse, d
     sendResponse(res, 409, { error: "device_not_registered" });
     return;
   }
+  if (plan.destructive) {
+    await openApprovalRequest(device, seat, plan, res);
+    return;
+  }
   const commandId = crypto.randomUUID();
   // D61: an operator command belongs to the open controller session; otherwise a fresh id (D59).
   const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
@@ -1000,11 +1125,13 @@ async function handleCommandRequest(req: IncomingMessage, res: ServerResponse, d
     optionsHash: inputOptionsHash(plan.args),
     signingKeyId: args.keyId,
     commandId,
+    operatorId: seat.operator_id,
+    seatId: seat.seat_id,
   });
   const result = waitForResult(commandId);
   device.ws.sendText(commandMessage(envelope, relayPrivateKey));
   logLine(
-    `RELAY_OPERATOR_COMMAND device_id=${deviceId} command_id=${commandId} session_id=${sessionId} command=${commandName}`,
+    `RELAY_OPERATOR_COMMAND device_id=${deviceId} command_id=${commandId} session_id=${sessionId} command=${commandName} seat=${seat.seat_id} operator=${seat.operator_id}`,
   );
   const outcome = await result;
   logLine(
@@ -1020,6 +1147,198 @@ async function handleCommandRequest(req: IncomingMessage, res: ServerResponse, d
     duration_ms: outcome.duration_ms,
     implementation: outcome.implementation,
     data: outcome.data,
+  });
+}
+
+/** D66 B: an approver grants or denies one approval request. */
+async function handleApprovalDecision(
+  req: IncomingMessage,
+  res: ServerResponse,
+  approvalId: string,
+  seat: SeatRecord,
+): Promise<void> {
+  let body: { decision?: unknown; note?: unknown };
+  try {
+    body = JSON.parse(await readBody(req)) as { decision?: unknown; note?: unknown };
+  } catch (e) {
+    sendResponse(res, 400, { error: "invalid_json", detail: (e as Error).message });
+    return;
+  }
+  const decision = body.decision === "granted" || body.decision === "denied" ? body.decision : null;
+  if (!decision) {
+    sendResponse(res, 400, { error: "invalid_request", detail: "decision must be granted or denied" });
+    return;
+  }
+  const note = typeof body.note === "string" ? body.note.slice(0, 200) : null;
+  const request = approvalRequests.get(approvalId);
+  if (!request) {
+    logLine(`RELAY_APPROVAL_DECISION_REJECTED approval_id=${approvalId} reason=approval_not_found`);
+    sendResponse(res, 404, { error: "approval_not_found", approval_id: approvalId });
+    return;
+  }
+  const actor: ApprovalActor = { seat_id: seat.seat_id, operator_id: seat.operator_id, role: seat.role };
+  const decided = decideApproval(request, actor, decision, note);
+  if (!decided.ok) {
+    const status =
+      decided.code === "self_approval_forbidden" || decided.code === "approver_role_required"
+        ? 403
+        : decided.code === "invalid_decision"
+          ? 400
+          : 409;
+    logLine(
+      `RELAY_APPROVAL_DECISION_REJECTED approval_id=${approvalId} seat_id=${seat.seat_id} ` +
+        `operator=${seat.operator_id} reason=${decided.code}`,
+    );
+    sendResponse(res, status, { error: decided.code, approval_id: approvalId });
+    return;
+  }
+  const device = devices.get(request.device_id);
+  const closedRecord = decided.closedRecords.length > 0 ? decided.closedRecords[decided.closedRecords.length - 1] : null;
+  const params: Record<string, Json> = {
+    approval_id: request.approval_id,
+    approver_id: seat.operator_id,
+    seat_id: seat.seat_id,
+    decision,
+  };
+  if (closedRecord) params["approval_record_id"] = String(closedRecord["approval_id"] ?? "");
+  if (device && device.ws && !device.ws.isClosed) {
+    const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
+    const command = decision === "granted" ? "approval.granted" : "approval.denied";
+    const cid = sendSignedCommand(device, command, "approval", sessionId, params, sessionOptionsHash(params), {
+      operatorId: seat.operator_id,
+      seatId: seat.seat_id,
+    });
+    if (cid) await waitForResult(cid);
+  }
+  logRow({
+    event_type: decision === "granted" ? "approval_granted" : "approval_denied",
+    action: request.action,
+    device_id: request.device_id,
+    campaign_id: request.campaign_id,
+    approval_id: request.approval_id,
+    approver_id: seat.operator_id,
+    seat_id: seat.seat_id,
+    approval_refs: [request.approval_id],
+    signing_key_id: args.keyId,
+    timestamp: nowIso(),
+  });
+  logLine(
+    `RELAY_APPROVAL_${decision === "granted" ? "GRANTED" : "DENIED"} approval_id=${request.approval_id} ` +
+      `approver=${seat.operator_id} approvals=${request.approvals.length} status=${request.status}`,
+  );
+  if (decided.justGranted) {
+    let outcome: CommandResult = {
+      status: "timeout",
+      error_code: "device_not_registered",
+      duration_ms: null,
+      implementation: null,
+      data: null,
+    };
+    if (device && device.ws && !device.ws.isClosed) {
+      const commandParams: Record<string, Json> = { package: request.package };
+      const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
+      const envelope = buildEnvelope({
+        command: request.command,
+        commandFamily: "app_management",
+        deviceId: device.deviceId,
+        campaignId: device.campaignId,
+        sessionId,
+        params: commandParams,
+        optionsHash: inputOptionsHash(commandParams),
+        signingKeyId: args.keyId,
+        commandId: request.command_id,
+        operatorId: request.requested_by,
+        seatId: request.requested_by_seat,
+        approvalRefs: request.approval_refs,
+      });
+      const pending = waitForResult(request.command_id);
+      device.ws.sendText(commandMessage(envelope, relayPrivateKey));
+      logLine(
+        `RELAY_APPROVED_COMMAND_SENT device_id=${device.deviceId} command=${request.command} ` +
+          `command_id=${request.command_id} approval_refs=${request.approval_refs.join(",")} session_id=${sessionId}`,
+      );
+      outcome = await pending;
+      logLine(
+        `RELAY_APPROVED_COMMAND_RESULT device_id=${device.deviceId} command_id=${request.command_id} ` +
+          `status=${outcome.status} error_code=${outcome.error_code ?? ""} implementation=${outcome.implementation ?? ""}`,
+      );
+    }
+    sendResponse(res, 200, {
+      approval_id: request.approval_id,
+      status: request.status,
+      approvals: request.approvals.length,
+      approval_refs: request.approval_refs,
+      command_id: request.command_id,
+      command_status: outcome.status,
+      error_code: outcome.error_code,
+      implementation: outcome.implementation,
+      data: outcome.data,
+    });
+    return;
+  }
+  sendResponse(res, 200, {
+    approval_id: request.approval_id,
+    status: request.status,
+    approvals: request.approvals.length,
+    required_approvals: 2,
+    approval_refs: request.approval_refs,
+  });
+}
+
+/** D66 C negative check (CI only, gated by --test-hooks): sign app.uninstall with no approval_refs. */
+async function handleTestUnapprovedUninstall(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deviceId: string,
+  seat: SeatRecord,
+): Promise<void> {
+  if (!args.testHooks) {
+    sendResponse(res, 404, { error: "not_found" });
+    return;
+  }
+  let body: { package?: unknown };
+  try {
+    body = JSON.parse(await readBody(req)) as { package?: unknown };
+  } catch (e) {
+    sendResponse(res, 400, { error: "invalid_json", detail: (e as Error).message });
+    return;
+  }
+  const pkg = typeof body.package === "string" ? body.package : "";
+  if (!/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(pkg)) {
+    sendResponse(res, 400, { error: "invalid_request", detail: "package must be a valid package name" });
+    return;
+  }
+  const device = devices.get(deviceId);
+  if (!device || !device.ws || device.ws.isClosed) {
+    sendResponse(res, 409, { error: "device_not_registered" });
+    return;
+  }
+  const params: Record<string, Json> = { package: pkg };
+  const commandId = crypto.randomUUID();
+  const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
+  const envelope = buildEnvelope({
+    command: "app.uninstall",
+    commandFamily: "app_management",
+    deviceId: device.deviceId,
+    campaignId: device.campaignId,
+    sessionId,
+    params,
+    optionsHash: inputOptionsHash(params),
+    signingKeyId: args.keyId,
+    commandId,
+    operatorId: seat.operator_id,
+    seatId: seat.seat_id,
+    approvalRefs: [],
+  });
+  const pending = waitForResult(commandId);
+  device.ws.sendText(commandMessage(envelope, relayPrivateKey));
+  logLine(`RELAY_TEST_UNAPPROVED_UNINSTALL device_id=${deviceId} command_id=${commandId} approval_refs=none`);
+  const outcome = await pending;
+  sendResponse(res, 200, {
+    command_id: commandId,
+    status: outcome.status,
+    error_code: outcome.error_code,
+    implementation: outcome.implementation,
   });
 }
 
@@ -1041,7 +1360,8 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
     sendResponse(res, 404, { error: "not_found" });
     return;
   }
-  if (!operatorAuthorized(req)) {
+  const seat = authenticateRequest(req);
+  if (!seat) {
     logLine(`RELAY_OPERATOR_AUTH_REJECTED path=${urlPath}`);
     sendResponse(res, 401, { error: "unauthorized" });
     return;
@@ -1049,6 +1369,8 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
   const commandRoute = /^\/v1\/devices\/([^/]+)\/commands$/.exec(urlPath);
   const sessionOpenRoute = /^\/v1\/devices\/([^/]+)\/sessions$/.exec(urlPath);
   const sessionCloseRoute = /^\/v1\/devices\/([^/]+)\/sessions\/([^/]+)$/.exec(urlPath);
+  const unapprovedTestRoute = /^\/v1\/devices\/([^/]+)\/_test\/unapproved-uninstall$/.exec(urlPath);
+  const approvalDecisionRoute = /^\/v1\/approvals\/([^/]+)\/decisions$/.exec(urlPath);
   if (urlPath === "/v1/devices") {
     if (req.method !== "GET") {
       sendResponse(res, 405, { error: "method_not_allowed" });
@@ -1057,12 +1379,46 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
     sendResponse(res, 200, { devices: deviceList() });
     return;
   }
+  if (urlPath === "/v1/approvals") {
+    if (req.method !== "GET") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    const query = (req.url ?? "").split("?")[1] ?? "";
+    const statusFilter = new URLSearchParams(query).get("status");
+    const list = Array.from(approvalRequests.values())
+      .filter((r) => !statusFilter || r.status === statusFilter)
+      .map((r) => approvalView(r) as unknown as Json)
+      .sort((a, b) =>
+        String((a as Record<string, Json>)["requested_at"]).localeCompare(
+          String((b as Record<string, Json>)["requested_at"]),
+        ),
+      );
+    sendResponse(res, 200, { approvals: list });
+    return;
+  }
+  if (approvalDecisionRoute) {
+    if (req.method !== "POST") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    await handleApprovalDecision(req, res, decodeURIComponent(approvalDecisionRoute[1]), seat);
+    return;
+  }
+  if (unapprovedTestRoute) {
+    if (req.method !== "POST") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    await handleTestUnapprovedUninstall(req, res, decodeURIComponent(unapprovedTestRoute[1]), seat);
+    return;
+  }
   if (commandRoute) {
     if (req.method !== "POST") {
       sendResponse(res, 405, { error: "method_not_allowed" });
       return;
     }
-    await handleCommandRequest(req, res, decodeURIComponent(commandRoute[1]));
+    await handleCommandRequest(req, res, decodeURIComponent(commandRoute[1]), seat);
     return;
   }
   if (sessionOpenRoute) {

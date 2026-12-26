@@ -12,12 +12,17 @@
 //      mapping (mapDeviceToClient) turns them into a CSS point; page.mouse clicks there.
 //      Then assert the on-device counter incremented (`TAPS=1` in a fresh dump).
 //   5. Click End session (session_end), assert the session view is gone.
-//   6. Print `LDAH_CONTROLLER_DRIVER {...}`; exit 0 only when every check passed.
+//   6. D63 Tools panel: state block, searchable app list, last command result.
+//   7. D66: click Uninstall for UNINSTALL_PKG in the Tools panel -> POST app/uninstall ->
+//      202 with an approval request id (pending); the Pending approvals screen lists it
+//      with Approve/Deny. The driver only requests; CI decides with the approver seats.
+//   8. Print `LDAH_CONTROLLER_DRIVER {...}`; exit 0 only when every check passed.
 //
 // Env: WSSW_DIR, WSSW_URL (https://127.0.0.1:8444), LDAH_USER, LDAH_PASS,
 //      RELAY_URL (https://127.0.0.1:8443), OP_TOKEN, DEVICE_ID, TAP_X, TAP_Y,
 //      HOST_ADB (adb binary), HOST_SERIAL (emulator serial), SHOT (png path),
-//      SHOT_END (png path), AFTER_XML (path for the post-tap dump), FRAME_TIMEOUT_MS.
+//      SHOT_END (png path), AFTER_XML (path for the post-tap dump), FRAME_TIMEOUT_MS,
+//      UNINSTALL_PKG (disposable package for the D66 approval request; optional).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -41,6 +46,7 @@ const shot = process.env.SHOT || 'artifacts/controller-page.png';
 const shotEnd = process.env.SHOT_END || 'artifacts/controller-end.png';
 const afterXml = process.env.AFTER_XML || 'artifacts/controller-after.xml';
 const frameTimeoutMs = Number(process.env.FRAME_TIMEOUT_MS || 120000);
+const uninstallPkg = process.env.UNINSTALL_PKG || '';
 
 const result = {
     login: false,
@@ -70,6 +76,13 @@ const result = {
     toolsSearchText: '',
     toolsResultText: '',
     toolsOk: false,
+    // D66 approval request opened from the Tools panel.
+    approvalId: null,
+    approvalStatus: null,
+    approvalHttpStatus: null,
+    approvalResultText: '',
+    approvalsCount: 0,
+    approvalsScreenOk: false,
 };
 
 function dumpTexts() {
@@ -250,6 +263,43 @@ try {
     result.toolsSearchText = ((await page.locator('#appList').innerText()) || '').slice(0, 200);
     result.toolsResultText = ((await page.locator('#toolResult').innerText()) || '').trim();
     await page.locator('#appSearch').fill('');
+
+    // 7. D66: destructive action -> approval request from the Tools panel (202 pending).
+    if (uninstallPkg) {
+        const uninstallBtn = page.locator(
+            `#appList li[data-package="${uninstallPkg}"] button[data-testid="app-uninstall"]`,
+        );
+        await uninstallBtn.scrollIntoViewIfNeeded({ timeout: 15000 });
+        await uninstallBtn.click();
+        await page.waitForFunction(
+            (pkg) => {
+                const t = window.__ldahController.getTools();
+                return !!(t && t.toolResult && t.toolResult.action === 'uninstall' && t.toolResult.args && t.toolResult.args.package === pkg);
+            },
+            uninstallPkg,
+            { timeout: 30000 },
+        );
+        const toolResult = await page.evaluate(() => window.__ldahController.getTools().toolResult);
+        result.approvalId = toolResult.approval_id || null;
+        result.approvalStatus = toolResult.status || null;
+        result.approvalHttpStatus = toolResult.httpStatus || null;
+        result.approvalResultText = ((await page.locator('#toolResult').innerText()) || '').trim();
+        await page.waitForFunction(
+            (id) => {
+                const a = window.__ldahController.getApprovals();
+                return !!(a && Array.isArray(a.approvals) && a.approvals.some((x) => x.approval_id === id));
+            },
+            result.approvalId,
+            { timeout: 15000 },
+        );
+        const approvals = await page.evaluate(() => window.__ldahController.getApprovals().approvals);
+        result.approvalsCount = approvals.length;
+        const listed = approvals.find((a) => a.approval_id === result.approvalId);
+        const rowButtons = await page
+            .locator(`#approvalList li[data-approval-id="${result.approvalId}"] button[data-testid="approval-approve"]`)
+            .count();
+        result.approvalsScreenOk = !!(listed && listed.status === 'pending' && listed.package === uninstallPkg && rowButtons === 1);
+    }
 } catch (err) {
     result.error = err && err.message ? err.message : String(err);
     try {
@@ -279,6 +329,14 @@ const toolsOk =
     result.toolsSearchCount < result.toolsAppsCount &&
     result.toolsSearchText.includes('dev.ldah.harness');
 result.toolsOk = toolsOk;
+const approvalOk =
+    !uninstallPkg ||
+    (result.approvalHttpStatus === 202 &&
+        result.approvalStatus === 'pending' &&
+        typeof result.approvalId === 'string' &&
+        result.approvalId.length > 0 &&
+        result.approvalsScreenOk);
+result.approvalOk = approvalOk;
 const passed =
     result.login &&
     result.deviceListed &&
@@ -289,6 +347,7 @@ const passed =
     result.counterAfter !== null &&
     result.sessionEnded &&
     toolsOk &&
+    approvalOk &&
     !result.error;
 result.passed = passed;
 result.tapCoords = { x: tapX, y: tapY };
