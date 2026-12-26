@@ -93,3 +93,24 @@ gone from `pm list packages` (restored afterwards); revoked seat token `401`; th
 `approval_requested` -> two `approval_granted` -> `command_received`/`command_finished`
 `app.uninstall` with `destructive_action: uninstall_enrolled_app` and the
 `approval_required` `command_rejected` row.
+
+D67/D68 CI result (run 51932378682, commit c8bf5f5; both jobs success, 0 FAIL/WARN lines):
+the relay started with `--test-hooks` (`RELAY_READY ... test_hooks=on`) and the relay without
+it (local smoke) returns `404` for `_test/` routes and logs `test_hooks=off`. Controller
+Release card -> `202` pending release approval `bf3c661b-...`; hold -> `200 campaign_state=hold`
+with `RELAY_CAMPAIGN_HELD` and relay/harness session end reason `campaign_held`; tunnel
+connect during hold denied `campaign_held`; resume -> `200 active` and a new session started.
+Release: seat B `200` pending (no code), seat C `200` granted with a 6-digit code and
+`challenge_id e367c277-...` (10 min expiry); operator approvals view has no code, approver
+view has it; the release code was redacted from `release-approval-c.json` and
+`approvals-approver-view.json` (`release code redacted from artifacts`); the harness log shows
+`LDAH_RELEASE_CHALLENGE ... approval_refs=2`; wrong code typed on the harness Settings screen
+-> `RESULT=wrong code (attempt 1); still enrolled`, `LDAH_RELEASE_CODE_REJECTED reason=wrong_code`;
+correct code -> `RESULT=released`, `LDAH_RELEASE_COMPLETED`, enrollment record deleted
+(`UNENROLLED`), accessibility service disabled, post-release `state.get` denied
+`campaign_released`; ledger verified `release_requested -> release_code_entered wrong_code ->
+release_code_entered success -> campaign_ended reason=release enrollment_removed=true ->
+command_rejected campaign_released` and `hold_campaign -> session_ended -> resume_campaign ->
+session_started` (73 rows, chain OK).
+
+
