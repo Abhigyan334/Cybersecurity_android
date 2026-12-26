@@ -29,6 +29,13 @@ WSSW_PID=""
 WSSW_DEVLIST_OK=0
 WSSW_CAPTURE_OK=0
 WSSW_PS_OK=0
+INPUT_CMD_ID=""
+INPUT_ROUNDTRIP_MS=""
+UI_CHANGED=0
+DENIED_OK=0
+DENIED_DEV_ID=""
+# D59: static operator token for the CI run (never printed).
+OP_TOKEN="$(openssl rand -hex 16)"
 
 say() { echo; echo "=== $* ==="; }
 
@@ -82,7 +89,8 @@ fi
 
 say "relay: start wss relay on 127.0.0.1:$RELAY_PORT (Ed25519 key generated per process)"
 node relay/dist/main.js --host 127.0.0.1 --port "$RELAY_PORT" --cert "$CERT" --key "$KEY" \
-  --log "$RELAY_LOG" --key-id relay-ci-1 --device-port "$DEVICE_PORT" > "$RELAY_STDOUT" 2>&1 &
+  --log "$RELAY_LOG" --key-id relay-ci-1 --device-port "$DEVICE_PORT" \
+  --operator-token "$OP_TOKEN" --command-timeout-ms 15000 > "$RELAY_STDOUT" 2>&1 &
 RELAY_PID=$!
 for _ in $(seq 1 40); do
   grep -q "^RELAY_READY " "$RELAY_STDOUT" 2>/dev/null && break
@@ -296,6 +304,103 @@ else
   WSSW_PID=""
 fi
 
+say "Slice 10 (D59): operator command channel and input tap"
+DEVICE_ID="$(awk '/^RELAY_DEVICE_REGISTERED /{for(i=1;i<=NF;i++) if ($i ~ /^device_id=/) {sub("device_id=","",$i); d=$i}} END{print d}' "$RELAY_STDOUT" 2>/dev/null)"
+echo "relay registered device_id: $DEVICE_ID"
+echo "harness accessibility logcat: $($ADB logcat -d -s LdahAccessibility:I 2>/dev/null | tail -3 | tr '\n' ' ')"
+# Known element first, coordinates never hard-coded: read the bounds centre from a uiautomator dump.
+$ADB shell am start -W -a android.settings.SETTINGS >/dev/null 2>&1 || true
+sleep 3
+$ADB shell uiautomator dump /sdcard/ldah-ui-before.xml >/dev/null 2>&1 || true
+$ADB shell cat /sdcard/ldah-ui-before.xml > artifacts/input-before.xml 2>/dev/null || true
+TARGET="$(python3 tools/relay/ui.py pick artifacts/input-before.xml 2>/dev/null || true)"
+if [ "$TARGET" = "{}" ] || [ -z "$TARGET" ]; then
+  # The Settings list can open scrolled down: swipe once and dump again.
+  $ADB shell input swipe 540 1700 540 500 300 >/dev/null 2>&1 || true
+  sleep 2
+  $ADB shell uiautomator dump /sdcard/ldah-ui-before.xml >/dev/null 2>&1 || true
+  $ADB shell cat /sdcard/ldah-ui-before.xml > artifacts/input-before.xml 2>/dev/null || true
+  TARGET="$(python3 tools/relay/ui.py pick artifacts/input-before.xml 2>/dev/null || true)"
+fi
+echo "tap target from uiautomator dump: $TARGET"
+X="$(printf '%s' "$TARGET" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("x",""))' 2>/dev/null || true)"
+Y="$(printf '%s' "$TARGET" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("y",""))' 2>/dev/null || true)"
+if [ -n "$X" ] && [ -n "$Y" ] && [ -n "$DEVICE_ID" ]; then
+  BODY="{\"family\":\"input\",\"action\":\"tap\",\"args\":{\"x\":$X,\"y\":$Y}}"
+  T0="$(date +%s%3N)"
+  RESP="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST -d "$BODY" \
+    "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/commands" || true)"
+  T1="$(date +%s%3N)"
+  INPUT_ROUNDTRIP_MS="$((T1 - T0))"
+  echo "operator POST input tap response: $RESP"
+  echo "round-trip latency (relay POST -> result): ${INPUT_ROUNDTRIP_MS} ms"
+  printf '%s' "$RESP" > artifacts/input-command.json
+  INPUT_CMD_ID="$(printf '%s' "$RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("command_id",""))' 2>/dev/null || true)"
+  sleep 2
+  $ADB shell uiautomator dump /sdcard/ldah-ui-after.xml >/dev/null 2>&1 || true
+  $ADB shell cat /sdcard/ldah-ui-after.xml > artifacts/input-after.xml 2>/dev/null || true
+  DIFF="$(python3 tools/relay/ui.py diff artifacts/input-before.xml artifacts/input-after.xml 2>/dev/null || true)"
+  echo "screen diff after tap: $DIFF"
+  case "$DIFF" in *'"changed":true'*) UI_CHANGED=1 ;; esac
+else
+  echo "no tap target found in the uiautomator dump (or no registered device_id)"
+fi
+echo "--- harness relay logcat after the input command ---"
+$ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E "LDAH_COMMAND_FINISHED|LDAH_COMMAND_REJECTED|LDAH_SCRCPY" | tail -10 || true
+
+say "Slice 10 (D59): denied case - device in UNENROLLED state (no enrollment record)"
+$ADB shell run-as dev.ldah.harness cat files/enrollment/record.json > artifacts/enrollment-record.json 2>/dev/null || true
+$ADB shell am force-stop dev.ldah.harness
+$ADB shell run-as dev.ldah.harness rm -f files/enrollment/record.json
+sleep 1
+$ADB root >/dev/null 2>&1 || true
+sleep 3
+adb wait-for-device
+$ADB shell am start -n dev.ldah.harness/.relay.RelayDebugActivity >/dev/null 2>&1 || true
+sleep 2
+$ADB unroot >/dev/null 2>&1 || true
+sleep 4
+adb wait-for-device
+for _ in $(seq 1 40); do
+  LAST_REG="$(awk '/^RELAY_DEVICE_REGISTERED /{for(i=1;i<=NF;i++) if ($i ~ /^device_id=/) {sub("device_id=","",$i); d=$i}} END{print d}' "$RELAY_STDOUT" 2>/dev/null)"
+  if [ -n "$LAST_REG" ] && [ "$LAST_REG" != "$DEVICE_ID" ] && grep -q "^RELAY_TUNNEL_PORT device_id=$LAST_REG " "$RELAY_STDOUT" 2>/dev/null; then
+    DENIED_DEV_ID="$LAST_REG"
+    break
+  fi
+  sleep 0.5
+done
+echo "UNENROLLED device_id: $DENIED_DEV_ID"
+echo "guardrails logcat: $($ADB logcat -d -s LdahGuardrails:I 2>/dev/null | tail -2 | tr '\n' ' ')"
+if [ -n "$DENIED_DEV_ID" ]; then
+  TX="${X:-540}"
+  TY="${Y:-960}"
+  DENY_BODY="{\"family\":\"input\",\"action\":\"tap\",\"args\":{\"x\":$TX,\"y\":$TY}}"
+  D0="$(date +%s%3N)"
+  DENY_RESP="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST -d "$DENY_BODY" \
+    "https://127.0.0.1:$RELAY_PORT/v1/devices/$DENIED_DEV_ID/commands" || true)"
+  D1="$(date +%s%3N)"
+  echo "denied POST input tap response: $DENY_RESP"
+  echo "denied round-trip latency (relay POST -> result): $((D1 - D0)) ms"
+  case "$DENY_RESP" in
+    *'"status":"denied"'*'"error_code":"scope_denied"'*) DENIED_OK=1 ;;
+  esac
+fi
+sleep 1
+$ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/relay-ledger.jsonl 2>/dev/null || true
+$ADB logcat -d -s LdahRelay:I 2>/dev/null > artifacts/relay-logcat.txt || true
+VERIFIED=0
+if [ -s artifacts/relay-ledger.jsonl ]; then
+  VERIFY_ARGS=(artifacts/relay-ledger.jsonl --expect-tunnel --relay-log "$RELAY_LOG" --expect-denied)
+  [ -n "$INPUT_CMD_ID" ] && VERIFY_ARGS+=(--expect-command "$INPUT_CMD_ID")
+  if python3 .github/scripts/verify_ledger.py "${VERIFY_ARGS[@]}"; then
+    VERIFIED=1
+  else
+    echo "(ledger after the input commands is missing, unreadable, or failed verification)"
+  fi
+else
+  echo "(ledger after the input commands is missing or unreadable)"
+fi
+
 say "relay stops; harness logs the channel disconnect"
 kill -TERM "$RELAY_PID" 2>/dev/null || true
 for _ in $(seq 1 20); do
@@ -365,6 +470,25 @@ if [ "$WSSW_PS_OK" = "1" ]; then
   echo "RESULT: com.genymobile.scrcpy.Server running as the shell user on the device"
 else
   echo "RESULT: FAIL com.genymobile.scrcpy.Server not seen as the shell user"; OK=0
+fi
+SCRCPY_STARTED="$(grep -c '"event_type":"scrcpy_server_started"' artifacts/relay-ledger.jsonl 2>/dev/null || true)"
+SCRCPY_STOPPED="$(grep -c '"event_type":"scrcpy_server_stopped"' artifacts/relay-ledger.jsonl 2>/dev/null || true)"
+POLL_LINE="$(grep -m1 'LDAH_SCRCPY_POLL' artifacts/relay-logcat.txt 2>/dev/null || true)"
+echo "RESULT: ledger has ${SCRCPY_STARTED:-0} scrcpy_server_started and ${SCRCPY_STOPPED:-0} scrcpy_server_stopped rows (D58); poll: ${POLL_LINE:-none}"
+if [ "${SCRCPY_STARTED:-0}" -ge 1 ] && [ "${SCRCPY_STOPPED:-0}" -ge 1 ]; then
+  echo "RESULT: harness polling observed scrcpy-server start/stop (D58)"
+else
+  echo "RESULT: WARN harness polling emitted no scrcpy-server rows; see relay-logcat.txt LDAH_SCRCPY_POLL (D58)"
+fi
+if [ "$UI_CHANGED" = "1" ] && [ -n "$INPUT_CMD_ID" ]; then
+  echo "RESULT: input tap changed the screen; command_id=$INPUT_CMD_ID round-trip=${INPUT_ROUNDTRIP_MS} ms (D59)"
+else
+  echo "RESULT: FAIL input tap did not change the screen or returned no command_id (D59)"; OK=0
+fi
+if [ "$DENIED_OK" = "1" ]; then
+  echo "RESULT: UNENROLLED device denied the input command with scope_denied and wrote command_rejected (D59)"
+else
+  echo "RESULT: FAIL UNENROLLED denial not observed (D59)"; OK=0
 fi
 
 if [ "$OK" = "1" ]; then

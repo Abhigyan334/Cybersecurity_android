@@ -3,7 +3,12 @@ package dev.ldah.harness.relay
 import android.content.Context
 import android.util.Log
 import dev.ldah.harness.HarnessGuardrails
+import dev.ldah.harness.commands.AccessibilityInput
+import dev.ldah.harness.commands.CommandDispatcher
+import dev.ldah.harness.commands.InputExecutor
+import dev.ldah.harness.commands.ShellInput
 import dev.ldah.harness.enrollment.EnrollmentLoad
+import dev.ldah.harness.persistence.HarnessAccessibilityService
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -46,6 +51,8 @@ object RelayRunner {
                 log("LDAH_RELAY_KEY_LOADED signing_key_id=${config.signingKeyId}")
                 val audit = RelayAudit(guard.ledger, deviceId, guard.campaignId, guard.hostName)
                 val clientRef = AtomicReference<RelayClient?>(null)
+                // D58: poll for scrcpy-server while a tunnel is open.
+                val scrcpyWatcher = ScrcpyServerWatcher(audit = audit, log = log)
                 val tunnel = RelayTunnel(
                     audit = audit,
                     gate = guard.scopeGate,
@@ -53,6 +60,20 @@ object RelayRunner {
                     sendBinary = { bytes -> clientRef.get()?.sendBinary(bytes) },
                     sendText = { text -> clientRef.get()?.sendText(text) },
                     log = log,
+                    scrcpyWatcher = scrcpyWatcher,
+                )
+                // D59: the input family goes through the single command dispatcher (scope gate).
+                val inputExecutor = InputExecutor(
+                    accessibility = { HarnessAccessibilityService.instance?.let { AccessibilityInput(it) } },
+                    shell = ShellInput(),
+                )
+                val dispatcher = CommandDispatcher(
+                    ledger = guard.ledger,
+                    gate = guard.scopeGate,
+                    deviceId = deviceId,
+                    campaignId = guard.campaignId,
+                    actorId = guard.hostName,
+                    executors = InputExecutor.handlers(inputExecutor),
                 )
                 val client = RelayClient(
                     config = config,
@@ -65,6 +86,7 @@ object RelayRunner {
                     ),
                     audit = audit,
                     tunnel = tunnel,
+                    dispatcher = dispatcher,
                     log = log,
                 )
                 clientRef.set(client)

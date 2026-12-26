@@ -272,4 +272,7 @@ jobs:
             artifacts/relay-ledger.jsonl
             artifacts/relay-logcat.txt
             artifacts/relay-cert.pem
+            artifacts/input-before.xml
+            artifacts/input-after.xml
+            artifacts/input-command.json
           if-no-files-found: warn

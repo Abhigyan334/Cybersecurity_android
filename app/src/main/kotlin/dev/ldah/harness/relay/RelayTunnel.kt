@@ -22,6 +22,7 @@ class RelayTunnel(
     private val sendBinary: (ByteArray) -> Unit,
     private val sendText: (String) -> Unit,
     private val log: (String) -> Unit,
+    private val scrcpyWatcher: ScrcpyServerWatcher? = null,
 ) {
     sealed interface OpenResult {
         data class Opened(val sessionId: String) : OpenResult
@@ -74,6 +75,8 @@ class RelayTunnel(
         log("LDAH_TUNNEL_OPENED session=${command.sessionId} device_port=$devicePort")
         audit.tunnelOpened(command, devicePort)
         runCatching { beforePump() }
+        // D58: poll the device's process list while this tunnel is open.
+        runCatching { scrcpyWatcher?.onTunnelOpened(command) }
         Thread({ pumpDeviceToRelay(entry) }, "ldah-tunnel-device").apply { isDaemon = true }.start()
         return OpenResult.Opened(command.sessionId)
     }
@@ -133,6 +136,7 @@ class RelayTunnel(
         val toDevice = entry.bytesToDevice.get()
         val toRelay = entry.bytesToRelay.get()
         log("LDAH_TUNNEL_CLOSED session=${entry.command.sessionId} reason=$reason bytes_to_device=$toDevice bytes_to_relay=$toRelay")
+        runCatching { scrcpyWatcher?.onTunnelClosed(entry.command, reason) }
         runCatching { audit.tunnelClosed(entry.command, reason, toDevice, toRelay) }
             .onFailure { log("LDAH_TUNNEL_CLOSE_AUDIT_FAILED error=${it.javaClass.simpleName}") }
         val message = LinkedHashMap<String, JsonValue>()

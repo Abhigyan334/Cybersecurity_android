@@ -62,6 +62,68 @@ class RelayAudit(
         ),
     )
 
+    /** D28 scrcpy-server options hash: `{args:[...], scrcpy_server_version}` from the observed argv. */
+    fun scrcpyOptionsHash(args: List<String>, version: String): String {
+        val options = JsonValue.Obj(
+            mapOf(
+                "args" to JsonValue.Arr(args.map { JsonValue.Str(it) }),
+                "scrcpy_server_version" to JsonValue.Str(version),
+            ),
+        )
+        val canonical = Rfc8785.toUtf8(options)
+        return MessageDigest.getInstance("SHA-256").digest(canonical).joinToString("") { "%02x".format(it) }
+    }
+
+    /** D58: `scrcpy_server_started` row. One per tunnel session, with the D28 scrcpy options hash. */
+    fun scrcpyServerStarted(
+        command: VerifiedCommand,
+        optionsHash: String,
+        observation: Map<String, JsonValue>,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = command.commandId,
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "scrcpy_server_started",
+            action = "scrcpy.server.start",
+            commandFamily = "screen",
+            actorId = actorId,
+            status = "success",
+            optionsHash = optionsHash,
+            signingKeyId = command.signingKeyId,
+            sessionId = command.sessionId,
+            initiator = INITIATOR_CONTROLLER,
+            indicatorLocation = INDICATOR_CONTROLLER,
+            after = observation,
+        ),
+    )
+
+    /** D58: `scrcpy_server_stopped` row. One per tunnel session, reason `process_gone` or the tunnel close reason. */
+    fun scrcpyServerStopped(
+        command: VerifiedCommand,
+        optionsHash: String,
+        observation: Map<String, JsonValue>,
+        reason: String,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = command.commandId,
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "scrcpy_server_stopped",
+            action = "scrcpy.server.stop",
+            commandFamily = "screen",
+            actorId = actorId,
+            status = "success",
+            reason = reason,
+            optionsHash = optionsHash,
+            signingKeyId = command.signingKeyId,
+            sessionId = command.sessionId,
+            initiator = INITIATOR_CONTROLLER,
+            indicatorLocation = INDICATOR_CONTROLLER,
+            after = observation,
+        ),
+    )
+
     fun tunnelOpened(command: VerifiedCommand, devicePort: Int): JsonValue.Obj = ledger.append(
         AuditRows.build(
             commandId = command.commandId,

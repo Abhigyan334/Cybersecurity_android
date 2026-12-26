@@ -9,22 +9,44 @@ import dev.ldah.harness.scope.ScopeGate
 import java.security.MessageDigest
 import java.util.UUID
 
-/** Result of one command through the dispatcher stub (D52 D). */
+/** Outcome of one executor (input family handler); [implementation] names what ran. */
+data class ExecutionOutcome(
+    val ok: Boolean,
+    val errorCode: String? = null,
+    val implementation: String? = null,
+    val summary: String? = null,
+)
+
+/** One action handler, keyed by the envelope/action name (for example `input.tap`). */
+fun interface CommandHandler {
+    fun handle(args: Map<String, JsonValue>): ExecutionOutcome
+}
+
+/** Result of one command through the dispatcher (D52 D, D59). */
 data class DispatchResult(
     val auditId: String,
     val family: CommandFamily,
     val allowed: Boolean,
     val status: String,
     val errorCode: String?,
+    val durationMs: Long = 0,
+    val implementation: String? = null,
 )
 
 /**
- * D52 D: the single entry point for commands. No real commands exist yet. The dispatcher
- * consults [ScopeGate], writes one ledger row (denied calls included), and returns the
- * result or the denial. Nothing can bypass the gate because this is the only entry point.
+ * D52 D + D59: the single entry point for commands. Every command passes [ScopeGate];
+ * nothing can bypass the gate because this is the only entry point.
  *
- * Arguments are never stored: the row carries the D28 `options_hash` of the argument
- * object only.
+ * Ledger rows (D59):
+ * - denied: one `command_rejected` row (`result.status: denied`, `result.error_code` =
+ *   `scope_denied` / `ledger_chain_broken`);
+ * - allowed: one `command_received` row (`result.status: queued`), then one
+ *   `command_finished` row with `duration_ms`, `result.status` = `success` or `failed`,
+ *   `result.error_code` on failure, and `after_state.implementation` when a handler ran.
+ *
+ * A call with no registered handler is still audited: `command_finished` reports
+ * `failed` / `not_implemented`. Arguments are never stored: rows carry the D28
+ * `options_hash` of the argument object only.
  */
 class CommandDispatcher(
     private val ledger: AuditLedger,
@@ -32,14 +54,23 @@ class CommandDispatcher(
     private val deviceId: String?,
     private val campaignId: String,
     private val actorId: String,
+    private val executors: Map<String, CommandHandler> = emptyMap(),
 ) {
+    /** Copy of this dispatcher with action handlers (used by the relay command path). */
+    fun withExecutors(handlers: Map<String, CommandHandler>): CommandDispatcher =
+        CommandDispatcher(ledger, gate, deviceId, campaignId, actorId, executors + handlers)
+
     fun dispatch(
         family: CommandFamily,
         action: String,
         args: Map<String, JsonValue> = emptyMap(),
         commandId: String = UUID.randomUUID().toString(),
+        signingKeyId: String? = null,
+        sessionId: String? = null,
     ): DispatchResult {
         val optionsHash = optionsHash(args)
+        val initiator = if (sessionId != null) INITIATOR_CONTROLLER else null
+        val indicator = if (sessionId != null) INDICATOR_CONTROLLER else null
         val denial = gate.denialReason(family)
         if (denial != null) {
             val row = ledger.append(
@@ -47,34 +78,88 @@ class CommandDispatcher(
                     commandId = commandId,
                     deviceId = deviceId,
                     campaignId = campaignId,
-                    eventType = "command",
+                    eventType = "command_rejected",
                     action = action,
                     commandFamily = family.wire,
                     actorId = actorId,
                     status = "denied",
                     errorCode = denial,
+                    reason = "scope gate denied $action: $denial",
                     optionsHash = optionsHash,
+                    signingKeyId = signingKeyId,
+                    sessionId = sessionId,
+                    initiator = initiator,
+                    indicatorLocation = indicator,
+                    after = linkedMapOf("command" to JsonValue.Str(action)),
                 ),
             )
             return DispatchResult(auditIdOf(row), family, allowed = false, status = "denied", errorCode = denial)
         }
 
-        // Slice 7 stub: no handler exists yet. The allowed call is audited; nothing runs.
-        val row = ledger.append(
+        ledger.append(
             AuditRows.build(
                 commandId = commandId,
                 deviceId = deviceId,
                 campaignId = campaignId,
-                eventType = "command",
+                eventType = "command_received",
                 action = action,
                 commandFamily = family.wire,
                 actorId = actorId,
-                status = "failed",
-                errorCode = NOT_IMPLEMENTED,
+                status = "queued",
                 optionsHash = optionsHash,
+                signingKeyId = signingKeyId,
+                sessionId = sessionId,
+                initiator = initiator,
+                indicatorLocation = indicator,
+                after = linkedMapOf("command" to JsonValue.Str(action)),
             ),
         )
-        return DispatchResult(auditIdOf(row), family, allowed = true, status = "failed", errorCode = NOT_IMPLEMENTED)
+
+        val startedNs = System.nanoTime()
+        val handler = executors[action]
+        val outcome = when {
+            handler == null -> ExecutionOutcome(false, NOT_IMPLEMENTED, null, "no handler for $action")
+            else -> try {
+                handler.handle(args)
+            } catch (t: Throwable) {
+                ExecutionOutcome(false, EXECUTION_FAILED, null, t.javaClass.simpleName)
+            }
+        }
+        val durationMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+        val status = if (outcome.ok) "success" else "failed"
+        val errorCode = if (outcome.ok) null else (outcome.errorCode ?: EXECUTION_FAILED)
+        val after = LinkedHashMap<String, JsonValue>()
+        outcome.implementation?.let { after["implementation"] = JsonValue.Str(it) }
+        outcome.summary?.let { after["summary"] = JsonValue.Str(it) }
+        val finished = ledger.append(
+            AuditRows.build(
+                commandId = commandId,
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "command_finished",
+                action = action,
+                commandFamily = family.wire,
+                actorId = actorId,
+                status = status,
+                errorCode = errorCode,
+                optionsHash = optionsHash,
+                signingKeyId = signingKeyId,
+                sessionId = sessionId,
+                initiator = initiator,
+                indicatorLocation = indicator,
+                after = if (after.isEmpty()) null else after,
+                extra = mapOf("duration_ms" to JsonValue.Num(durationMs.toDouble())),
+            ),
+        )
+        return DispatchResult(
+            auditId = auditIdOf(finished),
+            family = family,
+            allowed = true,
+            status = status,
+            errorCode = errorCode,
+            durationMs = durationMs,
+            implementation = outcome.implementation,
+        )
     }
 
     /** D28 rule: lowercase hex SHA-256 of the RFC 8785 canonical JSON of the argument object. */
@@ -88,5 +173,8 @@ class CommandDispatcher(
 
     companion object {
         const val NOT_IMPLEMENTED = "not_implemented"
+        const val EXECUTION_FAILED = "execution_failed"
+        const val INITIATOR_CONTROLLER = "controller"
+        const val INDICATOR_CONTROLLER = "controller"
     }
 }

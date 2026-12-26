@@ -13,6 +13,7 @@ Python json.dumps both print without a fraction.
 Usage:
   verify_ledger.py <ledger.jsonl> [--expect-onboarding] [--expect-tunnel]
                    [--relay-log <relay-log.jsonl>]
+                   [--expect-command <command_id>] [--expect-denied]
 
 Exit code 0 only when the chain verifies, and:
   --expect-onboarding  the ledger reads 6 onboarding_step rows, then pairing_attempted,
@@ -21,6 +22,11 @@ Exit code 0 only when the chain verifies, and:
                        adb_tunnel_closed row (same session_id and options_hash, D21, D55 C)
   --relay-log          the relay-side tunnel log has the same opened/closed pair with the
                        same session_id and options_hash ("ledger events on both ends")
+  --expect-command ID  command_received then command_finished for command_id ID: input_automation
+                       family, relay signing key, controller initiator, options_hash, result
+                       success, duration_ms, after_state.implementation (D59)
+  --expect-denied      a command_rejected row for input_automation with result.status denied
+                       and error_code scope_denied (D59 UNENROLLED denial)
 """
 import hashlib
 import json
@@ -163,10 +169,74 @@ def check_relay_log(path, rows):
     )
 
 
+def check_command(rows, command_id):
+    received = [r for r in rows if r.get("event_type") == "command_received" and r.get("command_id") == command_id]
+    finished = [r for r in rows if r.get("event_type") == "command_finished" and r.get("command_id") == command_id]
+    if len(received) != 1:
+        return False, f"expected 1 command_received row for {command_id}, found {len(received)}"
+    if len(finished) != 1:
+        return False, f"expected 1 command_finished row for {command_id}, found {len(finished)}"
+    rec, fin = received[0], finished[0]
+    if rec.get("seq") >= fin.get("seq"):
+        return False, f"command_received seq {rec.get('seq')} is not before command_finished seq {fin.get('seq')}"
+    for row in (rec, fin):
+        label = f"seq {row.get('seq')} {row.get('event_type')}"
+        if row.get("command_family") != "input_automation":
+            return False, f"{label} command_family is {row.get('command_family')!r}, expected input_automation"
+        if not is_hex64(row.get("options_hash")):
+            return False, f"{label} has no 64-hex options_hash"
+        if not isinstance(row.get("signing_key_id"), str) or not row["signing_key_id"]:
+            return False, f"{label} has no signing_key_id"
+        if row.get("initiator") != "controller" or row.get("indicator_location") != "controller":
+            return False, f"{label} initiator/indicator_location must be controller"
+        if not isinstance(row.get("session_id"), str) or not row["session_id"]:
+            return False, f"{label} has no session_id"
+    if rec.get("options_hash") != fin.get("options_hash"):
+        return False, "options_hash differs between command_received and command_finished"
+    if result_status(fin) != "success":
+        return False, f"command_finished result is not success: {fin.get('result')!r}"
+    duration = fin.get("duration_ms")
+    if not isinstance(duration, int) or isinstance(duration, bool) or duration < 0:
+        return False, f"command_finished duration_ms is invalid: {duration!r}"
+    after = fin.get("after_state")
+    if not isinstance(after, dict) or after.get("implementation") not in ("accessibility", "shell"):
+        return False, f"command_finished after_state.implementation is invalid: {after!r}"
+    return True, (
+        f"command {command_id}: {fin.get('action')} received seq {rec.get('seq')} -> finished seq {fin.get('seq')} "
+        f"status=success duration_ms={duration} implementation={after.get('implementation')} "
+        f"options_hash={fin.get('options_hash')}"
+    )
+
+
+def check_denied(rows):
+    denied = [
+        r for r in rows
+        if r.get("event_type") == "command_rejected"
+        and r.get("command_family") == "input_automation"
+        and result_status(r) == "denied"
+        and (r.get("result") or {}).get("error_code") == "scope_denied"
+    ]
+    if not denied:
+        return False, "no command_rejected row for input_automation with scope_denied"
+    row = denied[-1]
+    if not is_hex64(row.get("options_hash")):
+        return False, f"seq {row.get('seq')} command_rejected has no 64-hex options_hash"
+    if not isinstance(row.get("session_id"), str) or not row["session_id"]:
+        return False, f"seq {row.get('seq')} command_rejected has no session_id"
+    if row.get("initiator") != "controller" or row.get("indicator_location") != "controller":
+        return False, f"seq {row.get('seq')} command_rejected initiator/indicator_location must be controller"
+    return True, (
+        f"seq {row.get('seq')} command_rejected action={row.get('action')} error_code=scope_denied "
+        f"options_hash={row.get('options_hash')}"
+    )
+
+
 def main():
     args = sys.argv[1:]
     expect_onboarding = "--expect-onboarding" in args
     expect_tunnel = "--expect-tunnel" in args
+    expect_denied = "--expect-denied" in args
+    expect_commands = []
     relay_log = None
     rest = []
     i = 0
@@ -178,11 +248,18 @@ def main():
             relay_log = args[i + 1]
             i += 2
             continue
+        if args[i] == "--expect-command":
+            if i + 1 >= len(args):
+                print("usage: --expect-command needs a command id")
+                return 2
+            expect_commands.append(args[i + 1])
+            i += 2
+            continue
         if not args[i].startswith("--"):
             rest.append(args[i])
         i += 1
     if not rest:
-        print("usage: verify_ledger.py <ledger.jsonl> [--expect-onboarding] [--expect-tunnel] [--relay-log <path>]")
+        print("usage: verify_ledger.py <ledger.jsonl> [--expect-onboarding] [--expect-tunnel] [--relay-log <path>] [--expect-command <id>] [--expect-denied]")
         return 2
     path = rest[0]
     try:
@@ -223,6 +300,18 @@ def main():
         print(f"relay log: {'OK' if ok4 else 'MISMATCH'} - {msg4}")
         if not ok4:
             print(f"LEDGER VERIFY FAIL: {msg4}")
+            return 1
+    for command_id in expect_commands:
+        ok5, msg5 = check_command(rows, command_id)
+        print(f"command ledger: {'OK' if ok5 else 'MISMATCH'} - {msg5}")
+        if not ok5:
+            print(f"LEDGER VERIFY FAIL: {msg5}")
+            return 1
+    if expect_denied:
+        ok6, msg6 = check_denied(rows)
+        print(f"denied ledger: {'OK' if ok6 else 'MISMATCH'} - {msg6}")
+        if not ok6:
+            print(f"LEDGER VERIFY FAIL: {msg6}")
             return 1
     print("LEDGER VERIFY OK")
     return 0

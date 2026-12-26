@@ -4,6 +4,8 @@ import dev.ldah.harness.audit.AuditRows
 import dev.ldah.harness.audit.JsonParser
 import dev.ldah.harness.audit.JsonValue
 import dev.ldah.harness.audit.Rfc8785
+import dev.ldah.harness.commands.CommandDispatcher
+import dev.ldah.harness.scope.CommandFamily
 import java.io.IOException
 import java.net.SocketTimeoutException
 import javax.net.ssl.SSLSocket
@@ -23,6 +25,7 @@ class RelayClient(
     private val info: RegisterInfo,
     private val audit: RelayAudit,
     private val tunnel: RelayTunnel,
+    private val dispatcher: CommandDispatcher,
     private val log: (String) -> Unit,
 ) {
     data class RegisterInfo(
@@ -213,32 +216,21 @@ class RelayClient(
             }
             is EnvelopeCheck.Valid -> {
                 val command = check.command
-                if (command.optionsHash != audit.optionsHash(config.devicePort)) {
-                    reject(
-                        current, command.commandId, command.sessionId, command.command,
-                        "options_hash_mismatch", "options_hash does not match the tunnel options object",
-                        command.signingKeyId,
-                    )
-                    return
-                }
-                when (command.command) {
-                    "tunnel.open" -> {
-                        // command_result ok goes out before the device pump starts, so the relay
-                        // has marked the tunnel active before any binary frame arrives.
-                        when (val result = tunnel.open(command) {
-                            sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
-                        }) {
-                            is RelayTunnel.OpenResult.Opened -> Unit
-                            is RelayTunnel.OpenResult.Denied -> reject(
+                when {
+                    command.command == "tunnel.open" || command.command == "tunnel.close" -> {
+                        if (command.optionsHash != audit.optionsHash(config.devicePort)) {
+                            reject(
                                 current, command.commandId, command.sessionId, command.command,
-                                result.errorCode, result.reason, command.signingKeyId,
+                                "options_hash_mismatch", "options_hash does not match the tunnel options object",
+                                command.signingKeyId,
                             )
+                            return
                         }
+                        handleTunnelCommand(current, command)
                     }
-                    "tunnel.close" -> {
-                        tunnel.closeFromRelay(command)
-                        sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
-                    }
+                    // D59: the input family is our own command, relay -> harness -> Accessibility / input.
+                    command.command in InputCommandNames || command.command.startsWith("input.") ->
+                        handleInputCommand(current, command)
                     else -> reject(
                         current, command.commandId, command.sessionId, command.command,
                         "unknown_command", "command is not supported by this harness", command.signingKeyId,
@@ -246,6 +238,73 @@ class RelayClient(
                 }
             }
         }
+    }
+
+    private fun handleTunnelCommand(current: Session, command: VerifiedCommand) {
+        when (command.command) {
+            "tunnel.open" -> {
+                // command_result ok goes out before the device pump starts, so the relay
+                // has marked the tunnel active before any binary frame arrives.
+                when (val result = tunnel.open(command) {
+                    sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
+                }) {
+                    is RelayTunnel.OpenResult.Opened -> Unit
+                    is RelayTunnel.OpenResult.Denied -> reject(
+                        current, command.commandId, command.sessionId, command.command,
+                        result.errorCode, result.reason, command.signingKeyId,
+                    )
+                }
+            }
+            "tunnel.close" -> {
+                tunnel.closeFromRelay(command)
+                sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
+            }
+        }
+    }
+
+    /** D59: verified input command -> CommandDispatcher (scope gate) -> result. */
+    private fun handleInputCommand(current: Session, command: VerifiedCommand) {
+        val family = CommandFamily.fromWire(command.commandFamily)
+        if (family != CommandFamily.INPUT_AUTOMATION) {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                "unsupported_family", "command_family must be input_automation for input commands",
+                command.signingKeyId,
+            )
+            return
+        }
+        val args = command.params.fields
+        if (command.optionsHash != dispatcher.optionsHash(args)) {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                "options_hash_mismatch", "options_hash does not match the argument object",
+                command.signingKeyId,
+            )
+            return
+        }
+        val result = dispatcher.dispatch(
+            family = family,
+            action = command.command,
+            args = args,
+            commandId = command.commandId,
+            signingKeyId = command.signingKeyId,
+            sessionId = command.sessionId,
+        )
+        val status = if (result.status == "success") "ok" else result.status
+        log(
+            "LDAH_COMMAND_FINISHED command_id=${command.commandId} command=${command.command} status=$status " +
+                "error_code=${result.errorCode ?: ""} duration_ms=${result.durationMs} " +
+                "implementation=${result.implementation ?: ""}",
+        )
+        sendCommandResult(
+            current,
+            command.commandId,
+            command.sessionId,
+            status,
+            result.errorCode,
+            durationMs = result.durationMs,
+            implementation = result.implementation,
+        )
     }
 
     private fun reject(
@@ -273,6 +332,8 @@ class RelayClient(
         sessionId: String,
         status: String,
         errorCode: String?,
+        durationMs: Long? = null,
+        implementation: String? = null,
     ) {
         val result = LinkedHashMap<String, JsonValue>()
         result["type"] = JsonValue.Str("command_result")
@@ -280,10 +341,13 @@ class RelayClient(
         result["session_id"] = JsonValue.Str(sessionId)
         result["status"] = JsonValue.Str(status)
         result["error_code"] = errorCode?.let { JsonValue.Str(it) } ?: JsonValue.Null
+        result["duration_ms"] = durationMs?.let { JsonValue.Num(it.toDouble()) } ?: JsonValue.Null
+        result["implementation"] = implementation?.let { JsonValue.Str(it) } ?: JsonValue.Null
         runCatching { current.ws.sendText(Rfc8785.canonicalize(JsonValue.Obj(result))) }
     }
 
     companion object {
+        private val InputCommandNames = setOf("input.tap", "input.swipe", "input.key")
         const val PROTOCOL_VERSION = 1
         private const val INITIAL_BACKOFF_MS = 1_000L
         private const val MAX_BACKOFF_MS = 30_000L

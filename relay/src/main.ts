@@ -11,6 +11,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as https from "node:https";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import * as net from "node:net";
 import type { Duplex } from "node:stream";
 import { canonical, type Json } from "./jcs";
@@ -21,6 +22,7 @@ import {
   spkiSha256,
   tunnelOptionsHash,
 } from "./protocol";
+import { INPUT_FAMILY_WIRE, inputOptionsHash, validateInputCommand } from "./commands";
 import { WsConnection } from "./ws";
 
 interface Args {
@@ -32,6 +34,8 @@ interface Args {
   keyId: string;
   devicePort: number;
   heartbeatTimeoutMs: number;
+  operatorToken: string;
+  commandTimeoutMs: number;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -44,6 +48,8 @@ function parseArgs(argv: string[]): Args {
     keyId: "relay-1",
     devicePort: 5555,
     heartbeatTimeoutMs: 15_000,
+    operatorToken: "",
+    commandTimeoutMs: 15_000,
   };
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i];
@@ -79,6 +85,14 @@ function parseArgs(argv: string[]): Args {
         break;
       case "--heartbeat-timeout-ms":
         args.heartbeatTimeoutMs = Number(value);
+        i++;
+        break;
+      case "--operator-token":
+        args.operatorToken = value;
+        i++;
+        break;
+      case "--command-timeout-ms":
+        args.commandTimeoutMs = Number(value);
         i++;
         break;
       default:
@@ -134,6 +148,21 @@ class Device {
 }
 
 const devices = new Map<string, Device>();
+
+// D59: operator commands sent over the HTTPS API and still waiting for the harness result.
+interface CommandResult {
+  status: string;
+  error_code: string | null;
+  duration_ms: number | null;
+  implementation: string | null;
+}
+
+interface PendingCommand {
+  resolve: (result: CommandResult) => void;
+  timer: NodeJS.Timeout;
+}
+
+const pendingCommands = new Map<string, PendingCommand>();
 
 function logLine(line: string): void {
   console.log(line);
@@ -294,10 +323,23 @@ function onDeviceText(device: Device, text: string): void {
     const sessionId = typeof msg["session_id"] === "string" ? (msg["session_id"] as string) : "";
     const status = typeof msg["status"] === "string" ? (msg["status"] as string) : "";
     const errorCode = typeof msg["error_code"] === "string" ? (msg["error_code"] as string) : "";
+    const durationMs = typeof msg["duration_ms"] === "number" ? (msg["duration_ms"] as number) : null;
+    const implementation = typeof msg["implementation"] === "string" ? (msg["implementation"] as string) : null;
     logLine(
       `RELAY_COMMAND_RESULT device_id=${device.deviceId} command_id=${commandId} session_id=${sessionId} ` +
-        `status=${status} error_code=${errorCode}`,
+        `status=${status} error_code=${errorCode} duration_ms=${durationMs ?? ""} implementation=${implementation ?? ""}`,
     );
+    const waiting = pendingCommands.get(commandId);
+    if (waiting) {
+      clearTimeout(waiting.timer);
+      pendingCommands.delete(commandId);
+      waiting.resolve({
+        status,
+        error_code: errorCode || null,
+        duration_ms: durationMs,
+        implementation,
+      });
+    }
     const pending = device.pending;
     if (pending && pending.sessionId === sessionId) {
       if (status === "ok") {
@@ -370,7 +412,14 @@ function registerDevice(
     ws.close(1002);
     return;
   }
-  if (!deviceId || !assetTag || !campaignId || (deviceClass !== "LAB_INFRA" && deviceClass !== "TEST_TARGET")) {
+  // D59: UNENROLLED is accepted so a device without a valid enrollment record still gets
+  // operator commands, which the harness scope gate then denies and audits (scope_denied).
+  if (
+    !deviceId ||
+    !assetTag ||
+    !campaignId ||
+    (deviceClass !== "LAB_INFRA" && deviceClass !== "TEST_TARGET" && deviceClass !== "UNENROLLED")
+  ) {
     sendJson(ws, { type: "register_rejected", error_code: "invalid_register" });
     logLine(`RELAY_REGISTER_REJECTED error=invalid_register device_id=${deviceId}`);
     ws.close(1002);
@@ -413,6 +462,140 @@ function disconnectDevice(device: Device, reason: string): void {
 }
 
 const server = https.createServer({ cert: certPem, key: keyPem });
+
+// D59 A: operator API on the same HTTPS server and certificate.
+// POST /v1/devices/{device_id}/commands  {"family":"input","action":"tap|swipe|key","args":{...}}
+// CI authenticates with the static operator token (--operator-token); seat identity later.
+function sendResponse(res: ServerResponse, status: number, body: Record<string, Json>): void {
+  const text = canonical(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json",
+    "Content-Length": String(Buffer.byteLength(text, "utf8")),
+  });
+  res.end(text);
+}
+
+function operatorAuthorized(req: IncomingMessage): boolean {
+  if (!args.operatorToken) return false;
+  const header = req.headers["authorization"];
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+  const given = header.slice("Bearer ".length);
+  const a = crypto.createHash("sha256").update(given, "utf8").digest();
+  const b = crypto.createHash("sha256").update(args.operatorToken, "utf8").digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function readBody(req: IncomingMessage, limit = 65536): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error("body_too_large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", (e) => reject(e));
+  });
+}
+
+async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const path = (req.url ?? "/").split("?")[0];
+  const route = /^\/v1\/devices\/([^/]+)\/commands$/.exec(path);
+  if (path.startsWith("/v1/")) {
+    if (!operatorAuthorized(req)) {
+      logLine(`RELAY_OPERATOR_AUTH_REJECTED path=${path}`);
+      sendResponse(res, 401, { error: "unauthorized" });
+      return;
+    }
+    if (!route) {
+      sendResponse(res, 404, { error: "not_found" });
+      return;
+    }
+    if (req.method !== "POST") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+  } else {
+    sendResponse(res, 404, { error: "not_found" });
+    return;
+  }
+
+  let parsed: Json;
+  try {
+    const text = await readBody(req);
+    parsed = JSON.parse(text) as Json;
+  } catch (e) {
+    sendResponse(res, 400, { error: "invalid_json", detail: (e as Error).message });
+    return;
+  }
+  const validation = validateInputCommand(parsed);
+  if (!validation.ok) {
+    logLine(`RELAY_OPERATOR_COMMAND_REJECTED error=invalid_request`);
+    sendResponse(res, 400, { error: "invalid_request", detail: validation.error });
+    return;
+  }
+  const deviceId = decodeURIComponent(route[1]);
+  const device = devices.get(deviceId);
+  if (!device || !device.ws || device.ws.isClosed) {
+    logLine(`RELAY_OPERATOR_COMMAND_REJECTED device_id=${deviceId} error=device_not_registered`);
+    sendResponse(res, 409, { error: "device_not_registered" });
+    return;
+  }
+  const commandId = crypto.randomUUID();
+  const sessionId = crypto.randomUUID();
+  const commandName = `input.${validation.action}`;
+  const envelope = buildEnvelope({
+    command: commandName,
+    commandFamily: INPUT_FAMILY_WIRE,
+    deviceId: device.deviceId,
+    campaignId: device.campaignId,
+    sessionId,
+    params: validation.args,
+    optionsHash: inputOptionsHash(validation.args),
+    signingKeyId: args.keyId,
+    commandId,
+  });
+  const result = new Promise<CommandResult>((resolve) => {
+    const timer = setTimeout(() => {
+      pendingCommands.delete(commandId);
+      resolve({ status: "timeout", error_code: "result_timeout", duration_ms: null, implementation: null });
+    }, args.commandTimeoutMs);
+    pendingCommands.set(commandId, { resolve, timer });
+  });
+  device.ws.sendText(commandMessage(envelope, relayPrivateKey));
+  logLine(
+    `RELAY_OPERATOR_COMMAND device_id=${deviceId} command_id=${commandId} session_id=${sessionId} command=${commandName}`,
+  );
+  const outcome = await result;
+  logLine(
+    `RELAY_OPERATOR_RESULT device_id=${deviceId} command_id=${commandId} status=${outcome.status} ` +
+      `error_code=${outcome.error_code ?? ""} duration_ms=${outcome.duration_ms ?? ""} ` +
+      `implementation=${outcome.implementation ?? ""}`,
+  );
+  const statusCode = outcome.status === "timeout" ? 504 : 200;
+  sendResponse(res, statusCode, {
+    command_id: commandId,
+    status: outcome.status,
+    error_code: outcome.error_code,
+    duration_ms: outcome.duration_ms,
+    implementation: outcome.implementation,
+  });
+}
+server.on("request", (req: IncomingMessage, res: ServerResponse) => {
+  handleOperatorRequest(req, res).catch((e) => {
+    logLine(`RELAY_OPERATOR_ERROR ${(e as Error).message}`);
+    try {
+      sendResponse(res, 500, { error: "internal_error" });
+    } catch {
+      // response already sent
+    }
+  });
+});
 server.on("upgrade", (req, socket: Duplex) => {
   const conn: { device: Device | null } = { device: null };
   let registered = false;
