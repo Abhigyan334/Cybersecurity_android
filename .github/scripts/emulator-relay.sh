@@ -396,8 +396,9 @@ if [ -n "$DENIED_DEV_ID" ]; then
   D1="$(date +%s%N)"
   echo "denied POST input tap response: $DENY_RESP"
   echo "denied round-trip latency (relay POST -> result): $(( (D1 - D0) / 1000000 )) ms"
+  # The relay prints canonical JSON (keys sorted: error_code before status), so test separately.
   case "$DENY_RESP" in
-    *'"status":"denied"'*'"error_code":"scope_denied"'*) DENIED_OK=1 ;;
+    *'"status":"denied"'*) case "$DENY_RESP" in *'"error_code":"scope_denied"'*) DENIED_OK=1 ;; esac ;;
   esac
 fi
 sleep 1
