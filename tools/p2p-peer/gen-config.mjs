@@ -42,7 +42,8 @@ const seat = ed25519(); // enrolled controller seat key (signs knock, answer bin
 const harness = ed25519(); // harness identity key (signs the binding on the data channel)
 const rogue = ed25519(); // unenrolled key used only for the unknown-knocker negative case
 const seatSecret = crypto.randomBytes(32);
-const room = base32Lower(crypto.hkdfSync("sha256", seatSecret, Buffer.alloc(32), Buffer.from("ldah/p2p/room/v1"), 16));
+const okm = Buffer.from(crypto.hkdfSync("sha256", seatSecret, Buffer.alloc(32), Buffer.from("ldah/p2p/room/v1"), 16));
+const room = base32Lower(okm);
 const token = "ci-" + crypto.randomBytes(12).toString("hex");
 
 const harnessConfig = {
@@ -71,6 +72,7 @@ const peerConfig = {
   device_id: "emulator-5554",
   campaign_id: "campaign-ci",
 };
+if (room.length !== 26) { console.error("room id length is not 26"); process.exit(1); }
 fs.writeFileSync(harnessOut, JSON.stringify(harnessConfig));
 fs.writeFileSync(peerOut, JSON.stringify(peerConfig));
 fs.chmodSync(peerOut, 0o600);

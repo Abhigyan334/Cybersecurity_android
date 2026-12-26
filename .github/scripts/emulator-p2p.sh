@@ -60,7 +60,14 @@ echo "primary emulator serial: $PRIMARY"
 ADB="adb -s $PRIMARY"
 
 say "p2p: per-run identities and configs (no provider URL, key or token in the repo or APK)"
-node tools/p2p-peer/gen-config.mjs "$HARNESS_CFG" "$PEER_CFG" "ws://10.0.2.2:$PORT/signal" "ws://127.0.0.1:$PORT/signal" "$ARM_MS"
+if ! node tools/p2p-peer/gen-config.mjs "$HARNESS_CFG" "$PEER_CFG" "ws://10.0.2.2:$PORT/signal" "ws://127.0.0.1:$PORT/signal" "$ARM_MS"; then
+  echo "RESULT: FAIL gen-config failed"
+  exit 1
+fi
+if [ ! -s "$HARNESS_CFG" ] || [ ! -s "$PEER_CFG" ]; then
+  echo "RESULT: FAIL gen-config did not write both configs"
+  exit 1
+fi
 TOKEN="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['signalling_token'])" "$HARNESS_CFG")"
 ROOM="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['room'])" "$PEER_CFG")"
 echo "room prefix: ${ROOM:0:8} token len: ${#TOKEN}"
@@ -140,7 +147,7 @@ grep -q '"event":"ws_open","conn":"a"' "$SIG_LOG" && SIGNAL_OPEN_A=1
 grep -q '"event":"ws_open","conn":"b"' "$SIG_LOG" && SIGNAL_OPEN_B=1
 grep -q '"event":"ws_closed","conn":"a"' "$SIG_LOG" && SIGNAL_HARNESS_CLOSED=1
 # D79: the signalling log must contain no SDP, signature, envelope or token text.
-if grep -qiE "sdp|signature|envelope|$TOKEN|v=0" "$SIG_LOG"; then SIGNAL_LEAK=1; fi
+if [ -n "$TOKEN" ] && grep -qiE "sdp|signature|envelope|$TOKEN|v=0" "$SIG_LOG"; then SIGNAL_LEAK=1; fi
 echo "signal_open_a=$SIGNAL_OPEN_A signal_open_b=$SIGNAL_OPEN_B signal_harness_closed=$SIGNAL_HARNESS_CLOSED signal_leak=$SIGNAL_LEAK"
 [ "$SIGNAL_OPEN_A" = "1" ] && [ "$SIGNAL_OPEN_B" = "1" ] && [ "$SIGNAL_HARNESS_CLOSED" = "1" ] || fail "signalling stub did not see both peers or the harness close"
 [ "$SIGNAL_LEAK" = "0" ] || fail "signalling log leaked content (D79)"
