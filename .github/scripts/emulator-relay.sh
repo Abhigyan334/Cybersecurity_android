@@ -1277,13 +1277,14 @@ assert (d.get("data") or {}).get("enrollment_kept") is True, d.get("data")
   # Self-heal is stopped: turning accessibility off stays off (no harness re-enable).
   d71_ledger_count() { # $1 = ledger text -> prints the count (0 when none)
     local n
-    n="$($ADB shell run-as dev.ldah.harness sh -c "grep -c '$1' files/audit/ledger.jsonl" 2>/dev/null | tr -d '\r' | head -n 1 || true)"
+    n="$($ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl 2>/dev/null | grep -c "$1" || true)"
     echo "${n:-0}"
   }
   SELFHEAL_LOGS_BEFORE="$(d71_logcat | grep -c 'LDAH_SELF_HEAL_ACTIVATED' || true)"
   SELFHEAL_ROWS_BEFORE="$(d71_ledger_count self_heal_activated)"
   $ADB shell settings put secure enabled_accessibility_services '' >/dev/null 2>&1 || true
   $ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true
+  A11Y_RIGHT_AFTER="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
   sleep 4
   A11Y_AFTER_DISARM_1="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
   # The system may re-persist the enabled list of a still-bound service once: clear it again.
@@ -1295,7 +1296,7 @@ assert (d.get("data") or {}).get("enrollment_kept") is True, d.get("data")
   A11Y_AFTER_DISARM="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
   SELFHEAL_LOGS_AFTER="$(d71_logcat | grep -c 'LDAH_SELF_HEAL_ACTIVATED' || true)"
   SELFHEAL_ROWS_AFTER="$(d71_ledger_count self_heal_activated)"
-  echo "accessibility after disarm: first=[$A11Y_AFTER_DISARM_1] 8s=[$A11Y_AFTER_DISARM] self_heal_logs=$SELFHEAL_LOGS_BEFORE->$SELFHEAL_LOGS_AFTER rows=$SELFHEAL_ROWS_BEFORE->$SELFHEAL_ROWS_AFTER" | tee -a artifacts/d71-state.txt
+  echo "accessibility after disarm: clear=[$A11Y_RIGHT_AFTER] first=[$A11Y_AFTER_DISARM_1] 8s=[$A11Y_AFTER_DISARM] self_heal_logs=$SELFHEAL_LOGS_BEFORE->$SELFHEAL_LOGS_AFTER rows=$SELFHEAL_ROWS_BEFORE->$SELFHEAL_ROWS_AFTER" | tee -a artifacts/d71-state.txt
   if [ "$SELFHEAL_LOGS_BEFORE" = "$SELFHEAL_LOGS_AFTER" ] && [ "$SELFHEAL_ROWS_BEFORE" = "$SELFHEAL_ROWS_AFTER" ]; then DISARM_SELFHEAL_STOPPED_OK=1; fi
   # With accessibility back on (set by shell), the uninstall guard must NOT arm after disarm.
   $ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService >/dev/null 2>&1 || true
@@ -1634,30 +1635,47 @@ if [ -n "$DEVICE_ID" ]; then
   REMOVE_ADMIN_OUT="$($ADB shell dpm remove-active-admin dev.ldah.harness/.persistence.HarnessDeviceAdminReceiver 2>&1 | tr -d '\r' || true)"
   echo "dpm remove-active-admin: ${REMOVE_ADMIN_OUT:-<no output>}" | tee -a artifacts/d71-state.txt
   printf '%s' "$REMOVE_ADMIN_OUT" > artifacts/d71-admin-removal.txt
-  # Deactivate the admin through the Settings DeviceAdminAdd screen (the user flow: tap
-  # "Deactivate this device admin app"; the harness admin has no disable warning dialog).
-  $ADB root >/dev/null 2>&1 || true
-  sleep 3
-  adb wait-for-device
-  $ADB shell am start -a android.app.action.ADD_DEVICE_ADMIN \
-    --ecn android.app.extra.DEVICE_ADMIN dev.ldah.harness/.persistence.HarnessDeviceAdminReceiver >/dev/null 2>&1 || true
-  sleep 3
-  $ADB shell uiautomator dump /sdcard/ldah-admin.xml >/dev/null 2>&1 || true
-  $ADB pull /sdcard/ldah-admin.xml artifacts/d71-admin-screen.xml >/dev/null 2>&1 || true
-  ADMIN_TAP="$(python3 - <<'PYADMIN' 2>/dev/null || true
-import re
+  # Deactivate the admin through Settings (the user flow). DeviceAdminAdd rejects
+  # FLAG_ACTIVITY_NEW_TASK (am start always sets it), so open the "Device admin apps" list
+  # first and tap the LDAH row; Settings then opens DeviceAdminAdd itself. On that screen tap
+  # "Deactivate this device admin app" (the harness admin has no disable warning dialog).
+  admin_tap_for() { # $1 = xml file, $2 = python regex -> prints "x y" or nothing
+    python3 - "$1" "$2" <<'PYADMIN' 2>/dev/null || true
+import re, sys
 try:
-    xml = open("artifacts/d71-admin-screen.xml", encoding="utf-8", errors="replace").read()
+    xml = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 except OSError:
     xml = ""
-m = re.search(r'resource-id="com\.android\.settings:id/action_button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
-if not m:
-    m = re.search(r'text="[^"]*Deactivate[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+m = re.search(sys.argv[2], xml)
 if m:
     x1, y1, x2, y2 = (int(v) for v in m.groups())
     print((x1 + x2) // 2, (y1 + y2) // 2)
 PYADMIN
-)"
+  }
+  $ADB root >/dev/null 2>&1 || true
+  sleep 3
+  adb wait-for-device
+  $ADB shell am start -a android.settings.DEVICE_ADMIN_SETTINGS >/dev/null 2>&1 || true
+  sleep 3
+  $ADB shell uiautomator dump /sdcard/ldah-admin.xml >/dev/null 2>&1 || true
+  $ADB pull /sdcard/ldah-admin.xml artifacts/d71-admin-list.xml >/dev/null 2>&1 || true
+  ADMIN_ROW_TAP="$(admin_tap_for artifacts/d71-admin-list.xml 'text="LDAH"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')"
+  if [ -z "$ADMIN_ROW_TAP" ]; then
+    ADMIN_ROW_TAP="$(admin_tap_for artifacts/d71-admin-list.xml 'text="[^"]*LDAH[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')"
+  fi
+  if [ -n "$ADMIN_ROW_TAP" ]; then
+    echo "Device admin apps list LDAH row tap: $ADMIN_ROW_TAP" | tee -a artifacts/d71-state.txt
+    $ADB shell input tap $ADMIN_ROW_TAP >/dev/null 2>&1 || true
+  else
+    echo "LDAH row not found in the Device admin apps list dump" | tee -a artifacts/d71-state.txt
+  fi
+  sleep 3
+  $ADB shell uiautomator dump /sdcard/ldah-admin.xml >/dev/null 2>&1 || true
+  $ADB pull /sdcard/ldah-admin.xml artifacts/d71-admin-screen.xml >/dev/null 2>&1 || true
+  ADMIN_TAP="$(admin_tap_for artifacts/d71-admin-screen.xml 'resource-id="com\.android\.settings:id/action_button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')"
+  if [ -z "$ADMIN_TAP" ]; then
+    ADMIN_TAP="$(admin_tap_for artifacts/d71-admin-screen.xml 'text="[^"]*Deactivate[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')"
+  fi
   if [ -n "$ADMIN_TAP" ]; then
     echo "DeviceAdminAdd deactivate tap: $ADMIN_TAP" | tee -a artifacts/d71-state.txt
     $ADB shell input tap $ADMIN_TAP >/dev/null 2>&1 || true
@@ -1669,18 +1687,7 @@ PYADMIN
   if $ADB shell dumpsys device_policy 2>/dev/null | grep -q 'dev.ldah.harness/.persistence.HarnessDeviceAdminReceiver'; then
     $ADB shell uiautomator dump /sdcard/ldah-admin.xml >/dev/null 2>&1 || true
     $ADB pull /sdcard/ldah-admin.xml artifacts/d71-admin-screen.xml >/dev/null 2>&1 || true
-    ADMIN_OK_TAP="$(python3 - <<'PYADMIN2' 2>/dev/null || true
-import re
-try:
-    xml = open("artifacts/d71-admin-screen.xml", encoding="utf-8", errors="replace").read()
-except OSError:
-    xml = ""
-m = re.search(r'resource-id="android:id/button1"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
-if m:
-    x1, y1, x2, y2 = (int(v) for v in m.groups())
-    print((x1 + x2) // 2, (y1 + y2) // 2)
-PYADMIN2
-)"
+    ADMIN_OK_TAP="$(admin_tap_for artifacts/d71-admin-screen.xml 'resource-id="android:id/button1"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')"
     if [ -n "$ADMIN_OK_TAP" ]; then
       echo "DeviceAdminAdd warning dialog OK tap: $ADMIN_OK_TAP" | tee -a artifacts/d71-state.txt
       $ADB shell input tap $ADMIN_OK_TAP >/dev/null 2>&1 || true

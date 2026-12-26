@@ -207,6 +207,19 @@ class DeviceCommandsTest {
     }
 
     @Test
+    fun stateGetRetriesOnceWhenTheShellConnectionCloses() {
+        var calls = 0
+        val flaky = ShellConnection {
+            calls += 1
+            if (calls == 1) null else ShellResult(0, stateOutput)
+        }
+        val out = DeviceExecutor(flaky).stateGet(emptyMap())
+        assertTrue(out.ok)
+        assertEquals(2, calls)
+        assertEquals(87.0, ((out.after ?: emptyMap())["battery_percent"] as JsonValue.Num).value, 0.0)
+    }
+
+    @Test
     fun d66AppUninstallRunsPmUninstallForUserZeroAndRejectsBadArgs() {
         val shell = FakeShell(ShellResult(0, "Success"))
         val out = DeviceExecutor(shell).appUninstall(mapOf("package" to JsonValue.Str("com.android.calculator2")))

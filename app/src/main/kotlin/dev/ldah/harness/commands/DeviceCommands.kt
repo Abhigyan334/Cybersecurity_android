@@ -169,7 +169,14 @@ class DeviceExecutor(private val shell: ShellConnection, private val log: (Strin
 
     fun stateGet(args: Map<String, JsonValue>): ExecutionOutcome {
         if (args.isNotEmpty()) return invalid("state.get takes no arguments")
-        val result = shell.exec(STATE_SCRIPT) ?: return shellUnavailable()
+        // The paired-key ADB shell can close right after an app restart (EOF on the first
+        // command); state.get is read-only, so one retry is safe (D70 queued replay).
+        var result = shell.exec(STATE_SCRIPT)
+        if (result == null) {
+            runCatching { Thread.sleep(SHELL_RETRY_MS) }
+            result = shell.exec(STATE_SCRIPT)
+        }
+        if (result == null) return shellUnavailable()
         if (result.exitCode != 0) return failed("shell_exit_${result.exitCode}")
         val s = DeviceParsers.sections(result.output)
         val battery = s["BATTERY"].orEmpty()
@@ -335,6 +342,7 @@ class DeviceExecutor(private val shell: ShellConnection, private val log: (Strin
 
         const val IMPL_SHELL = "shell"
         const val IMPL_NONE = "none"
+        private const val SHELL_RETRY_MS = 250L
 
         const val STATE_SCRIPT =
             "echo @@BATTERY; dumpsys battery; " +
