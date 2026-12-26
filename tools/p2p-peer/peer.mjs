@@ -486,7 +486,7 @@ async function main() {
           log("control_bad_json");
         }
       };
-      dc.onmessage = (m) => framed.onFrame(new Uint8Array(m.data));
+      dc.onmessage = (m) => framed.onFrame(Buffer.isBuffer(m.data) ? m.data : Buffer.from(m.data));
       dc.onopen = () => {
         clearTimeout(timer);
         log("data_channel_open", { label: dc.label, protocol: dc.protocol });
