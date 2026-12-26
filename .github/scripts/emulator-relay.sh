@@ -967,15 +967,22 @@ import json
 for p in ("artifacts/release-approval-c.json", "artifacts/approvals-approver-view.json"):
     try:
         d = json.load(open(p))
-        for a in d.get("approvals", []):
-            if a.get("release_code"):
-                a["release_code"] = "REDACTED"
+        rows = d.get("approvals")
+        if isinstance(rows, list):
+            for a in rows:
+                if isinstance(a, dict) and a.get("release_code"):
+                    a["release_code"] = "REDACTED"
         if d.get("release_code"):
             d["release_code"] = "REDACTED"
         json.dump(d, open(p, "w"))
     except Exception:
         pass
 PY
+  if grep -q '"release_code":"[0-9]' artifacts/release-approval-c.json artifacts/approvals-approver-view.json 2>/dev/null; then
+    echo "WARN release code redaction failed in artifacts"
+  else
+    echo "release code redacted from artifacts"
+  fi
   for _ in $(seq 1 30); do
     if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q 'LDAH_RELEASE_CHALLENGE'; then break; fi
     sleep 0.5
