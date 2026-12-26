@@ -295,6 +295,56 @@ class RelayAudit(
         )
     }
 
+    /**
+     * D70 A / D24: `command_finished` row for an `app.install` that outlived the process
+     * (self-update): the next process start confirms the installed version and reports it.
+     * Carries package, sha256, version and apk_id in `after_state` (same as the normal row).
+     */
+    fun installRecovered(
+        commandId: String,
+        sessionId: String?,
+        optionsHash: String,
+        signingKeyId: String?,
+        packageName: String,
+        apkId: String,
+        sha256: String,
+        version: String?,
+        ok: Boolean,
+        errorCode: String?,
+        durationMs: Long,
+    ): JsonValue.Obj {
+        val sid = sessionId?.takeIf { it.isNotEmpty() }
+        val after = linkedMapOf<String, JsonValue>(
+            "command" to JsonValue.Str("app.install"),
+            "implementation" to JsonValue.Str("shell"),
+            "package" to JsonValue.Str(packageName),
+            "sha256" to JsonValue.Str(sha256),
+            "apk_id" to JsonValue.Str(apkId),
+            "recovered" to JsonValue.Bool(true),
+        )
+        version?.let { after["version"] = JsonValue.Str(it) }
+        return ledger.append(
+            AuditRows.build(
+                commandId = commandId,
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "command_finished",
+                action = "app.install",
+                commandFamily = "app_management",
+                actorId = actorId,
+                status = if (ok) "success" else "failed",
+                errorCode = if (ok) null else (errorCode ?: "install_failed"),
+                optionsHash = optionsHash.takeIf { it.isNotEmpty() },
+                signingKeyId = signingKeyId,
+                sessionId = sid,
+                initiator = if (sid != null) INITIATOR_CONTROLLER else null,
+                indicatorLocation = if (sid != null) INDICATOR_CONTROLLER else null,
+                after = after,
+                extra = mapOf("duration_ms" to JsonValue.Num(durationMs.toDouble())),
+            ),
+        )
+    }
+
     /** D28 scrcpy-server options hash: `{args:[...], scrcpy_server_version}` from the observed argv. */
     fun scrcpyOptionsHash(args: List<String>, version: String): String {
         val options = JsonValue.Obj(

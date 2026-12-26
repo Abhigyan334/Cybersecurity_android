@@ -105,6 +105,23 @@ RELEASE_DONE_OK=0
 RELEASE_UNENROLLED_OK=0
 RELEASE_DENIED_OK=0
 RELEASE_EFFECTS_OK=0
+# D69: campaign.ends_at automatic end run (second relay run, deadline in the past).
+ENDS_ENROLLED_OK=0
+ENDS_DENIED_OK=0
+ENDS_TUNNEL_OK=0
+ENDS_ROW_OK=0
+ENDS_LEDGER_OK=0
+# D70: APK install/update and offline queue replay.
+APK_ID=""
+APK_SHA=""
+INSTALLED_VERSION=""
+INSTALL_OK=0
+INSTALL_CMD_ID=""
+INSTALL_SHA_MISMATCH_OK=0
+INSTALL_SHA_CMD_ID=""
+QUEUE_OK=0
+QUEUE_REPLAY_OK=0
+QUEUE_CMD_ID=""
 
 say() { echo; echo "=== $* ==="; }
 
@@ -122,6 +139,9 @@ cleanup() {
       kill -0 "$RELAY_PID" 2>/dev/null || break
       sleep 0.25
     done
+  fi
+  if [ -n "${ENDS_PID:-}" ] && kill -0 "$ENDS_PID" 2>/dev/null; then
+    kill -TERM "$ENDS_PID" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
@@ -177,6 +197,8 @@ say "relay: start wss relay on 127.0.0.1:$RELAY_PORT (Ed25519 key generated per 
 node relay/dist/main.js --host 127.0.0.1 --port "$RELAY_PORT" --cert "$CERT" --key "$KEY" \
   --log "$RELAY_LOG" --key-id relay-ci-1 --device-port "$DEVICE_PORT" \
   --seats "$SEATS" --test-hooks --command-timeout-ms 15000 \
+  --install-timeout-ms 180000 --queue-ttl-ms 300000 \
+  --public-url "https://10.0.2.2:$RELAY_PORT" --apk-dir artifacts/apks \
   --wssw-origin "https://127.0.0.1:$WSSW_HTTPS" \
   --adb-bin "$WSSW_ADB" --adb-server-port "$WSSW_ADB_SERVER_PORT" > "$RELAY_STDOUT" 2>&1 &
 RELAY_PID=$!
@@ -909,6 +931,157 @@ if [ -n "$CTL_TUNNEL_PORT" ] && [ -x "$WSSW_ADB" ] && [ -n "$DEVICE_ID" ]; then
   fi
 fi
 
+say "D70 (Slice 15): APK install/update via relay upload + app.install, sha mismatch, offline queue replay"
+APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+if [ -f "$APK_PATH" ] && [ -n "$DEVICE_ID" ]; then
+  # D70 A: controller uploads the debug APK CI just built; the relay stores it (bounded size)
+  # and records sha256. No APK bytes go over the command channel.
+  UPLOAD_CODE="$(curl -sk -o artifacts/apk-upload.json -w '%{http_code}' -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/vnd.android.package-archive' -X POST --data-binary @"$APK_PATH" "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/apk" || true)"
+  echo "APK upload http=$UPLOAD_CODE body=$(cat artifacts/apk-upload.json 2>/dev/null || true)"
+  APK_ID="$(python3 -c 'import json; print(json.load(open("artifacts/apk-upload.json")).get("apk_id") or "")' 2>/dev/null || true)"
+  APK_SHA="$(python3 -c 'import json; print(json.load(open("artifacts/apk-upload.json")).get("sha256") or "")' 2>/dev/null || true)"
+  LOCAL_SHA="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+  echo "APK upload: apk_id=$APK_ID sha256_matches_local=$([ "$APK_SHA" = "$LOCAL_SHA" ] && echo yes || echo no) size=$(stat -c%s "$APK_PATH")"
+  if [ "$UPLOAD_CODE" = "201" ] && [ -n "$APK_ID" ] && [ "$APK_SHA" = "$LOCAL_SHA" ]; then
+    # D70 A / D24 self-update: issue app.install to reinstall the same package. A base APK
+    # update kills the harness process before pm install returns; the next process start
+    # reconciles the pending marker and reports the result (the install POST is answered then).
+    UPDATE_BEFORE="$($ADB shell dumpsys package dev.ldah.harness 2>/dev/null | tr -d '\r' | grep -m1 'lastUpdateTime=' || true)"
+    echo "harness lastUpdateTime before install: $UPDATE_BEFORE"
+    INSTALL_BODY="{\"family\":\"app\",\"action\":\"install\",\"args\":{\"apk_id\":\"$APK_ID\",\"package\":\"dev.ldah.harness\"}}"
+    : > artifacts/apk-install.json
+    ( curl -sk -o artifacts/apk-install.json -w '%{http_code}' -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST -d "$INSTALL_BODY" "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/commands" > artifacts/apk-install-code.txt || true ) &
+    INSTALL_CURL=$!
+    INSTALL_DONE=0
+    for _ in $(seq 1 60); do
+      if [ -s artifacts/apk-install.json ]; then INSTALL_DONE=1; break; fi
+      NOW_UPDATE="$($ADB shell dumpsys package dev.ldah.harness 2>/dev/null | tr -d '\r' | grep -m1 'lastUpdateTime=' || true)"
+      if [ -n "$NOW_UPDATE" ] && [ "$NOW_UPDATE" != "$UPDATE_BEFORE" ]; then
+        sleep 2
+        [ -s artifacts/apk-install.json ] && INSTALL_DONE=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$INSTALL_DONE" != "1" ]; then
+      echo "package updated; starting the harness so it can reconcile the pending install marker"
+      $ADB root >/dev/null 2>&1 || true
+      sleep 3
+      adb wait-for-device
+      $ADB shell am start -n dev.ldah.harness/.relay.RelayDebugActivity >/dev/null 2>&1 || true
+      sleep 2
+      $ADB unroot >/dev/null 2>&1 || true
+      sleep 4
+      adb wait-for-device
+      for _ in $(seq 1 90); do
+        [ -s artifacts/apk-install.json ] && break
+        sleep 1
+      done
+    fi
+    wait "$INSTALL_CURL" 2>/dev/null || true
+    echo "app.install http=$(cat artifacts/apk-install-code.txt 2>/dev/null || true) body=$(cat artifacts/apk-install.json 2>/dev/null || true)"
+    INSTALL_CMD_ID="$(python3 -c 'import json; print(json.load(open("artifacts/apk-install.json")).get("command_id") or "")' 2>/dev/null || true)"
+    # If the process was restarted by the system (no activity), bring the debug activity back.
+    if ! $ADB shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -q 'dev.ldah.harness/.relay.RelayDebugActivity'; then
+      $ADB root >/dev/null 2>&1 || true
+      sleep 3
+      adb wait-for-device
+      $ADB shell am start -n dev.ldah.harness/.relay.RelayDebugActivity >/dev/null 2>&1 || true
+      sleep 2
+      $ADB unroot >/dev/null 2>&1 || true
+      sleep 4
+      adb wait-for-device
+    fi
+    INSTALLED_VERSION="$($ADB shell dumpsys package dev.ldah.harness 2>/dev/null | tr -d '\r' | grep -m1 'versionName=' | sed 's/.*versionName=//' | tr -d ' ' || true)"
+    UPDATE_AFTER="$($ADB shell dumpsys package dev.ldah.harness 2>/dev/null | tr -d '\r' | grep -m1 'lastUpdateTime=' || true)"
+    echo "dumpsys package dev.ldah.harness: version=$INSTALLED_VERSION update_before=[$UPDATE_BEFORE] update_after=[$UPDATE_AFTER]"
+    {
+      echo "installed_version=${INSTALLED_VERSION:-<none>}"
+      echo "lastUpdateTime_before=${UPDATE_BEFORE:-<none>}"
+      echo "lastUpdateTime_after=${UPDATE_AFTER:-<none>}"
+      echo "install_response=$(cat artifacts/apk-install.json 2>/dev/null || true)"
+    } > artifacts/apk-install-state.txt 2>&1 || true
+    if python3 -c '
+import json
+r=json.load(open("artifacts/apk-install.json"))
+d=r.get("data") or {}
+assert r.get("status")=="ok", r
+assert d.get("package")=="dev.ldah.harness", d
+assert isinstance(d.get("version"), str) and d["version"], d
+' 2>/dev/null && [ -n "$INSTALLED_VERSION" ] && [ "$UPDATE_BEFORE" != "$UPDATE_AFTER" ]; then INSTALL_OK=1; fi
+    echo "app.install ok (result + dumpsys version + lastUpdateTime changed): $INSTALL_OK"
+    echo "--- harness logcat after the install ---"
+    $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_INSTALL|LDAH_COMMAND_RESULT_REPLAY' | tail -8 || true
+    # D70 A negative (CI test hook, gated by --test-hooks): signed app.install with a wrong sha256.
+    SHA_TEST="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST -d "{\"apk_id\":\"$APK_ID\",\"package\":\"dev.ldah.harness\"}" "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/_test/install-sha-mismatch" || true)"
+    echo "install sha-mismatch response: $SHA_TEST"
+    printf '%s' "$SHA_TEST" > artifacts/apk-install-sha-mismatch.json
+    INSTALL_SHA_CMD_ID="$(printf '%s' "$SHA_TEST" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("command_id") or "")' 2>/dev/null || true)"
+    if printf '%s' "$SHA_TEST" | python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+assert r.get("status")=="failed", r.get("status")
+assert r.get("error_code")=="install_sha_mismatch", r.get("error_code")
+' 2>/dev/null; then INSTALL_SHA_MISMATCH_OK=1; fi
+    echo "install sha mismatch rejected and audited: $INSTALL_SHA_MISMATCH_OK (command_id=$INSTALL_SHA_CMD_ID)"
+    echo "--- harness logcat after the sha mismatch ---"
+    $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_INSTALL_SHA_MISMATCH' | tail -3 || true
+
+    # D70 B: offline queue. Kill the harness channel, POST state.get -> 202 queued; bring
+    # the channel back -> the relay replays the queue in order and the command executes.
+    $ADB shell am force-stop dev.ldah.harness
+    for _ in $(seq 1 30); do
+      if grep -q "^RELAY_DEVICE_DISCONNECTED device_id=$DEVICE_ID " "$RELAY_STDOUT" 2>/dev/null; then break; fi
+      sleep 0.5
+    done
+    echo "relay saw the harness channel close: $(grep "^RELAY_DEVICE_DISCONNECTED device_id=$DEVICE_ID " "$RELAY_STDOUT" 2>/dev/null | tail -1)"
+    QCODE="$(curl -sk -o artifacts/queue-command.json -w '%{http_code}' -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST -d '{"family":"state","action":"get","args":{}}' "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/commands" || true)"
+    echo "offline state.get http=$QCODE body=$(cat artifacts/queue-command.json 2>/dev/null || true)"
+    QUEUE_CMD_ID="$(python3 -c 'import json; print(json.load(open("artifacts/queue-command.json")).get("command_id") or "")' 2>/dev/null || true)"
+    if [ "$QCODE" = "202" ] && grep -q '"status":"queued"' artifacts/queue-command.json 2>/dev/null && [ -n "$QUEUE_CMD_ID" ]; then QUEUE_OK=1; fi
+    echo "queued with 202: $QUEUE_OK command_id=$QUEUE_CMD_ID"
+    if [ -n "$QUEUE_CMD_ID" ]; then
+      curl -sk -H "Authorization: Bearer $OP_TOKEN" "https://127.0.0.1:$RELAY_PORT/v1/commands/$QUEUE_CMD_ID" -o artifacts/queue-status-queued.json || true
+      echo "command status while offline: $(cat artifacts/queue-status-queued.json 2>/dev/null || true)"
+      $ADB root >/dev/null 2>&1 || true
+      sleep 3
+      adb wait-for-device
+      $ADB shell am start -n dev.ldah.harness/.relay.RelayDebugActivity >/dev/null 2>&1 || true
+      sleep 2
+      $ADB unroot >/dev/null 2>&1 || true
+      sleep 4
+      adb wait-for-device
+      for _ in $(seq 1 60); do
+        if grep -q "RELAY_OPERATOR_RESULT device_id=$DEVICE_ID command_id=$QUEUE_CMD_ID " "$RELAY_STDOUT" 2>/dev/null; then break; fi
+        sleep 1
+      done
+      echo "relay queue replay lines: $(grep -E 'RELAY_QUEUE_REPLAY|RELAY_COMMAND_QUEUED|RELAY_COMMAND_DELIVERED|RELAY_OPERATOR_RESULT' "$RELAY_STDOUT" 2>/dev/null | grep "$QUEUE_CMD_ID\|RELAY_QUEUE_REPLAY" | tail -5 | tr '\n' ' ')"
+      for _ in $(seq 1 30); do
+        curl -sk -H "Authorization: Bearer $OP_TOKEN" "https://127.0.0.1:$RELAY_PORT/v1/commands/$QUEUE_CMD_ID" -o artifacts/queue-status-result.json || true
+        if grep -q '"status":"ok"' artifacts/queue-status-result.json 2>/dev/null; then break; fi
+        sleep 1
+      done
+      echo "command status after replay: $(cat artifacts/queue-status-result.json 2>/dev/null || true)"
+      if grep -q "RELAY_QUEUE_REPLAY device_id=$DEVICE_ID " "$RELAY_STDOUT" 2>/dev/null && \
+         grep -q "RELAY_COMMAND_DELIVERED device_id=$DEVICE_ID command_id=$QUEUE_CMD_ID " "$RELAY_STDOUT" 2>/dev/null && \
+         grep -q "RELAY_OPERATOR_RESULT device_id=$DEVICE_ID command_id=$QUEUE_CMD_ID status=ok " "$RELAY_STDOUT" 2>/dev/null && \
+         grep -q '"status":"ok"' artifacts/queue-status-result.json 2>/dev/null && \
+         python3 -c '
+import json
+rows=[json.loads(l) for l in open("artifacts/relay-log.jsonl") if l.strip()]
+ev={(r.get("event_type"), r.get("command_id")) for r in rows}
+assert ("command_queued", "'"$QUEUE_CMD_ID"'") in ev, "missing command_queued relay row"
+assert ("command_delivered", "'"$QUEUE_CMD_ID"'") in ev, "missing command_delivered relay row"
+' 2>/dev/null; then QUEUE_REPLAY_OK=1; fi
+      echo "offline queue replay ok (relay log rows + ledger command): $QUEUE_REPLAY_OK"
+    fi
+  else
+    echo "APK upload failed; D70 install/queue stages skipped"
+  fi
+else
+  echo "debug APK not found at $APK_PATH; D70 install/queue stages skipped"
+fi
+
 say "D68 (Slice 14): D13 release - two approvals -> 6-digit code -> typed into the harness Settings screen"
 # uiautomator dump helper for the harness Settings screen (D68 B).
 settings_dump() {
@@ -1074,6 +1247,9 @@ if [ -s artifacts/relay-ledger.jsonl ]; then
   [ "$UNAPPROVED_OK" = "1" ] && VERIFY_ARGS+=(--expect-unapproved-rejection)
   [ "$HOLD_OK" = "1" ] && [ "$RESUME_OK" = "1" ] && VERIFY_ARGS+=(--expect-campaign-lifecycle)
   [ "$RELEASE_DONE_OK" = "1" ] && VERIFY_ARGS+=(--expect-release)
+  [ -n "$INSTALL_CMD_ID" ] && [ "$INSTALL_OK" = "1" ] && VERIFY_ARGS+=(--expect-install "$INSTALL_CMD_ID" "dev.ldah.harness")
+  [ -n "$INSTALL_SHA_CMD_ID" ] && [ "$INSTALL_SHA_MISMATCH_OK" = "1" ] && VERIFY_ARGS+=(--expect-install-sha-mismatch "$INSTALL_SHA_CMD_ID")
+  [ -n "$QUEUE_CMD_ID" ] && [ "$QUEUE_REPLAY_OK" = "1" ] && VERIFY_ARGS+=(--expect-queue-replay "$QUEUE_CMD_ID")
   if python3 .github/scripts/verify_ledger.py "${VERIFY_ARGS[@]}"; then
     VERIFIED=1
   else
@@ -1126,6 +1302,93 @@ sleep 2
 echo "--- relay stdout (final) ---"
 cat "$RELAY_STDOUT" 2>/dev/null || true
 $ADB logcat -d -s LdahRelay:I 2>/dev/null > artifacts/relay-logcat.txt || true
+
+say "D69: campaign.ends_at in the past - automatic end path on a second relay run"
+ENDS_CERT=artifacts/ends-cert.pem
+ENDS_KEY=artifacts/ends-key.pem
+ENDS_STDOUT=artifacts/ends-stdout.txt
+ENDS_LOG=artifacts/ends-log.jsonl
+ENDS_AT_PAST="2020-01-01T00:00:00.000Z"
+ENDS_PID=""
+rm -f "$ENDS_STDOUT" "$ENDS_LOG" "$ENDS_CERT" "$ENDS_KEY"
+# Fresh campaign state: restore the enrollment record (the D68 release removed it) and clear
+# the stored campaign phase so this run starts active with a deadline in the past.
+$ADB shell am force-stop dev.ldah.harness
+sleep 1
+$ADB shell "run-as dev.ldah.harness sh -c 'mkdir -p files/enrollment; cat > files/enrollment/record.json'" < artifacts/enrollment-record.json
+$ADB shell run-as dev.ldah.harness rm -f files/campaign/state.json files/campaign/challenge.json
+echo "ends_at run enrollment record: $($ADB shell run-as dev.ldah.harness cat files/enrollment/record.json 2>&1 | tr -d '\r' | cut -c1-120)"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout "$ENDS_KEY" -out "$ENDS_CERT" -days 2 -subj "/CN=ldah-relay-ends-ci" \
+  -addext "subjectAltName=IP:10.0.2.2,IP:127.0.0.1,DNS:localhost" >/dev/null 2>&1
+ENDS_PIN="$(openssl x509 -in "$ENDS_CERT" -pubkey -noout | openssl pkey -pubin -outform der 2>/dev/null | openssl dgst -sha256 -hex | awk '{print $NF}')"
+node relay/dist/main.js --host 127.0.0.1 --port "$RELAY_PORT" --cert "$ENDS_CERT" --key "$ENDS_KEY" \
+  --log "$ENDS_LOG" --key-id relay-ends-1 --device-port "$DEVICE_PORT" \
+  --seats "$SEATS" --command-timeout-ms 15000 --campaign-ends-at "$ENDS_AT_PAST" \
+  --public-url "https://10.0.2.2:$RELAY_PORT" --apk-dir artifacts/apks \
+  --wssw-origin "https://127.0.0.1:$WSSW_HTTPS" \
+  --adb-bin "$WSSW_ADB" --adb-server-port "$WSSW_ADB_SERVER_PORT" > "$ENDS_STDOUT" 2>&1 &
+ENDS_PID=$!
+for _ in $(seq 1 40); do grep -q '^RELAY_READY' "$ENDS_STDOUT" 2>/dev/null && break; sleep 0.25; done
+ENDS_PUBKEY="$(awk '/^RELAY_PUBKEY /{print $2; exit}' "$ENDS_STDOUT")"
+if grep -q '^RELAY_READY' "$ENDS_STDOUT" 2>/dev/null && [ -n "$ENDS_PUBKEY" ]; then
+  ENDS_CONFIG='{"endpoint":"wss://10.0.2.2:'"$RELAY_PORT"'","spki_sha256":"'"$ENDS_PIN"'","relay_public_key":"'"$ENDS_PUBKEY"'","device_port":'"$DEVICE_PORT"',"heartbeat_ms":3000,"signing_key_id":"relay-ends-1"}'
+  printf '%s' "$ENDS_CONFIG" | $ADB shell "run-as dev.ldah.harness sh -c 'cat > files/relay/config.json'"
+  $ADB logcat -c
+  $ADB root >/dev/null 2>&1 || true
+  sleep 3
+  adb wait-for-device
+  $ADB shell am start -n dev.ldah.harness/.relay.RelayDebugActivity >/dev/null 2>&1 || true
+  sleep 2
+  $ADB unroot >/dev/null 2>&1 || true
+  sleep 4
+  adb wait-for-device
+  for _ in $(seq 1 80); do
+    if grep -q "^RELAY_CAMPAIGN_ENDED device_id=$DEVICE_ID " "$ENDS_STDOUT" 2>/dev/null && grep -q "^RELAY_TUNNEL_PORT device_id=$DEVICE_ID " "$ENDS_STDOUT" 2>/dev/null; then break; fi
+    sleep 0.5
+  done
+  echo "relay ends_at startup: $(grep -E '^RELAY_CAMPAIGN_DEADLINE|^RELAY_DEVICE_REGISTERED|^RELAY_CAMPAIGN_ENDED' "$ENDS_STDOUT" 2>/dev/null | tail -3 | tr '\n' ' ')"
+  for _ in $(seq 1 30); do
+    if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q 'LDAH_CAMPAIGN_ENDED reason=campaign_ends_at'; then break; fi
+    sleep 0.5
+  done
+  echo "harness logcat after campaign end: $($ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_CAMPAIGN_ENDED|LDAH_CAMPAIGN_DEADLINE' | tail -3 | tr '\n' ' ')"
+  ENDS_TUNE_PORT="$(awk '/^RELAY_TUNNEL_PORT /{for(i=1;i<=NF;i++) if ($i ~ /^port=/) {sub("port=","",$i); p=$i}} END{print p}' "$ENDS_STDOUT")"
+  # The automatic end blocks families but is not a release: the enrollment record stays.
+  if $ADB shell run-as dev.ldah.harness cat files/enrollment/record.json >/dev/null 2>&1; then ENDS_ENROLLED_OK=1; fi
+  echo "enrollment record kept at campaign ends_at: $ENDS_ENROLLED_OK"
+  ENDS_RESP="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST -d '{"family":"state","action":"get","args":{}}' "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/commands" || true)"
+  echo "post-ends state.get response: $ENDS_RESP"
+  printf '%s' "$ENDS_RESP" > artifacts/ends-denied.json
+  case "$ENDS_RESP" in
+    *'"status":"denied"'*) case "$ENDS_RESP" in *'"error_code":"campaign_ended"'*) ENDS_DENIED_OK=1 ;; esac ;;
+  esac
+  if [ -n "$ENDS_TUNE_PORT" ] && [ -x "$WSSW_ADB" ]; then
+    ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" connect "127.0.0.1:$ENDS_TUNE_PORT" >/dev/null 2>&1 || true
+    for _ in $(seq 1 30); do
+      if grep -q '^RELAY_TUNNEL_DENIED .*error_code=campaign_ended' "$ENDS_STDOUT" 2>/dev/null; then break; fi
+      sleep 0.5
+    done
+    if grep -q '^RELAY_TUNNEL_DENIED .*error_code=campaign_ended' "$ENDS_STDOUT" 2>/dev/null; then ENDS_TUNNEL_OK=1; fi
+    echo "tunnel open denied at campaign end: $ENDS_TUNNEL_OK ($(grep '^RELAY_TUNNEL_DENIED ' "$ENDS_STDOUT" 2>/dev/null | tail -1))"
+    ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" disconnect "127.0.0.1:$ENDS_TUNE_PORT" >/dev/null 2>&1 || true
+    sleep 1
+  fi
+  if grep -q '"event_type":"campaign_ended".*"reason":"campaign_ends_at"' "$ENDS_LOG" 2>/dev/null; then ENDS_ROW_OK=1; fi
+  echo "relay log campaign_ended row reason=campaign_ends_at: $ENDS_ROW_OK"
+  $ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/relay-ledger.jsonl 2>/dev/null || true
+  if [ -s artifacts/relay-ledger.jsonl ] && python3 .github/scripts/verify_ledger.py artifacts/relay-ledger.jsonl --expect-campaign-end; then
+    ENDS_LEDGER_OK=1
+  else
+    echo "(D69 ledger verification failed)"
+  fi
+  echo "D69 checks: enrolled=$ENDS_ENROLLED_OK denied=$ENDS_DENIED_OK tunnel=$ENDS_TUNNEL_OK row=$ENDS_ROW_OK ledger=$ENDS_LEDGER_OK"
+  kill -TERM "$ENDS_PID" 2>/dev/null || true
+  for _ in $(seq 1 20); do kill -0 "$ENDS_PID" 2>/dev/null || break; sleep 0.25; done
+  ENDS_PID=""
+else
+  echo "D69 relay did not start:"; cat "$ENDS_STDOUT" 2>/dev/null || true
+fi
 
 say "result checks"
 OK=1
@@ -1268,6 +1531,32 @@ if [ "$RELEASE_EFFECTS_OK" = "1" ]; then
   echo "RESULT: release effects: harness accessibility service disabled after release (see artifacts/release-state.txt) (D68)"
 else
   echo "RESULT: WARN release effects check did not observe the accessibility service disabled (D68; see artifacts/release-state.txt)"
+fi
+if [ "$INSTALL_OK" = "1" ]; then
+  echo "RESULT: app.install via relay API reinstalled dev.ldah.harness from the uploaded debug APK (sha256=$APK_SHA, version=$INSTALLED_VERSION, command_id=$INSTALL_CMD_ID, dumpsys lastUpdateTime changed) (D70)"
+else
+  echo "RESULT: FAIL app.install did not reinstall dev.ldah.harness from the uploaded APK (D70)"; OK=0
+fi
+if [ "$INSTALL_SHA_MISMATCH_OK" = "1" ]; then
+  echo "RESULT: app.install with a wrong sha256 was rejected and audited (install_sha_mismatch, command_id=$INSTALL_SHA_CMD_ID) (D70)"
+else
+  echo "RESULT: FAIL sha-mismatch app.install was not rejected with install_sha_mismatch (D70)"; OK=0
+fi
+if [ "$QUEUE_OK" = "1" ] && [ "$QUEUE_REPLAY_OK" = "1" ]; then
+  echo "RESULT: offline queue: state.get while the harness channel was down -> 202 queued (command_id=$QUEUE_CMD_ID); replayed on reconnect, executed, status queued -> delivered -> ok; relay log rows command_queued/command_delivered (D70)"
+else
+  echo "RESULT: FAIL offline queue/replay (queued=$QUEUE_OK replay=$QUEUE_REPLAY_OK) (D70)"; OK=0
+fi
+if [ "$ENDS_ENROLLED_OK" = "1" ] && [ "$ENDS_DENIED_OK" = "1" ] && [ "$ENDS_TUNNEL_OK" = "1" ] && [ "$ENDS_ROW_OK" = "1" ] && [ "$ENDS_LEDGER_OK" = "1" ]; then
+  echo "RESULT: campaign.ends_at in the past: automatic end ran for real (campaign_ended row, tunnel and state.get denied campaign_ended, enrollment kept, ledger verified) (D69)"
+else
+  echo "RESULT: FAIL campaign.ends_at run (enrolled=$ENDS_ENROLLED_OK denied=$ENDS_DENIED_OK tunnel=$ENDS_TUNNEL_OK row=$ENDS_ROW_OK ledger=$ENDS_LEDGER_OK) (D69)"; OK=0
+fi
+NUMERIC_CODES="$(grep -rlE '"release_code":"[0-9]' artifacts/ 2>/dev/null | wc -l | tr -d ' ')"
+if [ "${NUMERIC_CODES:-0}" = "0" ]; then
+  echo "RESULT: 0 numeric release codes across artifacts (D68/D69 acceptance)"
+else
+  echo "RESULT: FAIL ${NUMERIC_CODES:-?} artifact file(s) contain a numeric release code (D68/D69 acceptance): $(grep -rlE '"release_code":"[0-9]' artifacts/ 2>/dev/null | tr '\n' ' ')"; OK=0
 fi
 echo "RESULT: backgrounded 45 s: disconnect_count ${BG_DISC_BEFORE:-?} -> ${BG_DISC_AFTER:-?} (D62; artifacts/relay-background.txt)"
 if [ "$UI_CHANGED" = "1" ] && [ -n "$INPUT_CMD_ID" ]; then

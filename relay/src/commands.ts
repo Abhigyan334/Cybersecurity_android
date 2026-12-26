@@ -93,6 +93,8 @@ export interface OperatorPlan {
   args: JsonObject;
   // D66: set for a D8 destructive action; the relay opens an approval request instead of sending it.
   destructive?: string;
+  // D70 A: app.install. The relay expands apk_id into sha256, size and a download URL before signing.
+  install?: { apk_id: string; package: string };
 }
 
 export type OperatorValidation =
@@ -103,6 +105,7 @@ const PACKAGE_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
 const PERMISSION_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
 const APP_ACTIONS = ["force-stop", "clear-data", "enable", "disable"];
 const PERM_ACTIONS = ["grant", "revoke"];
+const APK_ID_RE = /^[a-zA-Z0-9-]{8,64}$/;
 
 export function validateOperatorCommand(body: Json): OperatorValidation {
   if (!isObject(body)) return { ok: false, error: "body must be a JSON object" };
@@ -127,6 +130,29 @@ export function validateOperatorCommand(body: Json): OperatorValidation {
     if (action === "list") {
       if (!exactKeys(rawArgs, [])) return { ok: false, error: "app.list args must be empty" };
       return { ok: true, plan: { command: "app.list", wireFamily: "app_management", args: {} } };
+    }
+    if (action === "install") {
+      // D70 A: APK install/update. Not a D8 destructive action: operator role, no approval.
+      if (!exactKeys(rawArgs, ["apk_id", "package"])) {
+        return { ok: false, error: "app.install args must be exactly apk_id, package" };
+      }
+      const apkId = rawArgs["apk_id"];
+      const pkg = rawArgs["package"];
+      if (typeof apkId !== "string" || !APK_ID_RE.test(apkId)) {
+        return { ok: false, error: "apk_id must be a valid uploaded APK id" };
+      }
+      if (typeof pkg !== "string" || !PACKAGE_RE.test(pkg)) {
+        return { ok: false, error: "package must be a valid package name" };
+      }
+      return {
+        ok: true,
+        plan: {
+          command: "app.install",
+          wireFamily: "app_management",
+          args: { apk_id: apkId, package: pkg },
+          install: { apk_id: apkId, package: pkg },
+        },
+      };
     }
     if (action === "uninstall") {
       // D66: D8 destructive action; needs two approvals before the relay signs it.
@@ -159,7 +185,7 @@ export function validateOperatorCommand(body: Json): OperatorValidation {
       }
       return { ok: true, plan: { command: "app.action", wireFamily: "app_management", args: { package: pkg, action: act } } };
     }
-    return { ok: false, error: "app action must be list, action or uninstall" };
+    return { ok: false, error: "app action must be list, action, install or uninstall" };
   }
   if (family === "perm") {
     if (action !== "action") return { ok: false, error: "perm action must be action" };

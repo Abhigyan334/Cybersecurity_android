@@ -6,6 +6,7 @@ import com.flyfishxu.kadb.cert.KadbCert
 import com.flyfishxu.kadb.cert.KadbCertPolicy
 import dev.ldah.harness.pairing.AssetIdentity
 import dev.ldah.harness.pairing.SealedKeyStore
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One shell call result: exit code and combined output. */
@@ -27,7 +28,7 @@ class KadbShell(
     private val asset: String,
     private val port: Int,
     private val log: (String) -> Unit = {},
-) : ShellConnection {
+) : ShellConnection, ShellTransfer {
     private val configured = AtomicBoolean(false)
 
     override fun exec(command: String): ShellResult? = runCatching {
@@ -39,6 +40,19 @@ class KadbShell(
     }.getOrElse { t ->
         log("LDAH_SHELL_FAILED error=${t.javaClass.simpleName} verb=${command.split(' ').take(2).joinToString(" ")}")
         null
+    }
+
+    /**
+     * D70 A: push a verified APK to a path the UID-2000 shell can read (/data/local/tmp),
+     * over the same paired-key ADB connection. Returns false on any failure.
+     */
+    override fun push(file: File, remotePath: String): Boolean = runCatching {
+        ensureIdentity()
+        Kadb.create("127.0.0.1", port).use { kadb -> kadb.push(file, remotePath) }
+        true
+    }.getOrElse { t ->
+        log("LDAH_SHELL_PUSH_FAILED error=${t.javaClass.simpleName}")
+        false
     }
 
     private fun ensureIdentity() {

@@ -11,13 +11,19 @@ import dev.ldah.harness.campaign.CampaignStore
 import dev.ldah.harness.campaign.ReleaseChallengeStore
 import dev.ldah.harness.campaign.ReleaseRuntime
 import dev.ldah.harness.commands.AccessibilityInput
+import dev.ldah.harness.commands.AppInstaller
+import dev.ldah.harness.commands.ArchiveInfo
 import dev.ldah.harness.commands.CommandDispatcher
+import dev.ldah.harness.commands.ContextCommandHandler
 import dev.ldah.harness.commands.DeviceExecutor
+import dev.ldah.harness.commands.HttpsApkDownloader
 import dev.ldah.harness.commands.InputExecutor
 import dev.ldah.harness.commands.KadbShell
 import dev.ldah.harness.commands.KadbShellInput
+import dev.ldah.harness.commands.PendingInstallStore
 import dev.ldah.harness.enrollment.EnrollmentLoad
 import dev.ldah.harness.persistence.HarnessAccessibilityService
+import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -79,6 +85,18 @@ object RelayRunner {
                     shell = KadbShellInput(shell, log),
                 )
                 val deviceExecutor = DeviceExecutor(shell, log)
+                // D70 A: app.install downloads the APK over HTTPS (pinned relay), verifies sha256,
+                // runs pm install -r through the UID-2000 shell and recovers after a self-update.
+                val pendingInstall = PendingInstallStore(PendingInstallStore.file(app))
+                val installer = AppInstaller(
+                    tempDir = File(app.cacheDir, "install"),
+                    download = { url, dest, maxBytes -> HttpsApkDownloader.download(config, url, dest, maxBytes) },
+                    archiveInfo = { file -> archiveInfo(app, file) },
+                    transfer = shell,
+                    shell = shell,
+                    pending = pendingInstall,
+                    log = log,
+                )
                 val dispatcher = CommandDispatcher(
                     ledger = guard.ledger,
                     gate = guard.scopeGate,
@@ -86,7 +104,42 @@ object RelayRunner {
                     campaignId = guard.campaignId,
                     actorId = guard.hostName,
                     executors = InputExecutor.handlers(inputExecutor) + DeviceExecutor.handlers(deviceExecutor),
+                    contextExecutors = mapOf(
+                        AppInstaller.ACTION_APP_INSTALL to ContextCommandHandler { args, ctx ->
+                            installer.install(args, ctx.commandId, ctx.sessionId, ctx.optionsHash, ctx.signingKeyId)
+                        },
+                    ),
                 )
+                // D70 A / D24: a pending self-update marker (process killed by pm install -r of
+                // its own package) is reconciled here and reported after registration.
+                val recoveredResults = ArrayList<RecoveredResult>()
+                val recovered = runCatching { installer.recoverPending() }.getOrNull()
+                if (recovered != null) {
+                    audit.installRecovered(
+                        commandId = recovered.marker.commandId,
+                        sessionId = recovered.marker.sessionId,
+                        optionsHash = recovered.marker.optionsHash,
+                        signingKeyId = recovered.marker.signingKeyId,
+                        packageName = recovered.marker.packageName,
+                        apkId = recovered.marker.apkId,
+                        sha256 = recovered.marker.sha256,
+                        version = recovered.installedVersion,
+                        ok = recovered.ok,
+                        errorCode = recovered.errorCode,
+                        durationMs = recovered.durationMs,
+                    )
+                    recoveredResults.add(
+                        RecoveredResult(
+                            commandId = recovered.marker.commandId,
+                            sessionId = recovered.marker.sessionId,
+                            status = if (recovered.ok) "ok" else "failed",
+                            errorCode = recovered.errorCode,
+                            durationMs = recovered.durationMs,
+                            implementation = AppInstaller.IMPL_SHELL,
+                            data = recovered.data,
+                        ),
+                    )
+                }
                 // D61: report the display size so the controller can map a touch on the video to device pixels.
                 val display = displaySize(app)
                 log("LDAH_DISPLAY width=${display.first} height=${display.second}")
@@ -128,6 +181,7 @@ object RelayRunner {
                     sessionGate = { guard.scopeGate.relayTunnelDenial() },
                     log = log,
                     campaignHooks = campaignHooks,
+                    recoveredResults = recoveredResults,
                 )
                 clientRef.set(client)
                 log("LDAH_RELAY_START device_id=$deviceId asset_tag=${guard.asset} device_class=$deviceClass campaign=${guard.campaignId}")
@@ -136,6 +190,15 @@ object RelayRunner {
                 log("LDAH_RELAY_FAIL error=${t.javaClass.simpleName} detail=${t.message ?: ""}")
             }
         }, "ldah-relay").start()
+    }
+
+    /** D70 A: package name and version of an APK archive in app-private storage. */
+    private fun archiveInfo(context: Context, file: File): ArchiveInfo? {
+        val info = runCatching { context.packageManager.getPackageArchiveInfo(file.absolutePath, 0) }
+            .getOrNull() ?: return null
+        val pkg = info.packageName ?: return null
+        val version = info.versionName?.takeIf { it.isNotBlank() } ?: info.longVersionCode.toString()
+        return ArchiveInfo(pkg, version)
     }
 
     /** Current display size in pixels (portrait or landscape as reported now). */

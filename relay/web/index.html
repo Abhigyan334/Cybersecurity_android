@@ -35,6 +35,11 @@
       <input id="appSearch" type="search" placeholder="Search apps" data-testid="app-search" autocomplete="off">
       <button id="appsBtn" type="button" data-testid="apps-refresh">Load apps</button>
     </div>
+    <div class="tool-row">
+      <input id="apkFile" type="file" accept=".apk,application/vnd.android.package-archive" data-testid="apk-file">
+      <input id="apkPackage" type="text" value="dev.ldah.harness" placeholder="package name" data-testid="apk-package" autocomplete="off" spellcheck="false">
+      <button id="installBtn" type="button" data-testid="apk-install">Install APK</button>
+    </div>
     <div id="toolResult" data-testid="tool-result" class="tool-result"></div>
     <ul id="appList" data-testid="app-list" class="app-list"></ul>
   </section>

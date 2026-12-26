@@ -25,6 +25,7 @@ import {
   tunnelOptionsHash,
 } from "./protocol";
 import { inputOptionsHash, validateOperatorCommand } from "./commands";
+import { CommandQueue, type QueuedCommand } from "./queue";
 import { authenticateSeat, loadSeats, type SeatRecord } from "./seats";
 import {
   approvalView,
@@ -68,6 +69,13 @@ interface Args {
   // D61: ADB binary (ws-scrcpy-web's bundled adb) used to observe scrcpy-server on the device.
   adbBin: string;
   adbServerPort: number;
+  // D70 A: APK storage (bounded size), relay public URL as seen by devices, install timeout.
+  apkDir: string;
+  apkMaxBytes: number;
+  publicUrl: string;
+  installTimeoutMs: number;
+  // D70 B: offline command queue TTL.
+  queueTtlMs: number;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -87,6 +95,11 @@ function parseArgs(argv: string[]): Args {
     wsswOrigin: "",
     adbBin: "",
     adbServerPort: 0,
+    apkDir: "apks",
+    apkMaxBytes: 64 * 1024 * 1024,
+    publicUrl: "",
+    installTimeoutMs: 90_000,
+    queueTtlMs: 300_000,
   };
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i];
@@ -156,6 +169,37 @@ function parseArgs(argv: string[]): Args {
         args.adbServerPort = Number(value);
         i++;
         break;
+      case "--apk-dir":
+        if (typeof value !== "string" || value.startsWith("--")) throw new Error("--apk-dir needs a directory path");
+        args.apkDir = value;
+        i++;
+        break;
+      case "--apk-max-bytes": {
+        const n = Number(value);
+        if (!Number.isInteger(n) || n <= 0) throw new Error("--apk-max-bytes must be a positive integer");
+        args.apkMaxBytes = n;
+        i++;
+        break;
+      }
+      case "--public-url":
+        if (typeof value !== "string" || !value.startsWith("https://")) throw new Error("--public-url must be an https:// URL");
+        args.publicUrl = value;
+        i++;
+        break;
+      case "--install-timeout-ms": {
+        const n = Number(value);
+        if (!Number.isFinite(n) || n <= 0) throw new Error("--install-timeout-ms must be a positive number of ms");
+        args.installTimeoutMs = n;
+        i++;
+        break;
+      }
+      case "--queue-ttl-ms": {
+        const n = Number(value);
+        if (!Number.isFinite(n) || n <= 0) throw new Error("--queue-ttl-ms must be a positive number of ms");
+        args.queueTtlMs = n;
+        i++;
+        break;
+      }
       default:
         throw new Error(`unknown argument: ${name}`);
     }
@@ -240,6 +284,87 @@ function currentSeats(): SeatRecord[] {
 
 // D66: pending and closed approval requests (in memory; events are written to the relay log).
 const approvalRequests = new Map<string, ApprovalRequest>();
+
+// D70 A: uploaded APKs stored on disk (bounded size) with sha256 and a one-time download token.
+interface ApkRecord {
+  apk_id: string;
+  device_id: string;
+  sha256: string;
+  size: number;
+  download_token: string;
+  uploaded_at: string;
+  uploaded_by: string;
+}
+const apkStore = new Map<string, ApkRecord>();
+
+// D70 B: per-device offline command queue and command status records (queued -> delivered -> result).
+const commandQueue = new CommandQueue(args.queueTtlMs);
+const flushingDevices = new Set<string>();
+
+interface CommandStatusRecord {
+  command_id: string;
+  device_id: string;
+  command: string;
+  seat_id: string;
+  operator_id: string;
+  status: string;
+  error_code: string | null;
+  queued: boolean;
+  queued_at: string | null;
+  delivered_at: string | null;
+  completed_at: string | null;
+  expires_at: string | null;
+  duration_ms: number | null;
+  implementation: string | null;
+}
+const commandStatuses = new Map<string, CommandStatusRecord>();
+
+function statusJson(rec: CommandStatusRecord): Record<string, Json> {
+  return {
+    command_id: rec.command_id,
+    device_id: rec.device_id,
+    command: rec.command,
+    seat_id: rec.seat_id,
+    operator_id: rec.operator_id,
+    status: rec.status,
+    error_code: rec.error_code,
+    queued: rec.queued,
+    queued_at: rec.queued_at,
+    delivered_at: rec.delivered_at,
+    completed_at: rec.completed_at,
+    expires_at: rec.expires_at,
+    duration_ms: rec.duration_ms,
+    implementation: rec.implementation,
+  };
+}
+
+function markDelivered(commandId: string, atMs = Date.now()): void {
+  const rec = commandStatuses.get(commandId);
+  if (!rec) return;
+  rec.status = "delivered";
+  rec.delivered_at = new Date(atMs).toISOString();
+}
+
+function markResult(commandId: string, outcome: CommandResult, queued: boolean): void {
+  const rec = commandStatuses.get(commandId);
+  if (!rec) return;
+  rec.status = outcome.status;
+  rec.error_code = outcome.error_code;
+  rec.completed_at = nowIso();
+  rec.duration_ms = outcome.duration_ms;
+  rec.implementation = outcome.implementation;
+  rec.queued = queued;
+}
+
+function timeoutForCommand(command: string): number {
+  return command === "app.install" ? args.installTimeoutMs : args.commandTimeoutMs;
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const da = crypto.createHash("sha256").update(a, "utf8").digest();
+  const db = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(da, db);
+}
 
 // D59: operator commands sent over the HTTPS API and still waiting for the harness result.
 interface CommandResult {
@@ -355,12 +480,12 @@ function sendSignedCommand(
   return commandId;
 }
 
-function waitForResult(commandId: string): Promise<CommandResult> {
+function waitForResult(commandId: string, timeoutMs: number = args.commandTimeoutMs): Promise<CommandResult> {
   return new Promise<CommandResult>((resolve) => {
     const timer = setTimeout(() => {
       pendingCommands.delete(commandId);
       resolve({ status: "timeout", error_code: "result_timeout", duration_ms: null, implementation: null, data: null });
-    }, args.commandTimeoutMs);
+    }, timeoutMs);
     pendingCommands.set(commandId, { resolve, timer });
   });
 }
@@ -793,6 +918,12 @@ function registerDevice(
     campaign_ends_at: args.campaignEndsAt > 0 ? new Date(args.campaignEndsAt).toISOString() : null,
   });
   createTunnelListener(device);
+  // D68 A: a device that registers after the campaign deadline ends immediately (D69).
+  if (args.campaignEndsAt > 0 && Date.now() >= args.campaignEndsAt) {
+    endCampaignForDevice(device);
+  }
+  // D70 B: queued commands are replayed on reconnect, in order.
+  void flushDeviceQueue(device);
 }
 
 function disconnectDevice(device: Device, reason: string): void {
@@ -846,7 +977,7 @@ function authenticateRequest(req: IncomingMessage): SeatRecord | null {
   return result.seat;
 }
 
-function readBody(req: IncomingMessage, limit = 65536): Promise<string> {
+function readBodyBuffer(req: IncomingMessage, limit = 65536): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -859,9 +990,14 @@ function readBody(req: IncomingMessage, limit = 65536): Promise<string> {
       }
       chunks.push(chunk);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", (e) => reject(e));
   });
+}
+
+async function readBody(req: IncomingMessage, limit = 65536): Promise<string> {
+  const buf = await readBodyBuffer(req, limit);
+  return buf.toString("utf8");
 }
 
 const WEB_DIR = path.join(__dirname, "..", "web");
@@ -1162,6 +1298,259 @@ async function openApprovalRequest(
   });
 }
 
+/** D70 B: append one command to the per-device offline queue and record its queued status. */
+function enqueueCommand(
+  device: Device,
+  seat: SeatRecord,
+  command: string,
+  wireFamily: string,
+  params: { [key: string]: Json },
+  commandId: string,
+  sessionId: string,
+): QueuedCommand {
+  const now = Date.now();
+  const entry = commandQueue.enqueue(
+    {
+      command_id: commandId,
+      device_id: device.deviceId,
+      campaign_id: device.campaignId,
+      command,
+      wire_family: wireFamily,
+      params,
+      options_hash: inputOptionsHash(params),
+      seat_id: seat.seat_id,
+      operator_id: seat.operator_id,
+      session_id: sessionId,
+    },
+    now,
+  );
+  const position = commandQueue.position(device.deviceId, commandId);
+  commandStatuses.set(commandId, {
+    command_id: commandId,
+    device_id: device.deviceId,
+    command,
+    seat_id: seat.seat_id,
+    operator_id: seat.operator_id,
+    status: "queued",
+    error_code: null,
+    queued: true,
+    queued_at: new Date(entry.enqueued_at).toISOString(),
+    delivered_at: null,
+    completed_at: null,
+    expires_at: new Date(entry.expires_at).toISOString(),
+    duration_ms: null,
+    implementation: null,
+  });
+  logRow({
+    event_type: "command_queued",
+    device_id: device.deviceId,
+    campaign_id: device.campaignId,
+    command_id: commandId,
+    command,
+    queue_position: position,
+    seat_id: seat.seat_id,
+    operator_id: seat.operator_id,
+    queued_at: new Date(entry.enqueued_at).toISOString(),
+    expires_at: new Date(entry.expires_at).toISOString(),
+    signing_key_id: args.keyId,
+    timestamp: nowIso(),
+  });
+  logLine(
+    `RELAY_COMMAND_QUEUED device_id=${device.deviceId} command_id=${commandId} command=${command} ` +
+      `position=${position} expires_at=${new Date(entry.expires_at).toISOString()} seat=${seat.seat_id} operator=${seat.operator_id}`,
+  );
+  return entry;
+}
+
+function queuedResponse(entry: QueuedCommand): Record<string, Json> {
+  const position = commandQueue.position(entry.device_id, entry.command_id);
+  return {
+    status: "queued",
+    queued: true,
+    command_id: entry.command_id,
+    device_id: entry.device_id,
+    command: entry.command,
+    queue_position: position > 0 ? position : null,
+    queued_at: new Date(entry.enqueued_at).toISOString(),
+    expires_at: new Date(entry.expires_at).toISOString(),
+  };
+}
+
+/** D70 B: a queued command that outlived the TTL is audited as expired (relay log row + line). */
+function expireCommand(entry: QueuedCommand): void {
+  const at = Date.now();
+  const rec = commandStatuses.get(entry.command_id);
+  if (rec) {
+    rec.status = "expired";
+    rec.error_code = "queue_ttl_expired";
+    rec.completed_at = new Date(at).toISOString();
+  }
+  logRow({
+    event_type: "command_expired",
+    device_id: entry.device_id,
+    campaign_id: entry.campaign_id,
+    command_id: entry.command_id,
+    command: entry.command,
+    reason: "ttl_expired",
+    ttl_ms: args.queueTtlMs,
+    queued_at: new Date(entry.enqueued_at).toISOString(),
+    expired_at: new Date(at).toISOString(),
+    signing_key_id: args.keyId,
+    timestamp: nowIso(),
+  });
+  logLine(
+    `RELAY_COMMAND_EXPIRED device_id=${entry.device_id} command_id=${entry.command_id} ` +
+      `command=${entry.command} reason=ttl_expired ttl_ms=${args.queueTtlMs}`,
+  );
+}
+
+/** D70 B: flush the device queue in order on reconnect (queued -> delivered -> result). */
+async function flushDeviceQueue(device: Device): Promise<void> {
+  if (flushingDevices.has(device.deviceId)) return;
+  if (commandQueue.pendingCount(device.deviceId) === 0) return;
+  flushingDevices.add(device.deviceId);
+  try {
+    logLine(
+      `RELAY_QUEUE_REPLAY device_id=${device.deviceId} pending=${commandQueue.pendingCount(device.deviceId)}`,
+    );
+    while (device.ws && !device.ws.isClosed) {
+      const { entry, expired } = commandQueue.peek(device.deviceId, Date.now());
+      for (const old of expired) expireCommand(old);
+      if (!entry) break;
+      const taken = commandQueue.take(device.deviceId, entry.command_id);
+      if (!taken) continue;
+      taken.status = "delivered";
+      taken.delivered_at = Date.now();
+      markDelivered(taken.command_id, taken.delivered_at);
+      logRow({
+        event_type: "command_delivered",
+        device_id: taken.device_id,
+        campaign_id: taken.campaign_id,
+        command_id: taken.command_id,
+        command: taken.command,
+        queued: true,
+        seat_id: taken.seat_id,
+        operator_id: taken.operator_id,
+        delivered_at: new Date(taken.delivered_at).toISOString(),
+        signing_key_id: args.keyId,
+        timestamp: nowIso(),
+      });
+      logLine(
+        `RELAY_COMMAND_DELIVERED device_id=${taken.device_id} command_id=${taken.command_id} ` +
+          `command=${taken.command} queued=true`,
+      );
+      const envelope = buildEnvelope({
+        command: taken.command,
+        commandFamily: taken.wire_family,
+        deviceId: device.deviceId,
+        campaignId: device.campaignId,
+        sessionId: taken.session_id,
+        params: taken.params,
+        optionsHash: taken.options_hash,
+        signingKeyId: args.keyId,
+        commandId: taken.command_id,
+        operatorId: taken.operator_id,
+        seatId: taken.seat_id,
+      });
+      const pending = waitForResult(taken.command_id, timeoutForCommand(taken.command));
+      device.ws.sendText(commandMessage(envelope, relayPrivateKey));
+      logLine(
+        `RELAY_COMMAND_SENT device_id=${device.deviceId} command=${taken.command} session_id=${taken.session_id} ` +
+          `command_id=${taken.command_id} queued=true`,
+      );
+      const outcome = await pending;
+      markResult(taken.command_id, outcome, true);
+      logLine(
+        `RELAY_OPERATOR_RESULT device_id=${taken.device_id} command_id=${taken.command_id} status=${outcome.status} ` +
+          `error_code=${outcome.error_code ?? ""} duration_ms=${outcome.duration_ms ?? ""} ` +
+          `implementation=${outcome.implementation ?? ""} queued=true`,
+      );
+    }
+  } finally {
+    flushingDevices.delete(device.deviceId);
+  }
+}
+
+/** D70 A: store an uploaded APK (bounded size), record its sha256 and return an upload id. */
+async function handleApkUpload(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deviceId: string,
+  seat: SeatRecord,
+): Promise<void> {
+  if (seat.role !== "operator") {
+    logLine(`RELAY_APK_UPLOAD_REJECTED device_id=${deviceId} reason=operator_role_required seat=${seat.seat_id}`);
+    sendResponse(res, 403, { error: "operator_role_required" });
+    return;
+  }
+  const device = devices.get(deviceId);
+  if (!device) {
+    logLine(`RELAY_APK_UPLOAD_REJECTED device_id=${deviceId} reason=device_not_registered`);
+    sendResponse(res, 409, { error: "device_not_registered" });
+    return;
+  }
+  let bytes: Buffer;
+  try {
+    bytes = await readBodyBuffer(req, args.apkMaxBytes);
+  } catch (e) {
+    const detail = (e as Error).message;
+    if (detail === "body_too_large") {
+      logLine(`RELAY_APK_UPLOAD_REJECTED device_id=${deviceId} reason=body_too_large max_bytes=${args.apkMaxBytes}`);
+      sendResponse(res, 413, { error: "body_too_large", max_bytes: args.apkMaxBytes });
+      return;
+    }
+    sendResponse(res, 400, { error: "invalid_body", detail });
+    return;
+  }
+  if (bytes.length === 0) {
+    logLine(`RELAY_APK_UPLOAD_REJECTED device_id=${deviceId} reason=empty_body`);
+    sendResponse(res, 400, { error: "empty_body" });
+    return;
+  }
+  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+  const apkId = crypto.randomUUID();
+  const uploadedAt = nowIso();
+  try {
+    fs.mkdirSync(args.apkDir, { recursive: true });
+    fs.writeFileSync(path.join(args.apkDir, `${apkId}.apk`), bytes);
+  } catch (e) {
+    logLine(`RELAY_APK_UPLOAD_REJECTED device_id=${deviceId} reason=store_failed detail=${(e as Error).message}`);
+    sendResponse(res, 500, { error: "apk_store_failed" });
+    return;
+  }
+  const rec: ApkRecord = {
+    apk_id: apkId,
+    device_id: deviceId,
+    sha256,
+    size: bytes.length,
+    download_token: crypto.randomBytes(24).toString("hex"),
+    uploaded_at: uploadedAt,
+    uploaded_by: seat.operator_id,
+  };
+  apkStore.set(apkId, rec);
+  logRow({
+    event_type: "apk_uploaded",
+    device_id: deviceId,
+    campaign_id: device.campaignId,
+    apk_id: apkId,
+    sha256,
+    size: bytes.length,
+    operator_id: seat.operator_id,
+    signing_key_id: args.keyId,
+    timestamp: uploadedAt,
+  });
+  logLine(
+    `RELAY_APK_UPLOADED device_id=${deviceId} apk_id=${apkId} sha256=${sha256} size=${bytes.length} operator=${seat.operator_id}`,
+  );
+  sendResponse(res, 201, {
+    apk_id: apkId,
+    device_id: deviceId,
+    sha256,
+    size: bytes.length,
+    uploaded_at: uploadedAt,
+  });
+}
+
 async function handleCommandRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -1184,38 +1573,97 @@ async function handleCommandRequest(
   }
   const plan = validation.plan;
   const device = devices.get(deviceId);
-  if (!device || !device.ws || device.ws.isClosed) {
+  if (plan.destructive) {
+    if (!device || !device.ws || device.ws.isClosed) {
+      logLine(`RELAY_OPERATOR_COMMAND_REJECTED device_id=${deviceId} error=device_not_registered`);
+      sendResponse(res, 409, { error: "device_not_registered" });
+      return;
+    }
+    await openApprovalRequest(device, seat, plan, res);
+    return;
+  }
+  const command = plan.command;
+  let params: { [key: string]: Json } = plan.args;
+  if (plan.install) {
+    // D70 A: app.install is allowed for the operator role, no approval (not on the D8 list).
+    if (seat.role !== "operator") {
+      logLine(
+        `RELAY_OPERATOR_COMMAND_REJECTED device_id=${deviceId} command=${command} reason=operator_role_required seat=${seat.seat_id}`,
+      );
+      sendResponse(res, 403, { error: "operator_role_required" });
+      return;
+    }
+    if (!device) {
+      logLine(`RELAY_OPERATOR_COMMAND_REJECTED device_id=${deviceId} error=device_not_registered`);
+      sendResponse(res, 409, { error: "device_not_registered" });
+      return;
+    }
+    const apk = apkStore.get(plan.install.apk_id);
+    if (!apk || apk.device_id !== deviceId) {
+      logLine(`RELAY_APK_NOT_FOUND device_id=${deviceId} apk_id=${plan.install.apk_id} seat=${seat.seat_id}`);
+      sendResponse(res, 404, { error: "apk_not_found", apk_id: plan.install.apk_id });
+      return;
+    }
+    const base = (args.publicUrl || `https://127.0.0.1:${args.port}`).replace(/\/+$/, "");
+    params = {
+      apk_id: apk.apk_id,
+      package: plan.install.package,
+      sha256: apk.sha256,
+      size: apk.size,
+      url: `${base}/v1/apk/${apk.apk_id}?token=${apk.download_token}`,
+    };
+  }
+  const commandId = crypto.randomUUID();
+  if (!device) {
     logLine(`RELAY_OPERATOR_COMMAND_REJECTED device_id=${deviceId} error=device_not_registered`);
     sendResponse(res, 409, { error: "device_not_registered" });
     return;
   }
-  if (plan.destructive) {
-    await openApprovalRequest(device, seat, plan, res);
+  // D70 B: no channel (or a replay still in progress) -> per-device queue, 202 queued.
+  if (!device.ws || device.ws.isClosed || commandQueue.pendingCount(deviceId) > 0 || flushingDevices.has(deviceId)) {
+    const entry = enqueueCommand(device, seat, command, plan.wireFamily, params, commandId, crypto.randomUUID());
+    sendResponse(res, 202, queuedResponse(entry));
     return;
   }
-  const commandId = crypto.randomUUID();
   // D61: an operator command belongs to the open controller session; otherwise a fresh id (D59).
   const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
-  const commandName = plan.command;
   const envelope = buildEnvelope({
-    command: commandName,
+    command,
     commandFamily: plan.wireFamily,
     deviceId: device.deviceId,
     campaignId: device.campaignId,
     sessionId,
-    params: plan.args,
-    optionsHash: inputOptionsHash(plan.args),
+    params,
+    optionsHash: inputOptionsHash(params),
     signingKeyId: args.keyId,
     commandId,
     operatorId: seat.operator_id,
     seatId: seat.seat_id,
   });
-  const result = waitForResult(commandId);
+  commandStatuses.set(commandId, {
+    command_id: commandId,
+    device_id: deviceId,
+    command,
+    seat_id: seat.seat_id,
+    operator_id: seat.operator_id,
+    status: "queued",
+    error_code: null,
+    queued: false,
+    queued_at: nowIso(),
+    delivered_at: null,
+    completed_at: null,
+    expires_at: null,
+    duration_ms: null,
+    implementation: null,
+  });
+  const result = waitForResult(commandId, timeoutForCommand(command));
   device.ws.sendText(commandMessage(envelope, relayPrivateKey));
+  markDelivered(commandId);
   logLine(
-    `RELAY_OPERATOR_COMMAND device_id=${deviceId} command_id=${commandId} session_id=${sessionId} command=${commandName} seat=${seat.seat_id} operator=${seat.operator_id}`,
+    `RELAY_OPERATOR_COMMAND device_id=${deviceId} command_id=${commandId} session_id=${sessionId} command=${command} seat=${seat.seat_id} operator=${seat.operator_id}`,
   );
   const outcome = await result;
+  markResult(commandId, outcome, false);
   logLine(
     `RELAY_OPERATOR_RESULT device_id=${deviceId} command_id=${commandId} status=${outcome.status} ` +
       `error_code=${outcome.error_code ?? ""} duration_ms=${outcome.duration_ms ?? ""} ` +
@@ -1506,38 +1954,122 @@ async function handleCampaignCommand(
   });
 }
 
-/** D68 A: relay-time campaign deadline; sends signed campaign.ended and ends relay sessions. */
-let campaignEndedSent = false;
-function checkCampaignEndsAt(): void {
-  if (campaignEndedSent || args.campaignEndsAt <= 0) return;
-  if (Date.now() < args.campaignEndsAt) return;
-  campaignEndedSent = true;
+/**
+ * D68 A/D69: relay-time campaign deadline; sends signed campaign.ended and ends relay sessions.
+ * Tracked per device so a device that registers after the deadline is ended too.
+ */
+const campaignEndedDevices = new Set<string>();
+function endCampaignForDevice(device: Device): void {
+  if (args.campaignEndsAt <= 0) return;
+  if (campaignEndedDevices.has(device.deviceId)) return;
+  campaignEndedDevices.add(device.deviceId);
   const endsAtIso = new Date(args.campaignEndsAt).toISOString();
   const params: Record<string, Json> = { ends_at: endsAtIso, reason: "campaign_ends_at" };
-  for (const device of Array.from(devices.values())) {
-    if (device.ws && !device.ws.isClosed) {
-      sendSignedCommand(
-        device,
-        "campaign.ended",
-        "campaign",
-        device.session ? device.session.sessionId : crypto.randomUUID(),
-        params,
-        sessionOptionsHash(params),
-      );
-    }
-    if (device.session) closeSessionRelay(device, "campaign_ended");
-    else stopScrcpyWatch(device, "campaign_ended");
-    logRow({
-      event_type: "campaign_ended",
-      action: "campaign.ended",
-      device_id: device.deviceId,
-      campaign_id: device.campaignId,
-      reason: "campaign_ends_at",
-      signing_key_id: args.keyId,
-      timestamp: nowIso(),
-    });
-    logLine(`RELAY_CAMPAIGN_ENDED device_id=${device.deviceId} ends_at=${endsAtIso} reason=campaign_ends_at`);
+  if (device.ws && !device.ws.isClosed) {
+    sendSignedCommand(
+      device,
+      "campaign.ended",
+      "campaign",
+      device.session ? device.session.sessionId : crypto.randomUUID(),
+      params,
+      sessionOptionsHash(params),
+    );
   }
+  if (device.session) closeSessionRelay(device, "campaign_ended");
+  else stopScrcpyWatch(device, "campaign_ended");
+  logRow({
+    event_type: "campaign_ended",
+    action: "campaign.ended",
+    device_id: device.deviceId,
+    campaign_id: device.campaignId,
+    reason: "campaign_ends_at",
+    signing_key_id: args.keyId,
+    timestamp: nowIso(),
+  });
+  logLine(`RELAY_CAMPAIGN_ENDED device_id=${device.deviceId} ends_at=${endsAtIso} reason=campaign_ends_at`);
+}
+
+function checkCampaignEndsAt(): void {
+  if (args.campaignEndsAt <= 0) return;
+  if (Date.now() < args.campaignEndsAt) return;
+  for (const device of Array.from(devices.values())) {
+    endCampaignForDevice(device);
+  }
+}
+
+/**
+ * D70 A negative check (CI only, gated by --test-hooks): sign app.install with a wrong sha256 so
+ * the harness download + hash check rejects it (`install_sha_mismatch`). The download URL and
+ * size are the real uploaded APK; only the expected hash is wrong.
+ */
+async function handleTestInstallShaMismatch(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deviceId: string,
+  seat: SeatRecord,
+): Promise<void> {
+  if (!args.testHooks) {
+    sendResponse(res, 404, { error: "not_found" });
+    return;
+  }
+  let body: { apk_id?: unknown; package?: unknown };
+  try {
+    body = JSON.parse(await readBody(req)) as { apk_id?: unknown; package?: unknown };
+  } catch (e) {
+    sendResponse(res, 400, { error: "invalid_json", detail: (e as Error).message });
+    return;
+  }
+  const apkId = typeof body.apk_id === "string" ? body.apk_id : "";
+  const pkg = typeof body.package === "string" ? body.package : "";
+  const apk = apkStore.get(apkId);
+  if (!apk || apk.device_id !== deviceId || !/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(pkg)) {
+    sendResponse(res, 400, {
+      error: "invalid_request",
+      detail: "apk_id must be an uploaded APK for this device and package a valid package name",
+    });
+    return;
+  }
+  const device = devices.get(deviceId);
+  if (!device || !device.ws || device.ws.isClosed) {
+    sendResponse(res, 409, { error: "device_not_registered" });
+    return;
+  }
+  const base = (args.publicUrl || `https://127.0.0.1:${args.port}`).replace(/\/+$/, "");
+  const wrongSha = crypto.createHash("sha256").update(apk.sha256 + ":wrong").digest("hex");
+  const params: Record<string, Json> = {
+    apk_id: apk.apk_id,
+    package: pkg,
+    sha256: wrongSha,
+    size: apk.size,
+    url: `${base}/v1/apk/${apk.apk_id}?token=${apk.download_token}`,
+  };
+  const commandId = crypto.randomUUID();
+  const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
+  const envelope = buildEnvelope({
+    command: "app.install",
+    commandFamily: "app_management",
+    deviceId: device.deviceId,
+    campaignId: device.campaignId,
+    sessionId,
+    params,
+    optionsHash: inputOptionsHash(params),
+    signingKeyId: args.keyId,
+    commandId,
+    operatorId: seat.operator_id,
+    seatId: seat.seat_id,
+  });
+  const pending = waitForResult(commandId, timeoutForCommand("app.install"));
+  device.ws.sendText(commandMessage(envelope, relayPrivateKey));
+  logLine(
+    `RELAY_TEST_INSTALL_SHA_MISMATCH device_id=${deviceId} apk_id=${apk.apk_id} command_id=${commandId} expected_sha256=${wrongSha.slice(0, 12)}`,
+  );
+  const outcome = await pending;
+  sendResponse(res, 200, {
+    command_id: commandId,
+    status: outcome.status,
+    error_code: outcome.error_code,
+    data: outcome.data,
+  });
 }
 
 /** D66 C negative check (CI only, gated by --test-hooks): sign app.uninstall with no approval_refs. */
@@ -1621,6 +2153,39 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
     sendResponse(res, 404, { error: "not_found" });
     return;
   }
+  // D70 A: APK download uses the signed command's one-time capability token (the harness has
+  // no seat token). The URL token is never logged; a bad or missing token is a plain 404.
+  const apkDownloadRoute = /^\/v1\/apk\/([^/]+)$/.exec(urlPath);
+  if (apkDownloadRoute) {
+    if (req.method !== "GET") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    const apkId = decodeURIComponent(apkDownloadRoute[1]);
+    const query = (req.url ?? "").split("?")[1] ?? "";
+    const token = new URLSearchParams(query).get("token") ?? "";
+    const rec = apkStore.get(apkId);
+    if (!rec || !token || !timingSafeEqualStr(token, rec.download_token)) {
+      logLine(`RELAY_APK_DOWNLOAD_REJECTED apk_id=${apkId} reason=not_found_or_bad_token`);
+      sendResponse(res, 404, { error: "not_found" });
+      return;
+    }
+    try {
+      const data = fs.readFileSync(path.join(args.apkDir, `${apkId}.apk`));
+      logLine(`RELAY_APK_DOWNLOADED device_id=${rec.device_id} apk_id=${apkId} size=${data.length}`);
+      res.writeHead(200, {
+        "Content-Type": "application/vnd.android.package-archive",
+        "Content-Length": String(data.length),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(data);
+    } catch {
+      logLine(`RELAY_APK_DOWNLOAD_FAILED apk_id=${apkId}`);
+      sendResponse(res, 404, { error: "not_found" });
+    }
+    return;
+  }
   const seat = authenticateRequest(req);
   if (!seat) {
     logLine(`RELAY_OPERATOR_AUTH_REJECTED path=${urlPath}`);
@@ -1631,10 +2196,34 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
   const sessionOpenRoute = /^\/v1\/devices\/([^/]+)\/sessions$/.exec(urlPath);
   const sessionCloseRoute = /^\/v1\/devices\/([^/]+)\/sessions\/([^/]+)$/.exec(urlPath);
   const unapprovedTestRoute = /^\/v1\/devices\/([^/]+)\/_test\/unapproved-uninstall$/.exec(urlPath);
+  const installShaTestRoute = /^\/v1\/devices\/([^/]+)\/_test\/install-sha-mismatch$/.exec(urlPath);
   const approvalDecisionRoute = /^\/v1\/approvals\/([^/]+)\/decisions$/.exec(urlPath);
   const releaseRoute = /^\/v1\/devices\/([^/]+)\/release$/.exec(urlPath);
   const campaignHoldRoute = /^\/v1\/devices\/([^/]+)\/campaign\/hold$/.exec(urlPath);
   const campaignResumeRoute = /^\/v1\/devices\/([^/]+)\/campaign\/resume$/.exec(urlPath);
+  const apkUploadRoute = /^\/v1\/devices\/([^/]+)\/apk$/.exec(urlPath);
+  const commandStatusRoute = /^\/v1\/commands\/([^/]+)$/.exec(urlPath);
+  if (commandStatusRoute) {
+    if (req.method !== "GET") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    const rec = commandStatuses.get(decodeURIComponent(commandStatusRoute[1]));
+    if (!rec) {
+      sendResponse(res, 404, { error: "command_not_found" });
+      return;
+    }
+    sendResponse(res, 200, statusJson(rec));
+    return;
+  }
+  if (apkUploadRoute) {
+    if (req.method !== "POST") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    await handleApkUpload(req, res, decodeURIComponent(apkUploadRoute[1]), seat);
+    return;
+  }
   if (urlPath === "/v1/devices") {
     if (req.method !== "GET") {
       sendResponse(res, 405, { error: "method_not_allowed" });
@@ -1681,6 +2270,14 @@ async function handleOperatorRequest(req: IncomingMessage, res: ServerResponse):
       return;
     }
     await handleTestUnapprovedUninstall(req, res, decodeURIComponent(unapprovedTestRoute[1]), seat);
+    return;
+  }
+  if (installShaTestRoute) {
+    if (req.method !== "POST") {
+      sendResponse(res, 405, { error: "method_not_allowed" });
+      return;
+    }
+    await handleTestInstallShaMismatch(req, res, decodeURIComponent(installShaTestRoute[1]), seat);
     return;
   }
   if (releaseRoute) {
@@ -1800,6 +2397,11 @@ const campaignTimer = setInterval(() => {
   checkCampaignEndsAt();
 }, 500);
 
+// D70 B: queued commands age out after the TTL (configurable, --queue-ttl-ms).
+const queueTimer = setInterval(() => {
+  for (const expired of commandQueue.expireDue(Date.now())) expireCommand(expired);
+}, 1000);
+
 const heartbeatTimer = setInterval(() => {
   const now = Date.now();
   for (const device of Array.from(devices.values())) {
@@ -1818,6 +2420,7 @@ function shutdown(signal: string): void {
   stopping = true;
   clearInterval(heartbeatTimer);
   clearInterval(campaignTimer);
+  clearInterval(queueTimer);
   logLine(`RELAY_STOPPING signal=${signal}`);
   for (const device of Array.from(devices.values())) {
     disconnectDevice(device, "relay_stopped");

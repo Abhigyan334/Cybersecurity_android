@@ -20,6 +20,10 @@ Usage:
                    [--expect-disconnect-session <session_id>]
                    [--expect-approval-flow <package>] [--expect-unapproved-rejection]
                    [--expect-campaign-lifecycle] [--expect-release]
+                   [--expect-campaign-end]
+                   [--expect-install <command_id> <package>]
+                   [--expect-install-sha-mismatch <command_id>]
+                   [--expect-queue-replay <command_id>]
 
 Exit code 0 only when the chain verifies, and:
   --expect-onboarding  the ledger reads 6 onboarding_step rows, then pairing_attempted,
@@ -73,6 +77,21 @@ Exit code 0 only when the chain verifies, and:
                        row after it with after_state.reason release and
                        after_state.enrollment_removed true, and a command_rejected row with
                        error_code campaign_released after the release (family not enrollment)
+  --expect-campaign-end  D69: a campaign_ended row with reason campaign_ends_at (family
+                       campaign, success, after_state.reason campaign_ends_at and
+                       after_state.state campaign_ended), then a command_rejected row with
+                       error_code campaign_ended (family not enrollment)
+  --expect-install ID PKG  D70 A: command_received then command_finished for command_id ID
+                       (action app.install, family app_management, relay signing key,
+                       controller initiator, options_hash, result success, duration_ms,
+                       after_state implementation shell, package PKG, 64-hex sha256 and a
+                       non-empty version and apk_id)
+  --expect-install-sha-mismatch ID  D70 A: a row for the app.install command ID with
+                       error_code install_sha_mismatch (failed/denied), after_state package,
+                       sha256 (expected) and actual_sha256 (different, 64-hex each)
+  --expect-queue-replay ID  D70 B: the queued command ID was replayed and executed: the same
+                       checks as --expect-tool-command (command_received then command_finished,
+                       status success, implementation shell)
 """
 import hashlib
 import json
@@ -726,6 +745,122 @@ def check_release(rows):
     )
 
 
+def check_install(rows, command_id, package):
+    received = [r for r in rows if r.get("event_type") == "command_received" and r.get("command_id") == command_id]
+    finished = [r for r in rows if r.get("event_type") == "command_finished" and r.get("command_id") == command_id]
+    if len(received) != 1:
+        return False, f"expected 1 command_received row for {command_id}, found {len(received)}"
+    if len(finished) != 1:
+        return False, f"expected 1 command_finished row for {command_id}, found {len(finished)}"
+    rec, fin = received[0], finished[0]
+    if rec.get("seq") >= fin.get("seq"):
+        return False, f"command_received seq {rec.get('seq')} is not before command_finished seq {fin.get('seq')}"
+    for row in (rec, fin):
+        label = f"seq {row.get('seq')} {row.get('event_type')}"
+        if row.get("command_family") != "app_management" or row.get("action") != "app.install":
+            return False, f"{label} must be action app.install family app_management"
+        if not is_hex64(row.get("options_hash")):
+            return False, f"{label} has no 64-hex options_hash"
+        if not isinstance(row.get("signing_key_id"), str) or not row["signing_key_id"]:
+            return False, f"{label} has no signing_key_id"
+        if row.get("initiator") != "controller" or row.get("indicator_location") != "controller":
+            return False, f"{label} initiator/indicator_location must be controller"
+        if not isinstance(row.get("session_id"), str) or not row["session_id"]:
+            return False, f"{label} has no session_id"
+    if rec.get("options_hash") != fin.get("options_hash"):
+        return False, "options_hash differs between command_received and command_finished"
+    if result_status(fin) != "success":
+        return False, f"command_finished result is not success: {fin.get('result')!r}"
+    duration = fin.get("duration_ms")
+    if not isinstance(duration, int) or isinstance(duration, bool) or duration < 0:
+        return False, f"command_finished duration_ms is invalid: {duration!r}"
+    after = fin.get("after_state") or {}
+    if after.get("implementation") != "shell":
+        return False, f"command_finished after_state.implementation is invalid: {after!r}"
+    if after.get("package") != package:
+        return False, f"command_finished after_state.package is {after.get('package')!r}, expected {package}"
+    if not is_hex64(after.get("sha256")):
+        return False, f"command_finished after_state has no 64-hex sha256: {after!r}"
+    if not isinstance(after.get("version"), str) or not after["version"]:
+        return False, f"command_finished after_state has no version: {after!r}"
+    if not isinstance(after.get("apk_id"), str) or not after["apk_id"]:
+        return False, f"command_finished after_state has no apk_id: {after!r}"
+    return True, (
+        f"app.install {command_id}: seq {rec.get('seq')} received -> seq {fin.get('seq')} finished "
+        f"status=success package={package} version={after.get('version')} sha256={after.get('sha256')} "
+        f"apk_id={after.get('apk_id')} implementation=shell options_hash={fin.get('options_hash')}"
+    )
+
+
+def check_install_sha_mismatch(rows, command_id):
+    received = [r for r in rows if r.get("event_type") == "command_received" and r.get("command_id") == command_id]
+    if not received:
+        return False, f"no command_received row for {command_id}"
+    hits = [
+        r for r in rows
+        if r.get("command_id") == command_id
+        and (r.get("result") or {}).get("error_code") == "install_sha_mismatch"
+    ]
+    if not hits:
+        return False, f"no row for {command_id} with error_code install_sha_mismatch"
+    row = hits[-1]
+    label = f"seq {row.get('seq')} {row.get('event_type')}"
+    if row.get("event_type") not in ("command_finished", "command_rejected"):
+        return False, f"{label} must be command_finished or command_rejected"
+    if row.get("command_family") != "app_management" or row.get("action") != "app.install":
+        return False, f"{label} must be action app.install family app_management"
+    if result_status(row) not in ("failed", "denied"):
+        return False, f"{label} result is not failed/denied: {row.get('result')!r}"
+    if row.get("seq", 0) <= received[0].get("seq", 0):
+        return False, f"{label} is not after command_received seq {received[0].get('seq')}"
+    after = row.get("after_state") or {}
+    if not isinstance(after.get("package"), str) or not after["package"]:
+        return False, f"{label} after_state has no package: {after!r}"
+    if not is_hex64(after.get("sha256")) or not is_hex64(after.get("actual_sha256")):
+        return False, f"{label} after_state needs sha256 and actual_sha256 (64-hex each): {after!r}"
+    if after["sha256"] == after["actual_sha256"]:
+        return False, f"{label} expected and actual sha256 are equal: {after['sha256']}"
+    return True, (
+        f"install sha mismatch {command_id}: seq {received[0].get('seq')} received -> {label} "
+        f"error_code=install_sha_mismatch package={after.get('package')} "
+        f"expected={after.get('sha256')} actual={after.get('actual_sha256')}"
+    )
+
+
+def check_campaign_end(rows):
+    ended = [
+        r for r in rows
+        if r.get("event_type") == "campaign_ended" and r.get("reason") == "campaign_ends_at"
+    ]
+    if not ended:
+        return False, "no campaign_ended row with reason campaign_ends_at in the ledger"
+    row = ended[-1]
+    label = f"seq {row.get('seq')} campaign_ended"
+    if row.get("command_family") != "campaign":
+        return False, f"{label} command_family is {row.get('command_family')!r}, expected campaign"
+    if result_status(row) != "success":
+        return False, f"{label} result is not success: {row.get('result')!r}"
+    after = row.get("after_state") or {}
+    if after.get("reason") != "campaign_ends_at":
+        return False, f"{label} after_state.reason is {after.get('reason')!r}, expected campaign_ends_at"
+    if after.get("state") != "campaign_ended":
+        return False, f"{label} after_state.state is {after.get('state')!r}, expected campaign_ended"
+    denied = [
+        r for r in rows
+        if r.get("event_type") == "command_rejected"
+        and r.get("seq", 0) > row.get("seq", 0)
+        and result_status(r) == "denied"
+        and (r.get("result") or {}).get("error_code") == "campaign_ended"
+        and r.get("command_family") != "enrollment"
+    ]
+    if not denied:
+        return False, "no command_rejected row with campaign_ended after the campaign_ended row"
+    return True, (
+        f"seq {row.get('seq')} campaign_ended reason=campaign_ends_at state=campaign_ended -> "
+        f"seq {denied[-1].get('seq')} command_rejected {(denied[-1].get('result') or {}).get('error_code')}"
+    )
+
+
 def main():
     args = sys.argv[1:]
     expect_onboarding = "--expect-onboarding" in args
@@ -737,6 +872,10 @@ def main():
     expect_unapproved_rejection = "--expect-unapproved-rejection" in args
     expect_campaign_lifecycle = "--expect-campaign-lifecycle" in args
     expect_release = "--expect-release" in args
+    expect_campaign_end = "--expect-campaign-end" in args
+    expect_installs = []
+    expect_install_sha_mismatches = []
+    expect_queue_replays = []
     expect_approval_flows = []
     expect_commands = []
     expect_shell_commands = []
@@ -772,6 +911,27 @@ def main():
                 print("usage: --expect-tool-command needs a command id")
                 return 2
             expect_tool_commands.append(args[i + 1])
+            i += 2
+            continue
+        if args[i] == "--expect-install":
+            if i + 2 >= len(args):
+                print("usage: --expect-install needs a command id and a package name")
+                return 2
+            expect_installs.append((args[i + 1], args[i + 2]))
+            i += 3
+            continue
+        if args[i] == "--expect-install-sha-mismatch":
+            if i + 1 >= len(args):
+                print("usage: --expect-install-sha-mismatch needs a command id")
+                return 2
+            expect_install_sha_mismatches.append(args[i + 1])
+            i += 2
+            continue
+        if args[i] == "--expect-queue-replay":
+            if i + 1 >= len(args):
+                print("usage: --expect-queue-replay needs a command id")
+                return 2
+            expect_queue_replays.append(args[i + 1])
             i += 2
             continue
         if args[i] == "--expect-approval-flow":
@@ -904,6 +1064,30 @@ def main():
         print(f"release ledger: {'OK' if ok16 else 'MISMATCH'} - {msg16}")
         if not ok16:
             print(f"LEDGER VERIFY FAIL: {msg16}")
+            return 1
+    if expect_campaign_end:
+        ok17, msg17 = check_campaign_end(rows)
+        print(f"campaign end ledger: {'OK' if ok17 else 'MISMATCH'} - {msg17}")
+        if not ok17:
+            print(f"LEDGER VERIFY FAIL: {msg17}")
+            return 1
+    for command_id, package in expect_installs:
+        ok18, msg18 = check_install(rows, command_id, package)
+        print(f"install ledger: {'OK' if ok18 else 'MISMATCH'} - {msg18}")
+        if not ok18:
+            print(f"LEDGER VERIFY FAIL: {msg18}")
+            return 1
+    for command_id in expect_install_sha_mismatches:
+        ok19, msg19 = check_install_sha_mismatch(rows, command_id)
+        print(f"install sha mismatch ledger: {'OK' if ok19 else 'MISMATCH'} - {msg19}")
+        if not ok19:
+            print(f"LEDGER VERIFY FAIL: {msg19}")
+            return 1
+    for command_id in expect_queue_replays:
+        ok20, msg20 = check_tool_command(rows, command_id)
+        print(f"queue replay ledger: {'OK' if ok20 else 'MISMATCH'} - {msg20}")
+        if not ok20:
+            print(f"LEDGER VERIFY FAIL: {msg20}")
             return 1
     if expect_denied:
         ok6, msg6 = check_denied(rows)

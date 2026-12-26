@@ -26,6 +26,19 @@ fun interface CommandHandler {
     fun handle(args: Map<String, JsonValue>): ExecutionOutcome
 }
 
+/** D70 A: context passed to handlers that record the command id / envelope identity (app.install). */
+data class CommandContext(
+    val commandId: String,
+    val sessionId: String?,
+    val optionsHash: String,
+    val signingKeyId: String?,
+)
+
+/** D70 A: an action handler that also needs the command context (for the self-update marker). */
+fun interface ContextCommandHandler {
+    fun handle(args: Map<String, JsonValue>, context: CommandContext): ExecutionOutcome
+}
+
 /** Result of one command through the dispatcher (D52 D, D59). */
 data class DispatchResult(
     val auditId: String,
@@ -60,10 +73,15 @@ class CommandDispatcher(
     private val campaignId: String,
     private val actorId: String,
     private val executors: Map<String, CommandHandler> = emptyMap(),
+    // D70 A: context-aware handlers (app.install needs the command id for the recovery marker).
+    private val contextExecutors: Map<String, ContextCommandHandler> = emptyMap(),
 ) {
     /** Copy of this dispatcher with action handlers (used by the relay command path). */
-    fun withExecutors(handlers: Map<String, CommandHandler>): CommandDispatcher =
-        CommandDispatcher(ledger, gate, deviceId, campaignId, actorId, executors + handlers)
+    fun withExecutors(
+        handlers: Map<String, CommandHandler>,
+        contextHandlers: Map<String, ContextCommandHandler> = emptyMap(),
+    ): CommandDispatcher =
+        CommandDispatcher(ledger, gate, deviceId, campaignId, actorId, executors + handlers, contextExecutors + contextHandlers)
 
     fun dispatch(
         family: CommandFamily,
@@ -155,7 +173,13 @@ class CommandDispatcher(
 
         val startedNs = System.nanoTime()
         val handler = executors[action]
+        val contextHandler = contextExecutors[action]
         val outcome = when {
+            contextHandler != null -> try {
+                contextHandler.handle(args, CommandContext(commandId, sessionId, optionsHash, signingKeyId))
+            } catch (t: Throwable) {
+                ExecutionOutcome(false, EXECUTION_FAILED, null, t.javaClass.simpleName)
+            }
             handler == null -> ExecutionOutcome(false, NOT_IMPLEMENTED, null, "no handler for $action")
             else -> try {
                 handler.handle(args)

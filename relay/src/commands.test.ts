@@ -117,6 +117,40 @@ test("operator command validation rejects unsafe packages and unknown actions (D
   }
 });
 
+test("D70: app.install maps to an install plan without a destructive gate", () => {
+  const plan = validateOperatorCommand({
+    family: "app",
+    action: "install",
+    args: { apk_id: "11111111-2222-4333-8444-555555555555", package: "dev.ldah.harness" },
+  });
+  assert.deepEqual(plan, {
+    ok: true,
+    plan: {
+      command: "app.install",
+      wireFamily: "app_management",
+      args: { apk_id: "11111111-2222-4333-8444-555555555555", package: "dev.ldah.harness" },
+      install: { apk_id: "11111111-2222-4333-8444-555555555555", package: "dev.ldah.harness" },
+    },
+  });
+  const bad: unknown[] = [
+    { family: "app", action: "install", args: {} },
+    { family: "app", action: "install", args: { apk_id: "short", package: "dev.ldah.harness" } },
+    { family: "app", action: "install", args: { apk_id: "../etc/passwd", package: "dev.ldah.harness" } },
+    { family: "app", action: "install", args: { apk_id: "11111111-2222-4333-8444-555555555555", package: "bad pkg" } },
+    { family: "app", action: "install", args: { apk_id: "11111111-2222-4333-8444-555555555555", package: "nodot" } },
+    {
+      family: "app",
+      action: "install",
+      args: { apk_id: "11111111-2222-4333-8444-555555555555", package: "dev.ldah.harness", extra: 1 },
+    },
+    { family: "app", action: "install", args: { package: "dev.ldah.harness" } },
+  ];
+  for (const body of bad) {
+    const result = validateOperatorCommand(body as Parameters<typeof validateOperatorCommand>[0]);
+    assert.equal(result.ok, false, JSON.stringify(body));
+  }
+});
+
 test("D66: app.uninstall maps to the destructive gate and rejects unsafe packages", () => {
   const plan = validateOperatorCommand({
     family: "app",

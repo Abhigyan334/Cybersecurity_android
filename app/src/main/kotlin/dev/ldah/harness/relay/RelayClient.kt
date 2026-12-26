@@ -10,6 +10,20 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import javax.net.ssl.SSLSocket
 
+/**
+ * D70 A / D24: result of a self-update command recovered after the process restart. It is
+ * sent to the relay as a normal `command_result` once the channel is registered again.
+ */
+data class RecoveredResult(
+    val commandId: String,
+    val sessionId: String,
+    val status: String,
+    val errorCode: String?,
+    val durationMs: Long?,
+    val implementation: String?,
+    val data: Map<String, JsonValue>?,
+)
+
 /** D68: campaign lifecycle and release challenge hooks implemented by the campaign controller. */
 interface CampaignHooks {
     fun hold(command: VerifiedCommand): String?
@@ -39,6 +53,8 @@ class RelayClient(
     private val log: (String) -> Unit,
     // D68: campaign hold/resume/ended and the D13 release challenge.
     private val campaignHooks: CampaignHooks? = null,
+    // D70 A: results recovered from a pending self-update marker, sent after registration.
+    private val recoveredResults: List<RecoveredResult> = emptyList(),
 ) {
     data class RegisterInfo(
         val deviceId: String,
@@ -229,6 +245,23 @@ class RelayClient(
                 if (endsAtMs != null && endsAtMs > 0) {
                     log("LDAH_CAMPAIGN_DEADLINE_RECEIVED ends_at=$endsAt")
                     campaignHooks?.scheduleEndsAt(endsAtMs)
+                }
+                // D70 A: report an install result recovered after a self-update process restart.
+                for (recovered in recoveredResults) {
+                    log(
+                        "LDAH_COMMAND_RESULT_REPLAY command_id=${recovered.commandId} " +
+                            "status=${recovered.status} recovered=true",
+                    )
+                    sendCommandResult(
+                        current,
+                        recovered.commandId,
+                        recovered.sessionId,
+                        recovered.status,
+                        recovered.errorCode,
+                        recovered.durationMs,
+                        recovered.implementation,
+                        recovered.data,
+                    )
                 }
                 true
             }
@@ -615,6 +648,8 @@ class RelayClient(
             "perm.action" to CommandFamily.APP_MANAGEMENT,
             // D66: destructive family member; the dispatcher rejects it without two approval_refs.
             "app.uninstall" to CommandFamily.APP_MANAGEMENT,
+            // D70: APK install/update (operator role, no approval; not D8 destructive).
+            "app.install" to CommandFamily.APP_MANAGEMENT,
         )
         private val ApprovalCommandNames = setOf("approval.requested", "approval.granted", "approval.denied")
 

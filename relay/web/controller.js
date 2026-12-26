@@ -374,8 +374,40 @@
         httpStatus: res.status,
         approval_id: data.approval_id || null,
         required_approvals: data.required_approvals || null,
+        // D70 B: a command for an offline device returns 202 queued (never assume it ran).
+        queued: data.status === 'queued',
+        queue_position: data.queue_position || null,
+        expires_at: data.expires_at || null,
       };
     });
+  }
+
+  // D70 B: follow a queued command (queued -> delivered -> result) through GET /v1/commands/{id}.
+  function pollQueuedCommand(commandId) {
+    var attempts = 0;
+    function tick() {
+      attempts += 1;
+      api('GET', '/v1/commands/' + encodeURIComponent(commandId)).then(function (res) {
+        var current = state.toolResult;
+        if (!current || current.command_id !== commandId) return;
+        if (!res.ok || !res.data) {
+          if (attempts < 120) setTimeout(tick, 2000);
+          return;
+        }
+        var status = res.data.status;
+        current.status = status;
+        if (status === 'queued' || status === 'delivered') {
+          showToolResult(current);
+          if (attempts < 120) setTimeout(tick, 1500);
+          return;
+        }
+        current.error_code = res.data.error_code || current.error_code;
+        current.implementation = res.data.implementation || current.implementation;
+        if (typeof res.data.duration_ms === 'number') current.duration_ms = res.data.duration_ms;
+        showToolResult(current);
+      });
+    }
+    setTimeout(tick, 1000);
   }
 
   function sendInput(action, args) {
@@ -409,10 +441,86 @@
     if (result.approval_id) {
       text += ' · approval ' + result.approval_id + ' (' + (result.required_approvals || 2) + ' approvals required)';
     }
-    text += ' · ' + result.latency_ms + ' ms';
+    // D70 B: queued commands show their queue position and expiry; never assume they ran.
+    if (result.status === 'queued') {
+      if (result.queue_position) text += ' · position ' + result.queue_position;
+      if (result.expires_at) text += ' · expires ' + result.expires_at;
+    }
+    if (typeof result.latency_ms === 'number') text += ' · ' + result.latency_ms + ' ms';
     node.textContent = text;
     node.className =
-      result.status === 'ok' ? 'tool-result ok' : result.status === 'pending' ? 'tool-result pending' : 'tool-result denied';
+      result.status === 'ok'
+        ? 'tool-result ok'
+        : result.status === 'pending' || result.status === 'queued' || result.status === 'delivered'
+          ? 'tool-result pending'
+          : 'tool-result denied';
+    if (result.queued && result.command_id && result.status === 'queued' && !result.polling) {
+      result.polling = true;
+      pollQueuedCommand(result.command_id);
+    }
+  }
+
+  // D70 A: upload an APK to the relay (bounded size, sha256 recorded) and issue app.install.
+  function installApk() {
+    var deviceId = activeDeviceId();
+    var input = el('apkFile');
+    var pkgInput = el('apkPackage');
+    if (!deviceId) {
+      setText('toolResult', 'no device selected');
+      return Promise.resolve(null);
+    }
+    if (!input || !input.files || input.files.length === 0) {
+      var missing = { family: 'app', action: 'install', args: {}, status: 'denied', error_code: 'no_apk_selected', latency_ms: 0 };
+      showToolResult(missing);
+      return Promise.resolve(null);
+    }
+    var pkg = (pkgInput && pkgInput.value.trim()) || '';
+    var file = input.files[0];
+    return file
+      .arrayBuffer()
+      .then(function (buf) {
+        return fetch('/v1/devices/' + encodeURIComponent(deviceId) + '/apk', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + state.token,
+            'Content-Type': 'application/vnd.android.package-archive',
+          },
+          cache: 'no-store',
+          body: buf,
+        }).then(function (r) {
+          return r.text().then(function (t) {
+            var d = null;
+            try {
+              d = t ? JSON.parse(t) : null;
+            } catch (e) {
+              d = { raw: t };
+            }
+            return { status: r.status, ok: r.ok, data: d };
+          });
+        });
+      })
+      .then(function (res) {
+        if (!res.ok || !res.data || !res.data.apk_id) {
+          showToolResult({
+            family: 'app',
+            action: 'install',
+            args: { package: pkg },
+            status: 'denied',
+            error_code: (res.data && res.data.error) || String(res.status),
+            latency_ms: 0,
+          });
+          return null;
+        }
+        return postCommand(deviceId, {
+          family: 'app',
+          action: 'install',
+          args: { apk_id: res.data.apk_id, package: pkg },
+        }).then(function (result) {
+          result.uploaded_sha256 = res.data.sha256 || null;
+          showToolResult(result);
+          return result;
+        });
+      });
   }
 
   function renderState() {
@@ -795,6 +903,9 @@
     });
     el('appsBtn').addEventListener('click', function () {
       loadApps();
+    });
+    el('installBtn').addEventListener('click', function () {
+      installApk();
     });
     el('approvalsBtn').addEventListener('click', function () {
       loadApprovals();

@@ -314,6 +314,18 @@ jobs:
             artifacts/release-settings-wrong.xml
             artifacts/release-state.txt
             artifacts/post-release-denied.json
+            artifacts/apk-upload.json
+            artifacts/apk-install.json
+            artifacts/apk-install-code.txt
+            artifacts/apk-install-state.txt
+            artifacts/apk-install-sha-mismatch.json
+            artifacts/queue-command.json
+            artifacts/queue-status-queued.json
+            artifacts/queue-status-result.json
+            artifacts/ends-stdout.txt
+            artifacts/ends-log.jsonl
+            artifacts/ends-denied.json
+            artifacts/ends-cert.pem
             artifacts/wssw11-stdout.txt
             artifacts/wssw11-cookies.txt
             artifacts/wssw-data/logs/ws-scrcpy-web.log
