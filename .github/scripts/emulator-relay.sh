@@ -176,6 +176,10 @@ for _ in $(seq 1 20); do
 done
 
 say "harness relay logcat after the tunnel closed"
+for _ in $(seq 1 20); do
+  if $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -q "LDAH_TUNNEL_CLOSED"; then break; fi
+  sleep 0.75
+done
 $ADB logcat -d -s LdahRelay:I 2>/dev/null | tail -40 || true
 
 say "pull the audit ledger off-device (D52 B) and verify chain + tunnel events off-device (D55 acceptance)"
