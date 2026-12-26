@@ -45,6 +45,8 @@ class CampaignController(
     private val deviceId: String?,
     private val closeTunnel: (String) -> Unit = {},
     private val endSessions: (String) -> Unit = {},
+    // D71 F: release and campaign end also disarm (guards, self-heal, keep-alive FGS, watchdog).
+    private val disarmPersistence: (String) -> Unit = {},
     private val log: (String) -> Unit = {},
 ) {
     private val lock = Any()
@@ -113,6 +115,7 @@ class CampaignController(
                     ),
                 )
                 log("LDAH_CAMPAIGN_ENDED reason=$reason state=from_released")
+                disarmPersistence(reason)
                 return null
             }
             CampaignPhase.ACTIVE, CampaignPhase.HOLD -> Unit
@@ -129,6 +132,7 @@ class CampaignController(
         )
         endSessions("campaign_ended")
         closeTunnel("campaign_ended")
+        disarmPersistence(reason)
         log("LDAH_CAMPAIGN_ENDED reason=$reason")
         null
     }
@@ -192,6 +196,9 @@ class CampaignController(
             val evaluation = ReleaseEvaluator.evaluate(challenge, code, nowMs)
             when (evaluation.verdict) {
                 ReleaseVerdict.ACCEPTED -> {
+                    // D71 F: release disarms persistence before the release effect set turns
+                    // accessibility off, so self-heal cannot re-enable it.
+                    disarmPersistence("release")
                     val effects = applyReleaseEffects()
                     challengeStore.clear()
                     setPhase(CampaignPhase.RELEASED)

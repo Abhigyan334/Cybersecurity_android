@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.ldah.internal/audit.schema.json",
   "title": "LDAH Audit Row",
-  "description": "Append-only, hash-chained audit row. Draft 7 (Slice 10, baseline v0.7-contracts). Covers §0, §7, §11, D2, D8, D9, D11, D13, D14, D16, D18, D20, D21, D22, D23, D24, D28, D29, D30, D31, C1-C7, D50, D52, D54, D55, D58, D59. Draft 5 adds event types onboarding_step (with step and step_name) and audit_chain_broken. Draft 6 adds command_rejected (unsigned, wrongly signed, malformed, expired, unknown or scope-denied relay command) and the Slice 8 tunnel options object for options_hash. Draft 7 adds command_received and command_finished (D59 command path: command_finished requires duration_ms; denial writes command_rejected) and the scrcpy-server options object for options_hash (D58: args observed on the device and scrcpy_server_version). Draft 8 (D60/D61) requires session_id on session_started and session_ended (controller-initiated stream sessions; remote-initiated indicator rule) and records scrcpy_server_started/scrcpy_server_stopped rows emitted by the controller side (relay ADB poll). Draft 9 (D62/D63) adds no new event types or required fields: session_ended with reason device_disconnected (D62), and command_received/command_finished rows for the D63 commands state.get (state_inventory), app.list, app.action and perm.action (app_management) with after_state.implementation shell and options_hash of the argument object. Draft 10 (D66) adds approval flow rules: approval_requested rows (actor_type operator, command_family approval, approval_refs carries the approval request id), approval_granted/approval_denied rows (actor_type approver, command_family approval, approval_refs carries the approval request id), and destructive command rows (command_received/command_finished for app.uninstall) whose destructive_action requires two distinct approval_refs; a command_rejected row for a destructive action without two approval_refs (error_code approval_required) leaves destructive_action null and records the approval_refs the envelope actually carried. Draft 11 (D67/D68) adds no event types or required fields: hold_campaign / resume_campaign rows (command_family campaign, actor_type operator with operator_id, no approval_refs, D68 A), campaign_ended rows (command_family campaign, reason release or campaign_ends_at, after_state records enrollment_removed and the release effects for a release, D68 A/B), release_requested rows (command_family enrollment, two distinct approval_refs, after_state challenge_id/expires_at, written from the signed release.challenge, D68 B) and release_code_entered rows (command_family enrollment, action release.code, status success or failed with error_code wrong_code/code_expired and after_state.accepted/attempts/challenge_id; the typed digits are never stored or hashed, D68 B). Commands after release are denied with error_code campaign_released; during hold sessions and tunnel opens are denied with campaign_held; after campaign.ends_at every family except enrollment is denied with campaign_ended. Draft 12 (D69/D70) adds no new harness event types or required fields: app.install command_received/command_finished rows (action app.install, command_family app_management, implementation shell, after_state package/sha256/version/apk_id; the self-update recovery row carries after_state.recovered true; failed or rejected installs carry error_code install_sha_mismatch, install_package_mismatch, install_invalid_apk, install_download_failed, install_failed, install_stage_failed or install_shell_unavailable; install is not on the D8 destructive list, so destructive_action and approval_refs are not required). Queue and APK lifecycle rows (apk_uploaded, command_queued, command_delivered, command_expired) are relay-log rows, not harness ledger rows.",
+  "description": "Append-only, hash-chained audit row. Draft 7 (Slice 10, baseline v0.7-contracts). Covers \u00a70, \u00a77, \u00a711, D2, D8, D9, D11, D13, D14, D16, D18, D20, D21, D22, D23, D24, D28, D29, D30, D31, C1-C7, D50, D52, D54, D55, D58, D59. Draft 5 adds event types onboarding_step (with step and step_name) and audit_chain_broken. Draft 6 adds command_rejected (unsigned, wrongly signed, malformed, expired, unknown or scope-denied relay command) and the Slice 8 tunnel options object for options_hash. Draft 7 adds command_received and command_finished (D59 command path: command_finished requires duration_ms; denial writes command_rejected) and the scrcpy-server options object for options_hash (D58: args observed on the device and scrcpy_server_version). Draft 8 (D60/D61) requires session_id on session_started and session_ended (controller-initiated stream sessions; remote-initiated indicator rule) and records scrcpy_server_started/scrcpy_server_stopped rows emitted by the controller side (relay ADB poll). Draft 9 (D62/D63) adds no new event types or required fields: session_ended with reason device_disconnected (D62), and command_received/command_finished rows for the D63 commands state.get (state_inventory), app.list, app.action and perm.action (app_management) with after_state.implementation shell and options_hash of the argument object. Draft 10 (D66) adds approval flow rules: approval_requested rows (actor_type operator, command_family approval, approval_refs carries the approval request id), approval_granted/approval_denied rows (actor_type approver, command_family approval, approval_refs carries the approval request id), and destructive command rows (command_received/command_finished for app.uninstall) whose destructive_action requires two distinct approval_refs; a command_rejected row for a destructive action without two approval_refs (error_code approval_required) leaves destructive_action null and records the approval_refs the envelope actually carried. Draft 11 (D67/D68) adds no event types or required fields: hold_campaign / resume_campaign rows (command_family campaign, actor_type operator with operator_id, no approval_refs, D68 A), campaign_ended rows (command_family campaign, reason release or campaign_ends_at, after_state records enrollment_removed and the release effects for a release, D68 A/B), release_requested rows (command_family enrollment, two distinct approval_refs, after_state challenge_id/expires_at, written from the signed release.challenge, D68 B) and release_code_entered rows (command_family enrollment, action release.code, status success or failed with error_code wrong_code/code_expired and after_state.accepted/attempts/challenge_id; the typed digits are never stored or hashed, D68 B). Commands after release are denied with error_code campaign_released; during hold sessions and tunnel opens are denied with campaign_held; after campaign.ends_at every family except enrollment is denied with campaign_ended. Draft 12 (D69/D70) adds no new harness event types or required fields: app.install command_received/command_finished rows (action app.install, command_family app_management, implementation shell, after_state package/sha256/version/apk_id; the self-update recovery row carries after_state.recovered true; failed or rejected installs carry error_code install_sha_mismatch, install_package_mismatch, install_invalid_apk, install_download_failed, install_failed, install_stage_failed or install_shell_unavailable; install is not on the D8 destructive list, so destructive_action and approval_refs are not required). Queue and APK lifecycle rows (apk_uploaded, command_queued, command_delivered, command_expired) are relay-log rows, not harness ledger rows. Draft 13 (D71, Slice 16) adds the persistence-layer row rules on the persistence family: command_received/command_finished for persistence.privileges (after_state device_admin, write_secure_settings), persistence.keepalive, persistence.guard (guard_budget_ms, guard_max_blocks) and persistence.disarm (D8 destructive_action disarm_persistence with two approval_refs); keepalive_activated (after_state.reason); self_heal_activated; launcher_visibility_changed for app.display_mode (after_state.mode visible|hidden, enabled); uninstall-dialog guard rows block_budget_armed (block_expires_at and device_id), uninstall_prompt_blocked, block_budget_expired, block_budget_exhausted and device_admin_back_intercepted; and disarm_persistence (destructive_action disarm_persistence, two approval_refs, after_state enrollment_kept true). No new event types. Tag v0.13-contracts.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -38,7 +38,10 @@
       "description": "Monotonic position in the server audit ledger. Starts at 1."
     },
     "prev_hash": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "pattern": "^[0-9a-f]{64}$",
       "description": "this_hash of the previous row. Null only for seq 1."
     },
@@ -52,11 +55,17 @@
       "minLength": 1
     },
     "device_id": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Target device. Null for events that have no target device, such as seat events. A seat is never a target (D11)."
     },
     "seat_id": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Operator seat identifier for seat_enrolled and seat_revoked rows (D11)."
     },
     "campaign_id": {
@@ -65,8 +74,11 @@
       "description": "Required campaign identifier (D18)."
     },
     "operator_id": {
-      "type": ["string", "null"],
-      "description": "Operator identity for §11. String for operator and approver actors; null allowed for server and harness events."
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Operator identity for \u00a711. String for operator and approver actors; null allowed for server and harness events."
     },
     "timestamp": {
       "type": "string",
@@ -165,7 +177,12 @@
     },
     "actor_type": {
       "type": "string",
-      "enum": ["operator", "approver", "relay", "harness"],
+      "enum": [
+        "operator",
+        "approver",
+        "relay",
+        "harness"
+      ],
       "description": "D20e actor classification."
     },
     "actor_id": {
@@ -174,95 +191,174 @@
       "description": "Operator id, approver id, server id, or harness/device id."
     },
     "signing_key_id": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Server signing key that signed the command envelope. Null only for local harness events with no server-signed command."
     },
     "approval_refs": {
       "type": "array",
       "uniqueItems": true,
-      "items": { "type": "string", "minLength": 1 },
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
       "default": [],
       "description": "Approval record ids. At least two distinct ids for a D8 destructive action or release_requested."
     },
     "before_state": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "description": "State before the action. Null only when no prior state exists."
     },
     "after_state": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "description": "State after the action. Null when the action failed before a change."
     },
     "result": {
       "type": "object",
-      "required": ["status"],
+      "required": [
+        "status"
+      ],
       "properties": {
         "status": {
           "type": "string",
-          "enum": ["success", "failed", "denied", "queued", "cancelled"]
+          "enum": [
+            "success",
+            "failed",
+            "denied",
+            "queued",
+            "cancelled"
+          ]
         },
-        "summary": { "type": "string" },
-        "error_code": { "type": ["string", "null"] }
+        "summary": {
+          "type": "string"
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       },
       "additionalProperties": true
     },
     "session_id": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Session this row belongs to, when the action is session-scoped."
     },
     "initiator": {
-      "type": ["string", "null"],
-      "enum": ["host", "controller", null]
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "host",
+        "controller",
+        null
+      ]
     },
     "indicator_location": {
-      "type": ["string", "null"],
-      "enum": ["phone", "controller", null]
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "phone",
+        "controller",
+        null
+      ]
     },
     "os_indicator": {
-      "type": ["boolean", "null"],
+      "type": [
+        "boolean",
+        "null"
+      ],
       "description": "Mirrors the session row when an OS-managed indicator appears on the phone."
     },
     "fallback_mode": {
-      "type": ["string", "null"],
-      "enum": ["remote_optin", "host_only", "never", null],
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "remote_optin",
+        "host_only",
+        "never",
+        null
+      ],
       "description": "Optional mirror of the session fallback_mode."
     },
     "options_hash": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "pattern": "^[0-9a-f]{64}$",
       "description": "D28 canonical hash of the event option/argument object: lowercase hex SHA-256 of RFC 8785 (JCS) canonical JSON, UTF-8, no whitespace. scrcpy and tunnel events: {args:[...], scrcpy_server_version}. Helper calls: {method, args}. Slice 8 tunnel (no scrcpy-server yet, D55 C): the options object is {\"args\":[\"connect\",\"127.0.0.1:5555\"],\"scrcpy_server_version\":\"none\"}. Required for adb_tunnel_opened, adb_tunnel_closed, scrcpy_server_started, scrcpy_server_stopped, helper_call_accepted. Arguments are hashed, never stored."
     },
     "reason": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "minLength": 1,
       "description": "Reason text. Required for adb_tcp_pinned, adb_tcp_unpinned (D24), and helper_session_ended (D30, for example \"idle\")."
     },
     "block_expires_at": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "format": "date-time",
       "description": "ISO-8601 UTC deadline of the block budget: armed_at + 5 minutes. Required on block_budget_armed (D29)."
     },
     "credential_id": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "minLength": 1,
       "description": "Opaque UUIDv7 or ULID assigned at capture time, not derived from the credential value (D31). Required on credential_capture_destroyed and credential_capture_expired. Never on rows of a fixture session."
     },
     "duration_ms": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "minimum": 0,
       "description": "Helper call duration in milliseconds. Required on helper_call_accepted (D30) and on command_finished (D59, executor run time in milliseconds)."
     },
     "result_status": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "minLength": 1,
       "description": "Helper call result status. Required on helper_call_accepted (D30)."
     },
     "caller_uid": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "minimum": 0,
       "description": "UID of the helper caller, from Binder.getCallingUid(). Required on helper_call_accepted and helper_call_rejected (D30)."
     },
     "destructive_action": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "enum": [
         null,
         "uninstall_enrolled_app",
@@ -277,148 +373,291 @@
   "allOf": [
     {
       "if": {
-        "properties": { "seq": { "const": 1 } },
-        "required": ["seq"]
+        "properties": {
+          "seq": {
+            "const": 1
+          }
+        },
+        "required": [
+          "seq"
+        ]
       },
       "then": {
-        "properties": { "prev_hash": { "type": "null" } }
+        "properties": {
+          "prev_hash": {
+            "type": "null"
+          }
+        }
       },
       "else": {
-        "properties": { "prev_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
-      }
-    },
-    {
-      "if": {
         "properties": {
-          "destructive_action": { "type": "string" }
-        },
-        "required": ["destructive_action"]
-      },
-      "then": {
-        "properties": {
-          "approval_refs": { "minItems": 2 }
+          "prev_hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
         }
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "release_requested" } },
-        "required": ["event_type"]
+        "properties": {
+          "destructive_action": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "destructive_action"
+        ]
       },
       "then": {
         "properties": {
-          "approval_refs": { "minItems": 2 }
+          "approval_refs": {
+            "minItems": 2
+          }
         }
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "disarm_persistence" } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "const": "release_requested"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "destructive_action": { "const": "disarm_persistence" }
+          "approval_refs": {
+            "minItems": 2
+          }
         }
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "enum": ["seat_enrolled", "seat_revoked"] } },
-        "required": ["event_type"]
-      },
-      "then": {
         "properties": {
-          "seat_id": { "type": "string", "minLength": 1 },
-          "device_id": { "type": "null" }
+          "event_type": {
+            "const": "disarm_persistence"
+          }
         },
-        "required": ["seat_id"]
-      }
-    },
-    {
-      "if": {
-        "properties": { "event_type": { "enum": ["approval_granted", "approval_denied"] } },
-        "required": ["event_type"]
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "actor_type": { "const": "approver" }
+          "destructive_action": {
+            "const": "disarm_persistence"
+          }
         }
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "approval_requested" } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "enum": [
+              "seat_enrolled",
+              "seat_revoked"
+            ]
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "actor_type": { "const": "operator" },
-          "command_family": { "const": "approval" },
-          "approval_refs": { "minItems": 1 }
+          "seat_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device_id": {
+            "type": "null"
+          }
         },
-        "required": ["operator_id"]
+        "required": [
+          "seat_id"
+        ]
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "enum": ["approval_granted", "approval_denied"] } },
-        "required": ["event_type"]
-      },
-      "then": {
         "properties": {
-          "command_family": { "const": "approval" },
-          "approval_refs": { "minItems": 1 }
+          "event_type": {
+            "enum": [
+              "approval_granted",
+              "approval_denied"
+            ]
+          }
         },
-        "required": ["operator_id"]
-      }
-    },
-    {
-      "if": {
-        "properties": { "event_type": { "const": "hold_campaign" } },
-        "required": ["event_type"]
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "actor_type": { "const": "operator" }
+          "actor_type": {
+            "const": "approver"
+          }
         }
       }
     },
     {
       "if": {
-        "properties": { "actor_type": { "enum": ["operator", "approver"] } },
-        "required": ["actor_type"]
+        "properties": {
+          "event_type": {
+            "const": "approval_requested"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "operator_id": { "type": "string", "minLength": 1 }
+          "actor_type": {
+            "const": "operator"
+          },
+          "command_family": {
+            "const": "approval"
+          },
+          "approval_refs": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "operator_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "enum": [
+              "approval_granted",
+              "approval_denied"
+            ]
+          }
+        },
+        "required": [
+          "event_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "command_family": {
+            "const": "approval"
+          },
+          "approval_refs": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "operator_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "hold_campaign"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "actor_type": {
+            "const": "operator"
+          }
         }
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "adb_tcp_pinned" } },
-        "required": ["event_type"]
+        "properties": {
+          "actor_type": {
+            "enum": [
+              "operator",
+              "approver"
+            ]
+          }
+        },
+        "required": [
+          "actor_type"
+        ]
       },
       "then": {
         "properties": {
-          "reason": { "type": "string", "minLength": 1 },
-          "device_id": { "type": "string", "minLength": 1 }
-        },
-        "required": ["reason", "device_id"]
+          "operator_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "adb_tcp_unpinned" } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "const": "adb_tcp_pinned"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "reason": { "type": "string", "minLength": 1 },
-          "device_id": { "type": "string", "minLength": 1 }
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["reason", "device_id"]
+        "required": [
+          "reason",
+          "device_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "adb_tcp_unpinned"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "reason",
+          "device_id"
+        ]
       }
     },
     {
@@ -433,169 +672,344 @@
             ]
           }
         },
-        "required": ["event_type"]
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "options_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "session_id": { "type": "string", "minLength": 1 }
+          "options_hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["options_hash", "session_id"]
-      }
-    },
-    {
-      "if": {
-        "properties": { "event_type": { "const": "block_budget_armed" } },
-        "required": ["event_type"]
-      },
-      "then": {
-        "properties": {
-          "block_expires_at": { "type": "string", "format": "date-time" },
-          "device_id": { "type": "string", "minLength": 1 }
-        },
-        "required": ["block_expires_at", "device_id"]
-      }
-    },
-    {
-      "if": {
-        "properties": { "event_type": { "const": "block_budget_expired" } },
-        "required": ["event_type"]
-      },
-      "then": {
-        "properties": {
-          "device_id": { "type": "string", "minLength": 1 }
-        },
-        "required": ["device_id"]
+        "required": [
+          "options_hash",
+          "session_id"
+        ]
       }
     },
     {
       "if": {
         "properties": {
           "event_type": {
-            "enum": ["credential_capture_destroyed", "credential_capture_expired"]
+            "const": "block_budget_armed"
           }
         },
-        "required": ["event_type"]
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "session_id": { "type": "string", "minLength": 1 },
-          "credential_id": { "type": "string", "minLength": 1 }
+          "block_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["session_id", "credential_id"]
+        "required": [
+          "block_expires_at",
+          "device_id"
+        ]
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "command_finished" } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "const": "block_budget_expired"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "duration_ms": { "type": "integer", "minimum": 0 }
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["duration_ms"]
+        "required": [
+          "device_id"
+        ]
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "enum": ["session_started", "session_ended"] } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "enum": [
+              "credential_capture_destroyed",
+              "credential_capture_expired"
+            ]
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "session_id": { "type": "string", "minLength": 1 }
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "credential_id": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["session_id"]
+        "required": [
+          "session_id",
+          "credential_id"
+        ]
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "helper_call_accepted" } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "const": "command_finished"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "options_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "duration_ms": { "type": "integer", "minimum": 0 },
-          "result_status": { "type": "string", "minLength": 1 },
-          "caller_uid": { "type": "integer", "minimum": 0 }
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
         },
-        "required": ["options_hash", "duration_ms", "result_status", "caller_uid"]
+        "required": [
+          "duration_ms"
+        ]
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "helper_call_rejected" } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "enum": [
+              "session_started",
+              "session_ended"
+            ]
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "caller_uid": { "type": "integer", "minimum": 0 }
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["caller_uid"]
+        "required": [
+          "session_id"
+        ]
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "helper_session_ended" } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "const": "helper_call_accepted"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "reason": { "type": "string", "minLength": 1 }
+          "options_hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "result_status": {
+            "type": "string",
+            "minLength": 1
+          },
+          "caller_uid": {
+            "type": "integer",
+            "minimum": 0
+          }
         },
-        "required": ["reason"]
+        "required": [
+          "options_hash",
+          "duration_ms",
+          "result_status",
+          "caller_uid"
+        ]
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "block_budget_exhausted" } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "const": "helper_call_rejected"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "device_id": { "type": "string", "minLength": 1 }
+          "caller_uid": {
+            "type": "integer",
+            "minimum": 0
+          }
         },
-        "required": ["device_id"]
+        "required": [
+          "caller_uid"
+        ]
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "onboarding_step" } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "const": "helper_session_ended"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "step": { "type": "integer", "minimum": 1 },
-          "step_name": { "type": "string", "minLength": 1 }
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["step", "step_name"]
+        "required": [
+          "reason"
+        ]
       }
     },
     {
       "if": {
-        "properties": { "session_id": { "type": "string" } },
-        "required": ["session_id"]
+        "properties": {
+          "event_type": {
+            "const": "block_budget_exhausted"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
-          "initiator": { "type": "string" },
-          "indicator_location": { "type": "string" }
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          }
         },
-        "required": ["initiator", "indicator_location"]
+        "required": [
+          "device_id"
+        ]
       }
     },
     {
       "if": {
-        "properties": { "event_type": { "const": "command_rejected" } },
-        "required": ["event_type"]
+        "properties": {
+          "event_type": {
+            "const": "onboarding_step"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "step_name": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "step",
+          "step_name"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      },
+      "then": {
+        "properties": {
+          "initiator": {
+            "type": "string"
+          },
+          "indicator_location": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "initiator",
+          "indicator_location"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "command_rejected"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
       },
       "then": {
         "properties": {
           "result": {
-            "properties": { "status": { "enum": ["denied", "failed"] } },
-            "required": ["error_code"]
+            "properties": {
+              "status": {
+                "enum": [
+                  "denied",
+                  "failed"
+                ]
+              }
+            },
+            "required": [
+              "error_code"
+            ]
           }
         }
       }

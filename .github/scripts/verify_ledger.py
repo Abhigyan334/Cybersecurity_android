@@ -23,7 +23,7 @@ Usage:
                    [--expect-campaign-end]
                    [--expect-install <command_id> <package>]
                    [--expect-install-sha-mismatch <command_id>]
-                   [--expect-queue-replay <command_id>]
+                   [--expect-queue-replay <command_id>] [--expect-d71]
 
 Exit code 0 only when the chain verifies, and:
   --expect-onboarding  the ledger reads 6 onboarding_step rows, then pairing_attempted,
@@ -827,6 +827,128 @@ def check_install_sha_mismatch(rows, command_id):
     )
 
 
+def check_d71(rows):
+    """D71 (Slice 16): persistence layer rows."""
+    problems = []
+
+    def finished(action):
+        return [
+            r for r in rows
+            if r.get("event_type") == "command_finished" and r.get("action") == action
+        ]
+
+    priv = finished("persistence.privileges")
+    if not priv:
+        problems.append("no command_finished row for persistence.privileges")
+    else:
+        r = priv[-1]
+        after = r.get("after_state") or {}
+        if r.get("command_family") != "persistence":
+            problems.append(f"persistence.privileges command_family is {r.get('command_family')!r}")
+        if result_status(r) != "success":
+            problems.append(f"persistence.privileges result is not success: {r.get('result')!r}")
+        if after.get("device_admin") != "ok" or after.get("write_secure_settings") != "ok":
+            problems.append(f"persistence.privileges after_state incomplete: {after!r}")
+
+    ka_cmd = finished("persistence.keepalive")
+    if not ka_cmd:
+        problems.append("no command_finished row for persistence.keepalive")
+    elif result_status(ka_cmd[-1]) != "success":
+        problems.append(f"persistence.keepalive result is not success: {ka_cmd[-1].get('result')!r}")
+
+    guard_cmd = finished("persistence.guard")
+    if not guard_cmd:
+        problems.append("no command_finished row for persistence.guard")
+    elif result_status(guard_cmd[-1]) != "success":
+        problems.append(f"persistence.guard result is not success: {guard_cmd[-1].get('result')!r}")
+
+    display = finished("app.display_mode")
+    modes = {(r.get("after_state") or {}).get("mode") for r in display}
+    if not display:
+        problems.append("no command_finished row for app.display_mode")
+    elif "hidden" not in modes or "visible" not in modes:
+        problems.append(f"app.display_mode rows do not cover hidden and visible: {sorted(m for m in modes if m)}")
+
+    ka = [r for r in rows if r.get("event_type") == "keepalive_activated"]
+    if not ka:
+        problems.append("no keepalive_activated row")
+    else:
+        after = ka[-1].get("after_state") or {}
+        if not isinstance(after.get("reason"), str) or not after["reason"]:
+            problems.append(f"keepalive_activated row has no after_state.reason: {after!r}")
+
+    sh = [r for r in rows if r.get("event_type") == "self_heal_activated"]
+    if not sh:
+        problems.append("no self_heal_activated row")
+
+    armed = [r for r in rows if r.get("event_type") == "block_budget_armed"]
+    if not armed:
+        problems.append("no block_budget_armed row")
+    else:
+        r = armed[-1]
+        a = r.get("after_state") or {}
+        expires = r.get("block_expires_at") or a.get("block_expires_at")
+        if not isinstance(expires, str) or not expires:
+            problems.append(f"block_budget_armed row has no block_expires_at: seq {r.get('seq')}")
+        if not isinstance(r.get("device_id"), str) or not r["device_id"]:
+            problems.append(f"block_budget_armed row has no device_id: seq {r.get('seq')}")
+
+    blocked = [r for r in rows if r.get("event_type") == "uninstall_prompt_blocked"]
+    if not blocked:
+        problems.append("no uninstall_prompt_blocked row")
+    expired = [r for r in rows if r.get("event_type") == "block_budget_expired"]
+    if not expired:
+        problems.append("no block_budget_expired row")
+    exhausted = [r for r in rows if r.get("event_type") == "block_budget_exhausted"]
+    if not exhausted:
+        problems.append("no block_budget_exhausted row")
+
+    vis = [r for r in rows if r.get("event_type") == "launcher_visibility_changed"]
+    vis_modes = {(r.get("after_state") or {}).get("mode") for r in vis}
+    if "hidden" not in vis_modes or "visible" not in vis_modes:
+        problems.append(f"launcher_visibility_changed rows do not cover hidden and visible: {sorted(m for m in vis_modes if m)}")
+
+    disarm_rows = [r for r in rows if r.get("event_type") == "disarm_persistence"]
+    if not disarm_rows:
+        problems.append("no disarm_persistence row")
+    else:
+        r = disarm_rows[-1]
+        refs = [x for x in (r.get("approval_refs") or []) if x]
+        if r.get("destructive_action") != "disarm_persistence":
+            problems.append(f"disarm_persistence row destructive_action is {r.get('destructive_action')!r}")
+        if len(set(refs)) < 2:
+            problems.append(f"disarm_persistence row needs two distinct approval_refs, got {refs!r}")
+        if result_status(r) != "success":
+            problems.append(f"disarm_persistence result is not success: {r.get('result')!r}")
+
+    disarm_cmd = finished("persistence.disarm")
+    if not disarm_cmd:
+        problems.append("no command_finished row for persistence.disarm")
+    else:
+        r = disarm_cmd[-1]
+        refs = [x for x in (r.get("approval_refs") or []) if x]
+        if r.get("destructive_action") != "disarm_persistence":
+            problems.append(f"persistence.disarm command_finished destructive_action is {r.get('destructive_action')!r}")
+        if len(set(refs)) < 2:
+            problems.append(f"persistence.disarm command_finished needs two distinct approval_refs, got {refs!r}")
+        if result_status(r) != "success":
+            problems.append(f"persistence.disarm result is not success: {r.get('result')!r}")
+        after = r.get("after_state") or {}
+        if after.get("enrollment_kept") is not True:
+            problems.append(f"persistence.disarm after_state.enrollment_kept is {after.get('enrollment_kept')!r}")
+
+    if problems:
+        return False, "; ".join(problems)
+    return True, (
+        f"persistence.privileges + keepalive + guard + display_mode (hidden/visible) command rows; "
+        f"keepalive_activated x{len(ka)}, self_heal_activated x{len(sh)}, block_budget_armed x{len(armed)}, "
+        f"uninstall_prompt_blocked x{len(blocked)}, block_budget_expired x{len(expired)}, "
+        f"block_budget_exhausted x{len(exhausted)}, launcher_visibility_changed x{len(vis)}, "
+        f"disarm_persistence seq {disarm_rows[-1].get('seq')} with "
+        f"{len(set(x for x in (disarm_rows[-1].get('approval_refs') or []) if x))} approval_refs"
+    )
+
+
 def check_campaign_end(rows):
     ended = [
         r for r in rows
@@ -873,6 +995,7 @@ def main():
     expect_campaign_lifecycle = "--expect-campaign-lifecycle" in args
     expect_release = "--expect-release" in args
     expect_campaign_end = "--expect-campaign-end" in args
+    expect_d71 = "--expect-d71" in args
     expect_installs = []
     expect_install_sha_mismatches = []
     expect_queue_replays = []
@@ -1064,6 +1187,12 @@ def main():
         print(f"release ledger: {'OK' if ok16 else 'MISMATCH'} - {msg16}")
         if not ok16:
             print(f"LEDGER VERIFY FAIL: {msg16}")
+            return 1
+    if expect_d71:
+        ok21, msg21 = check_d71(rows)
+        print(f"d71 persistence ledger: {'OK' if ok21 else 'MISMATCH'} - {msg21}")
+        if not ok21:
+            print(f"LEDGER VERIFY FAIL: {msg21}")
             return 1
     if expect_campaign_end:
         ok17, msg17 = check_campaign_end(rows)

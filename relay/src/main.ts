@@ -1236,7 +1236,7 @@ async function openReleaseApprovalRequest(device: Device, seat: SeatRecord, res:
 async function openApprovalRequest(
   device: Device,
   seat: SeatRecord,
-  plan: { command: string; args: { [key: string]: Json }; destructive?: string },
+  plan: { command: string; wireFamily?: string; args: { [key: string]: Json }; destructive?: string },
   res: ServerResponse,
 ): Promise<void> {
   const pkg = String(plan.args["package"] ?? "");
@@ -1245,6 +1245,9 @@ async function openApprovalRequest(
     campaign_id: device.campaignId,
     command: plan.command,
     package: pkg,
+    // D71: the approved command's family and params (persistence.disarm has no package).
+    command_family: plan.wireFamily ?? "app_management",
+    params: plan.args,
     actor: { seat_id: seat.seat_id, operator_id: seat.operator_id, role: seat.role },
     command_id: crypto.randomUUID(),
   });
@@ -1835,11 +1838,12 @@ async function handleApprovalDecision(
       data: null,
     };
     if (device && device.ws && !device.ws.isClosed) {
-      const commandParams: Record<string, Json> = { package: request.package };
+      // D71: the approved command uses the family and params recorded on the request.
+      const commandParams: Record<string, Json> = request.params ?? { package: request.package };
       const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
       const envelope = buildEnvelope({
         command: request.command,
-        commandFamily: "app_management",
+        commandFamily: request.command_family ?? "app_management",
         deviceId: device.deviceId,
         campaignId: device.campaignId,
         sessionId,

@@ -96,6 +96,8 @@ class ScopeGate(
             CommandFamily.INPUT_AUTOMATION,
             CommandFamily.SCREEN,
             CommandFamily.NOTIFICATION_LAUNCH_FIXTURES,
+            // D71 (Slice 16): the persistence layer runs on enrolled lab devices.
+            CommandFamily.PERSISTENCE,
         )
 
         /** TEST_TARGET add-ons on top of [LAB_INFRA_FAMILIES]. */

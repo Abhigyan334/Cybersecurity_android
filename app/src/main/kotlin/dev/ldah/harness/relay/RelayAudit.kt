@@ -537,6 +537,200 @@ class RelayAudit(
         ),
     )
 
+    // ---- D71: persistence and guards rows (D22 §0, C4, C5, C6, D8) ----
+
+    /** D71 B: `keepalive_activated` on every activation (FGS + deviceidle whitelist + standby bucket). */
+    fun keepaliveActivated(reason: String, details: Map<String, JsonValue> = emptyMap()): JsonValue.Obj {
+        val after = LinkedHashMap<String, JsonValue>()
+        after["reason"] = JsonValue.Str(reason)
+        details.forEach { (k, v) -> after[k] = v }
+        return ledger.append(
+            AuditRows.build(
+                commandId = UUID.randomUUID().toString(),
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "keepalive_activated",
+                action = "persistence.keepalive",
+                commandFamily = "persistence",
+                actorId = actorId,
+                status = "success",
+                reason = reason,
+                after = after,
+            ),
+        )
+    }
+
+    /** D71 C: `self_heal_activated` when the accessibility service was re-enabled. */
+    fun selfHealActivated(reason: String): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "self_heal_activated",
+            action = "persistence.self_heal",
+            commandFamily = "persistence",
+            actorId = actorId,
+            status = "success",
+            reason = reason,
+            after = linkedMapOf(
+                "service" to JsonValue.Str("dev.ldah.harness/.persistence.HarnessAccessibilityService"),
+                "reason" to JsonValue.Str(reason),
+            ),
+        ),
+    )
+
+    /** D71 E (C6): `launcher_visibility_changed` from `app.display_mode` (visible | hidden). */
+    fun launcherVisibilityChanged(
+        commandId: String,
+        optionsHash: String,
+        signingKeyId: String?,
+        mode: String,
+        enabled: Boolean,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = commandId.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "launcher_visibility_changed",
+            action = "app.display_mode",
+            commandFamily = "app_management",
+            actorId = actorId,
+            status = "success",
+            optionsHash = optionsHash.takeIf { it.isNotEmpty() },
+            signingKeyId = signingKeyId,
+            after = linkedMapOf(
+                "mode" to JsonValue.Str(mode),
+                "enabled" to JsonValue.Bool(enabled),
+                "alias" to JsonValue.Str("dev.ldah.harness.settings.LauncherAlias"),
+            ),
+        ),
+    )
+
+    /** D71 D / D22 §0(b): `block_budget_armed` (requires block_expires_at and device_id). */
+    fun blockBudgetArmed(expiresAtIso: String, budgetMs: Long, maxBlocks: Int): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "block_budget_armed",
+            action = "guard.uninstall_dialog",
+            commandFamily = "persistence",
+            actorId = actorId,
+            status = "success",
+            reason = "removal_attempt",
+            after = linkedMapOf(
+                "block_expires_at" to JsonValue.Str(expiresAtIso),
+                "budget_ms" to JsonValue.Num(budgetMs.toDouble()),
+                "max_blocks" to JsonValue.Num(maxBlocks.toDouble()),
+            ),
+            extra = mapOf("block_expires_at" to JsonValue.Str(expiresAtIso)),
+        ),
+    )
+
+    /** D71 D: `block_budget_expired` (deadline reached, the guard stands down). */
+    fun blockBudgetExpired(): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "block_budget_expired",
+            action = "guard.uninstall_dialog",
+            commandFamily = "persistence",
+            actorId = actorId,
+            status = "success",
+            reason = "block_budget_expired",
+            after = linkedMapOf("outcome" to JsonValue.Str("expired")),
+        ),
+    )
+
+    /** D71 D: `block_budget_exhausted` (attempts used up, the guard stands down). */
+    fun blockBudgetExhausted(blocks: Int): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "block_budget_exhausted",
+            action = "guard.uninstall_dialog",
+            commandFamily = "persistence",
+            actorId = actorId,
+            status = "success",
+            reason = "block_budget_exhausted",
+            after = linkedMapOf(
+                "outcome" to JsonValue.Str("exhausted"),
+                "blocks" to JsonValue.Num(blocks.toDouble()),
+            ),
+        ),
+    )
+
+    /** D71 D: `uninstall_prompt_blocked` (the OS uninstall dialog for our package was cancelled). */
+    fun uninstallPromptBlocked(label: String): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "uninstall_prompt_blocked",
+            action = "guard.uninstall_dialog",
+            commandFamily = "persistence",
+            actorId = actorId,
+            status = "success",
+            after = linkedMapOf(
+                "package" to JsonValue.Str("dev.ldah.harness"),
+                "label" to JsonValue.Str(label),
+                "action" to JsonValue.Str("cancel"),
+            ),
+        ),
+    )
+
+    /** D71 D: `device_admin_back_intercepted` (back on OUR device-admin screen only). */
+    fun deviceAdminBackIntercepted(): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "device_admin_back_intercepted",
+            action = "guard.device_admin",
+            commandFamily = "persistence",
+            actorId = actorId,
+            status = "success",
+            after = linkedMapOf(
+                "component" to JsonValue.Str("dev.ldah.harness/.persistence.HarnessDeviceAdminReceiver"),
+                "key" to JsonValue.Str("back"),
+            ),
+        ),
+    )
+
+    /** D71 F (D8 destructive): `disarm_persistence` row; carries the two distinct approval_refs. */
+    fun disarmPersistence(
+        commandId: String?,
+        signingKeyId: String?,
+        approvalRefs: List<String>,
+        optionsHash: String?,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = commandId?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "disarm_persistence",
+            action = "persistence.disarm",
+            commandFamily = "persistence",
+            actorId = actorId,
+            status = "success",
+            optionsHash = optionsHash?.takeIf { it.isNotEmpty() },
+            signingKeyId = signingKeyId,
+            approvalRefs = approvalRefs.filter { it.isNotEmpty() }.distinct(),
+            destructiveAction = DESTRUCTIVE_DISARM,
+            reason = "disarm_persistence",
+            after = linkedMapOf(
+                "reason" to JsonValue.Str("disarm_persistence"),
+                "guard" to JsonValue.Str("suspended"),
+                "self_heal" to JsonValue.Str("stopped"),
+                "keepalive" to JsonValue.Str("stopped"),
+                "watchdog" to JsonValue.Str("stopped"),
+                "enrollment_kept" to JsonValue.Bool(true),
+            ),
+        ),
+    )
+
     companion object {
         /** D28 tunnel options object version sentinel: Slice 8 has no scrcpy-server yet (D55 C). */
         const val SCRCPY_SERVER_VERSION = "none"
@@ -545,5 +739,8 @@ class RelayAudit(
 
         /** D8 approval action name for `app.uninstall` (approval.schema.json action enum). */
         const val DESTRUCTIVE_UNINSTALL = "uninstall_enrolled_app"
+
+        /** D71 D8 approval action name for `persistence.disarm` (approval.schema.json action enum). */
+        const val DESTRUCTIVE_DISARM = "disarm_persistence"
     }
 }

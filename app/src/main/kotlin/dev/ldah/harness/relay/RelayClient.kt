@@ -81,6 +81,11 @@ class RelayClient(
     @Volatile
     private var session: Session? = null
 
+    /** D71 B: true while the channel is registered (the keep-alive watchdog polls this). */
+    @Volatile
+    var registered: Boolean = false
+        private set
+
     /** D61: controller stream sessions opened on this channel (session id -> signed session.start command). */
     private val activeSessions = java.util.Collections.synchronizedMap(HashMap<String, VerifiedCommand>())
 
@@ -107,6 +112,7 @@ class RelayClient(
                     registered = serve(opened)
                 } finally {
                     session = null
+                    this.registered = false
                     opened.close()
                     tunnel.closeAll("relay_disconnected")
                     // D62: a lost channel must not leave a controller session open in the ledger.
@@ -235,6 +241,7 @@ class RelayClient(
         val type = (message.fields["type"] as? JsonValue.Str)?.value ?: return registered
         return when (type) {
             "registered" -> {
+                this.registered = true
                 log(
                     "LDAH_RELAY_REGISTERED device_id=${info.deviceId} asset_tag=${info.assetTag} " +
                         "device_class=${info.deviceClass} campaign=${info.campaignId}",
@@ -321,6 +328,9 @@ class RelayClient(
                     // D63: device state and app management through the UID-2000 shell.
                     command.command in DeviceCommandFamilies ->
                         handleDeviceCommand(current, command, DeviceCommandFamilies.getValue(command.command))
+                    // D71: persistence layer commands (privileges, keepalive, guard, disarm).
+                    command.command in PersistenceCommandNames ->
+                        handleDispatch(current, command, CommandFamily.PERSISTENCE)
                     // D66: approval events from the relay (approval family).
                     command.command in ApprovalCommandNames -> handleApprovalCommand(current, command)
                     // D68: campaign hold/resume/ended and the D13 release challenge (campaign family).
@@ -650,12 +660,21 @@ class RelayClient(
             "app.uninstall" to CommandFamily.APP_MANAGEMENT,
             // D70: APK install/update (operator role, no approval; not D8 destructive).
             "app.install" to CommandFamily.APP_MANAGEMENT,
+            // D71 E: launcher activity-alias toggle (visible | hidden).
+            "app.display_mode" to CommandFamily.APP_MANAGEMENT,
+        )
+        private val PersistenceCommandNames = setOf(
+            "persistence.privileges",
+            "persistence.keepalive",
+            "persistence.guard",
+            "persistence.disarm",
         )
         private val ApprovalCommandNames = setOf("approval.requested", "approval.granted", "approval.denied")
 
-        /** D66 / D8 destructive actions (approval.schema.json action name). Only app.uninstall is implemented. */
+        /** D66 / D8 / D71 destructive actions (approval.schema.json action name). */
         private val DestructiveActions = mapOf(
             "app.uninstall" to RelayAudit.DESTRUCTIVE_UNINSTALL,
+            "persistence.disarm" to RelayAudit.DESTRUCTIVE_DISARM,
         )
         private val SESSION_END_REASONS = setOf("controller_closed", "session_timeout", "device_disconnected")
         const val PROTOCOL_VERSION = 1

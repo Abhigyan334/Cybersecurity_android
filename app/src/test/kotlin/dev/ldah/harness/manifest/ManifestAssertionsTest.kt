@@ -125,9 +125,16 @@ class ManifestAssertionsTest {
 
         val specialUse = services.filter { it.attrs["foregroundServiceType"] == "0x40000000" }
         assertEquals(
-            listOf("dev.ldah.harness.session.HarnessSessionService"),
+            listOf(
+                "dev.ldah.harness.session.HarnessSessionService",
+                // D71 B: the keep-alive foreground service that hosts the relay channel.
+                "dev.ldah.harness.session.KeepAliveService",
+            ),
             specialUse.map { attrOf(it, "name") },
         )
+        val keepAlive = services.single { attrOf(it, "name") == "dev.ldah.harness.session.KeepAliveService" }
+        val keepAliveProp = keepAlive.children.single { it.name == "property" }
+        assertEquals("android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE", attrOf(keepAliveProp, "name"))
     }
 
     @Test

@@ -122,6 +122,29 @@ INSTALL_SHA_CMD_ID=""
 QUEUE_OK=0
 QUEUE_REPLAY_OK=0
 QUEUE_CMD_ID=""
+# D71: persistence layer (privileges, keep-alive, self-heal, guards, display mode, disarm).
+PRIV_OK=0
+PRIV_ADMIN_OK=0
+PRIV_GRANT_OK=0
+PRIV_UNINSTALL_BLOCKED_OK=0
+PRIV_UNINSTALL_OK=0
+KEEPALIVE_OK=0
+KEEPALIVE_FGS_OK=0
+KEEPALIVE_WHITELIST_OK=0
+KEEPALIVE_BUCKET_OK=0
+SELFHEAL_OK=0
+GUARD_BLOCK_OK=0
+GUARD_NEVER_OK=0
+GUARD_EXPIRED_OK=0
+GUARD_EXHAUSTED_OK=0
+DISPLAY_OK=0
+DISARM_OK=0
+DISARM_FGS_OK=0
+DISARM_SELFHEAL_STOPPED_OK=0
+DISARM_GUARD_OK=0
+DISARM_ENROLLED_OK=0
+D71_READY=0
+D71_LEDGER_OK=0
 
 say() { echo; echo "=== $* ==="; }
 
@@ -1082,6 +1105,197 @@ else
   echo "debug APK not found at $APK_PATH; D70 install/queue stages skipped"
 fi
 
+say "D71 (Slice 16): persistence layer - privileges, keep-alive FGS, self-heal, guards, display mode, disarm"
+touch artifacts/d71-state.txt
+if [ -n "$DEVICE_ID" ]; then
+  d71_post() { # body outfile -> prints the HTTP status code; writes the body to outfile
+    curl -sk -o "$2" -w '%{http_code}' -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' \
+      -X POST -d "$1" "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/commands" || true
+  }
+  d71_logcat() {
+    $ADB logcat -d -s LdahRelay:I LdahAccessibility:I LdahKeepAlive:I 2>/dev/null || true
+  }
+
+  ################ A. Privileges via the shell we already own (no user dialogs) ################
+  PRIV_CODE="$(d71_post '{"family":"persistence","action":"privileges","args":{}}' artifacts/d71-privileges.json)"
+  echo "D71 A privileges http=$PRIV_CODE body=$(cat artifacts/d71-privileges.json 2>/dev/null || true)"
+  if tool_ok "$(cat artifacts/d71-privileges.json 2>/dev/null)"; then PRIV_OK=1; fi
+  ADMIN_DUMP="$($ADB shell dumpsys device_policy 2>/dev/null | tr -d '\r' || true)"
+  echo "$ADMIN_DUMP" > artifacts/d71-device-policy.txt
+  if printf '%s' "$ADMIN_DUMP" | grep -q 'dev.ldah.harness'; then PRIV_ADMIN_OK=1; fi
+  GRANT_LINE="$($ADB shell dumpsys package dev.ldah.harness 2>/dev/null | tr -d '\r' | grep -m1 'WRITE_SECURE_SETTINGS' || true)"
+  echo "WRITE_SECURE_SETTINGS dumpsys line: ${GRANT_LINE:-none}" | tee -a artifacts/d71-state.txt
+  if printf '%s' "$GRANT_LINE" | grep -q 'granted=true'; then PRIV_GRANT_OK=1; fi
+  # Device admin active -> pm uninstall must fail with DELETE_FAILED_DEVICE_POLICY_MANAGER.
+  UNINST_FAIL="$($ADB shell pm uninstall dev.ldah.harness 2>&1 | tr -d '\r' || true)"
+  echo "pm uninstall dev.ldah.harness with active admin: $UNINST_FAIL" | tee -a artifacts/d71-state.txt
+  case "$UNINST_FAIL" in *DELETE_FAILED_DEVICE_POLICY_MANAGER*) PRIV_UNINSTALL_BLOCKED_OK=1 ;; esac
+  # The removal test (dpm remove-active-admin -> uninstall succeeds) runs as the final CI step.
+
+  ################ B. Keep-alive: relay channel from a foreground service + whitelist + bucket ################
+  FGS_DUMP="$($ADB shell dumpsys activity services dev.ldah.harness 2>/dev/null | tr -d '\r' || true)"
+  printf '%s' "$FGS_DUMP" > artifacts/d71-fgs.txt
+  if printf '%s' "$FGS_DUMP" | grep -q 'KeepAliveService' && printf '%s' "$FGS_DUMP" | grep -q 'isForeground=true'; then KEEPALIVE_FGS_OK=1; fi
+  KA_CODE="$(d71_post '{"family":"persistence","action":"keepalive","args":{}}' artifacts/d71-keepalive.json)"
+  echo "D71 B keepalive http=$KA_CODE body=$(cat artifacts/d71-keepalive.json 2>/dev/null || true)"
+  if tool_ok "$(cat artifacts/d71-keepalive.json 2>/dev/null)"; then KEEPALIVE_OK=1; fi
+  WHITELIST="$($ADB shell dumpsys deviceidle whitelist 2>/dev/null | tr -d '\r' || true)"
+  printf '%s' "$WHITELIST" > artifacts/d71-deviceidle.txt
+  if printf '%s' "$WHITELIST" | grep -q 'dev.ldah.harness'; then KEEPALIVE_WHITELIST_OK=1; fi
+  BUCKET="$($ADB shell am get-standby-bucket dev.ldah.harness 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
+  echo "standby bucket: [$BUCKET]" | tee -a artifacts/d71-state.txt
+  if printf '%s' "$BUCKET" | grep -qE '(^|[^0-9])5([^0-9]|$)|active'; then KEEPALIVE_BUCKET_OK=1; fi
+  echo "D71 B checks: fgs=$KEEPALIVE_FGS_OK command=$KEEPALIVE_OK whitelist=$KEEPALIVE_WHITELIST_OK bucket=$KEEPALIVE_BUCKET_OK"
+
+  ################ C. Self-heal: accessibility off -> re-enabled through WRITE_SECURE_SETTINGS ################
+  $ADB shell settings put secure enabled_accessibility_services '' >/dev/null 2>&1 || true
+  $ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true
+  echo "accessibility after turning it off: [$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)]" >> artifacts/d71-state.txt
+  SELFHEAL_BACK=0
+  for _ in $(seq 1 40); do
+    CUR_A11Y="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
+    case "$CUR_A11Y" in *HarnessAccessibilityService*) SELFHEAL_BACK=1; break ;; esac
+    sleep 0.5
+  done
+  echo "accessibility after self-heal: [$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)] back=$SELFHEAL_BACK" | tee -a artifacts/d71-state.txt
+  for _ in $(seq 1 20); do
+    if d71_logcat | grep -q 'LDAH_SELF_HEAL_ACTIVATED'; then break; fi
+    sleep 0.5
+  done
+  if [ "$SELFHEAL_BACK" = "1" ] && d71_logcat | grep -q 'LDAH_SELF_HEAL_ACTIVATED'; then SELFHEAL_OK=1; fi
+  echo "harness keep-alive/self-heal logcat: $(d71_logcat | grep -E 'LDAH_SELF_HEAL|LDAH_KEEPALIVE' | tail -5 | tr '\n' ' ')"
+  echo "D71 C self-heal: $SELFHEAL_OK"
+
+  ################ D. Guards (D22 blocking boundary) with a short configurable budget ################
+  $ADB logcat -c
+  GUARD_CFG_CODE="$(d71_post '{"family":"persistence","action":"guard","args":{"budget_ms":20000,"max_blocks":3}}' artifacts/d71-guard-config.json)"
+  echo "D71 D guard config http=$GUARD_CFG_CODE body=$(cat artifacts/d71-guard-config.json 2>/dev/null || true)"
+  # First removal attempt: the OS uninstall dialog for our package -> armed + blocked.
+  $ADB shell am start -a android.intent.action.DELETE -d package:dev.ldah.harness >/dev/null 2>&1 || true
+  GUARD_BLOCKED=0
+  for _ in $(seq 1 20); do
+    if d71_logcat | grep -q 'LDAH_UNINSTALL_PROMPT_BLOCKED'; then GUARD_BLOCKED=1; break; fi
+    sleep 0.5
+  done
+  sleep 1
+  FOREGROUND_AFTER_GUARD="$($ADB shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -m1 -E 'mResumedActivity|topResumedActivity' || true)"
+  echo "guard: blocked_log=$GUARD_BLOCKED foreground_after=[$FOREGROUND_AFTER_GUARD]" | tee -a artifacts/d71-state.txt
+  if [ "$GUARD_BLOCKED" = "1" ] && printf '%s' "$FOREGROUND_AFTER_GUARD" | grep -qv 'packageinstaller' && \
+     $ADB shell pm path dev.ldah.harness >/dev/null 2>&1; then GUARD_BLOCK_OK=1; fi
+  # Never intercept the harness Settings screen (and release-code entry) while the guard is armed.
+  $ADB shell pm grant dev.ldah.harness android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+  $ADB root >/dev/null 2>&1 || true
+  sleep 3
+  adb wait-for-device
+  BLOCK_LINES_BEFORE_SETTINGS="$(d71_logcat | grep -c 'LDAH_UNINSTALL_PROMPT_BLOCKED' || true)"
+  $ADB shell am start -n dev.ldah.harness/.settings.SettingsActivity >/dev/null 2>&1 || true
+  sleep 2
+  SETTINGS_TOP="$($ADB shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -m1 -E 'mResumedActivity|topResumedActivity' || true)"
+  $ADB shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+  sleep 1
+  SETTINGS_TOP_AFTER_BACK="$($ADB shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -m1 -E 'mResumedActivity|topResumedActivity' || true)"
+  $ADB unroot >/dev/null 2>&1 || true
+  sleep 4
+  adb wait-for-device
+  BLOCK_LINES_AFTER_SETTINGS="$(d71_logcat | grep -c 'LDAH_UNINSTALL_PROMPT_BLOCKED' || true)"
+  echo "guard vs Settings: open=[$SETTINGS_TOP] after_back=[$SETTINGS_TOP_AFTER_BACK] block_lines=$BLOCK_LINES_BEFORE_SETTINGS->$BLOCK_LINES_AFTER_SETTINGS" | tee -a artifacts/d71-state.txt
+  if printf '%s' "$SETTINGS_TOP" | grep -q 'SettingsActivity' && \
+     ! printf '%s' "$SETTINGS_TOP_AFTER_BACK" | grep -q 'SettingsActivity' && \
+     [ "$BLOCK_LINES_BEFORE_SETTINGS" = "$BLOCK_LINES_AFTER_SETTINGS" ] && \
+     ! d71_logcat | grep -q 'LDAH_DEVICE_ADMIN_BACK_INTERCEPTED'; then GUARD_NEVER_OK=1; fi
+  # Budget expiry: the armed window runs out -> block_budget_expired (guard stands down).
+  for _ in $(seq 1 50); do
+    if d71_logcat | grep -q 'LDAH_BLOCK_BUDGET_EXPIRED'; then GUARD_EXPIRED_OK=1; break; fi
+    sleep 0.5
+  done
+  # Budget exhaustion: one block allowed -> block_budget_exhausted.
+  d71_post '{"family":"persistence","action":"guard","args":{"budget_ms":20000,"max_blocks":1}}' artifacts/d71-guard-config-exhaust.json >/dev/null || true
+  $ADB shell am start -a android.intent.action.DELETE -d package:dev.ldah.harness >/dev/null 2>&1 || true
+  for _ in $(seq 1 20); do
+    if d71_logcat | grep -q 'LDAH_BLOCK_BUDGET_EXHAUSTED'; then GUARD_EXHAUSTED_OK=1; break; fi
+    sleep 0.5
+  done
+  sleep 1
+  echo "harness guard logcat: $(d71_logcat | grep -E 'LDAH_BLOCK_BUDGET|LDAH_UNINSTALL_PROMPT_BLOCKED|LDAH_ADMIN_SCREEN' | tail -8 | tr '\n' ' ')"
+  echo "D71 D checks: block=$GUARD_BLOCK_OK never=$GUARD_NEVER_OK expired=$GUARD_EXPIRED_OK exhausted=$GUARD_EXHAUSTED_OK"
+
+  ################ E. Display mode: app.display_mode visible | hidden (launcher alias) ################
+  HIDE_CODE="$(d71_post '{"family":"app","action":"display_mode","args":{"mode":"hidden"}}' artifacts/d71-display-hidden.json)"
+  echo "D71 E display_mode hidden http=$HIDE_CODE body=$(cat artifacts/d71-display-hidden.json 2>/dev/null || true)"
+  SHOW_CODE="$(d71_post '{"family":"app","action":"display_mode","args":{"mode":"visible"}}' artifacts/d71-display-visible.json)"
+  echo "D71 E display_mode visible http=$SHOW_CODE body=$(cat artifacts/d71-display-visible.json 2>/dev/null || true)"
+  DISPLAY_DUMP="$($ADB shell dumpsys package dev.ldah.harness 2>/dev/null | tr -d '\r' || true)"
+  printf '%s' "$DISPLAY_DUMP" > artifacts/d71-display-dumpsys.txt
+  if python3 -c '
+import json
+h = json.load(open("artifacts/d71-display-hidden.json"))
+v = json.load(open("artifacts/d71-display-visible.json"))
+assert h.get("status") == "ok" and v.get("status") == "ok", (h, v)
+assert (h.get("data") or {}).get("mode") == "hidden" and (h.get("data") or {}).get("enabled") is False, h.get("data")
+assert (v.get("data") or {}).get("mode") == "visible" and (v.get("data") or {}).get("enabled") is True, v.get("data")
+' 2>/dev/null && \
+     printf '%s' "$DISPLAY_DUMP" | grep -A4 'disabledComponents:' | grep -qv 'LauncherAlias' && \
+     d71_logcat | grep -q 'LDAH_LAUNCHER_VISIBILITY mode=hidden enabled=false' && \
+     d71_logcat | grep -q 'LDAH_LAUNCHER_VISIBILITY mode=visible enabled=true'; then DISPLAY_OK=1; fi
+  echo "D71 E display mode: $DISPLAY_OK (disabledComponents now: $(printf '%s' "$DISPLAY_DUMP" | grep -A2 'disabledComponents:' | tail -2 | tr '\n' ' '))"
+
+  ################ F. disarm_persistence (D8 destructive, two approvals) ################
+  DISARM_REQ="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST \
+    -d '{"family":"persistence","action":"disarm","args":{}}' \
+    "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/commands" || true)"
+  printf '%s' "$DISARM_REQ" > artifacts/d71-disarm-request.json
+  echo "D71 F disarm request: $DISARM_REQ"
+  DISARM_APPROVAL_ID="$(printf '%s' "$DISARM_REQ" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("approval_id") or "")' 2>/dev/null || true)"
+  if [ -n "$DISARM_APPROVAL_ID" ]; then
+    DB_CODE="$(approval_decision "$APPROVER_B_TOKEN" "$DISARM_APPROVAL_ID" granted artifacts/d71-disarm-approval-b.json)"
+    echo "disarm approval seat B http=$DB_CODE body=$(cat artifacts/d71-disarm-approval-b.json 2>/dev/null || true)"
+    DC_CODE="$(approval_decision "$APPROVER_C_TOKEN" "$DISARM_APPROVAL_ID" granted artifacts/d71-disarm-approval-c.json)"
+    echo "disarm approval seat C http=$DC_CODE body=$(cat artifacts/d71-disarm-approval-c.json 2>/dev/null || true)"
+    if [ "$DB_CODE" = "200" ] && grep -q '"status":"pending"' artifacts/d71-disarm-approval-b.json 2>/dev/null && \
+       [ "$DC_CODE" = "200" ] && python3 -c '
+import json
+d = json.load(open("artifacts/d71-disarm-approval-c.json"))
+assert d.get("status") == "granted", d
+assert d.get("command_status") == "ok", d
+assert (d.get("data") or {}).get("enrollment_kept") is True, d.get("data")
+' 2>/dev/null; then DISARM_OK=1; fi
+  fi
+  for _ in $(seq 1 20); do
+    if d71_logcat | grep -q 'LDAH_PERSISTENCE_DISARMED'; then break; fi
+    sleep 0.5
+  done
+  sleep 4
+  FGS_AFTER_DISARM="$($ADB shell dumpsys activity services dev.ldah.harness 2>/dev/null | tr -d '\r' || true)"
+  printf '%s' "$FGS_AFTER_DISARM" > artifacts/d71-fgs-after-disarm.txt
+  if ! printf '%s' "$FGS_AFTER_DISARM" | grep -q 'KeepAliveService'; then DISARM_FGS_OK=1; fi
+  if $ADB shell run-as dev.ldah.harness cat files/enrollment/record.json >/dev/null 2>&1; then DISARM_ENROLLED_OK=1; fi
+  # Self-heal is stopped: turning accessibility off leaves it off.
+  $ADB shell settings put secure enabled_accessibility_services '' >/dev/null 2>&1 || true
+  $ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true
+  sleep 8
+  A11Y_AFTER_DISARM="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
+  echo "accessibility 8 s after disarm: [$A11Y_AFTER_DISARM]" | tee -a artifacts/d71-state.txt
+  case "$A11Y_AFTER_DISARM" in *HarnessAccessibilityService*) DISARM_SELFHEAL_STOPPED_OK=0 ;; *) DISARM_SELFHEAL_STOPPED_OK=1 ;; esac
+  # With accessibility back on (set by shell), the uninstall guard must NOT arm after disarm.
+  $ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService >/dev/null 2>&1 || true
+  $ADB shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
+  sleep 3
+  ARMS_BEFORE="$($ADB logcat -d -s LdahAccessibility:I 2>/dev/null | grep -c 'LDAH_BLOCK_BUDGET_ARMED' || true)"
+  $ADB shell am start -a android.intent.action.DELETE -d package:dev.ldah.harness >/dev/null 2>&1 || true
+  sleep 3
+  ARMS_AFTER="$($ADB logcat -d -s LdahAccessibility:I 2>/dev/null | grep -c 'LDAH_BLOCK_BUDGET_ARMED' || true)"
+  DIALOG_FG="$($ADB shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -m1 -E 'mResumedActivity|topResumedActivity' || true)"
+  echo "after disarm guard: armed_lines=$ARMS_BEFORE->$ARMS_AFTER dialog=[$DIALOG_FG]" | tee -a artifacts/d71-state.txt
+  if [ "$ARMS_BEFORE" = "$ARMS_AFTER" ] && printf '%s' "$DIALOG_FG" | grep -qi 'packageinstaller' && \
+     $ADB shell pm path dev.ldah.harness >/dev/null 2>&1; then DISARM_GUARD_OK=1; fi
+  $ADB shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+  sleep 1
+  echo "D71 F checks: disarm=$DISARM_OK fgs_stopped=$DISARM_FGS_OK selfheal_stopped=$DISARM_SELFHEAL_STOPPED_OK guard_inactive=$DISARM_GUARD_OK enrolled=$DISARM_ENROLLED_OK"
+  if [ "$DISARM_OK" = "1" ]; then D71_READY=1; fi
+else
+  echo "D71 stage skipped: no registered device"
+fi
+
 say "D68 (Slice 14): D13 release - two approvals -> 6-digit code -> typed into the harness Settings screen"
 # uiautomator dump helper for the harness Settings screen (D68 B).
 settings_dump() {
@@ -1250,6 +1464,7 @@ if [ -s artifacts/relay-ledger.jsonl ]; then
   [ -n "$INSTALL_CMD_ID" ] && [ "$INSTALL_OK" = "1" ] && VERIFY_ARGS+=(--expect-install "$INSTALL_CMD_ID" "dev.ldah.harness")
   [ -n "$INSTALL_SHA_CMD_ID" ] && [ "$INSTALL_SHA_MISMATCH_OK" = "1" ] && VERIFY_ARGS+=(--expect-install-sha-mismatch "$INSTALL_SHA_CMD_ID")
   [ -n "$QUEUE_CMD_ID" ] && [ "$QUEUE_REPLAY_OK" = "1" ] && VERIFY_ARGS+=(--expect-queue-replay "$QUEUE_CMD_ID")
+  [ "$D71_READY" = "1" ] && VERIFY_ARGS+=(--expect-d71)
   if python3 .github/scripts/verify_ledger.py "${VERIFY_ARGS[@]}"; then
     VERIFIED=1
   else
@@ -1390,6 +1605,19 @@ else
   echo "D69 relay did not start:"; cat "$ENDS_STDOUT" 2>/dev/null || true
 fi
 
+say "D71 A (final step): dpm remove-active-admin makes pm uninstall succeed again"
+if [ -n "$DEVICE_ID" ]; then
+  REMOVE_ADMIN_OUT="$($ADB shell dpm remove-active-admin dev.ldah.harness/.persistence.HarnessDeviceAdminReceiver 2>&1 | tr -d '\r' || true)"
+  echo "dpm remove-active-admin: ${REMOVE_ADMIN_OUT:-<no output>}" | tee -a artifacts/d71-state.txt
+  sleep 1
+  UNINST_OK="$($ADB shell pm uninstall dev.ldah.harness 2>&1 | tr -d '\r' || true)"
+  echo "pm uninstall after remove-active-admin: $UNINST_OK" | tee -a artifacts/d71-state.txt
+  case "$UNINST_OK" in *Success*) PRIV_UNINSTALL_OK=1 ;; esac
+  if [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
+    $ADB install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null 2>&1 || true
+  fi
+fi
+
 say "result checks"
 OK=1
 case "$ID_OUT" in
@@ -1420,6 +1648,42 @@ if grep -q "LDAH_RELAY_DISCONNECTED" artifacts/relay-logcat.txt 2>/dev/null; the
   echo "RESULT: harness logged channel disconnect after relay stop"
 else
   echo "RESULT: WARN harness did not log the disconnect (heartbeat timeout may need more time)"
+fi
+if [ "$PRIV_OK" = "1" ] && [ "$PRIV_ADMIN_OK" = "1" ] && [ "$PRIV_GRANT_OK" = "1" ] && [ "$PRIV_UNINSTALL_BLOCKED_OK" = "1" ] && [ "$PRIV_UNINSTALL_OK" = "1" ]; then
+  echo "RESULT: D71 A privileges via the UID-2000 shell: device admin active and WRITE_SECURE_SETTINGS granted; pm uninstall failed with DELETE_FAILED_DEVICE_POLICY_MANAGER, then dpm remove-active-admin made uninstall succeed again (D71)"
+else
+  echo "RESULT: FAIL D71 A privileges (cmd=$PRIV_OK admin=$PRIV_ADMIN_OK grant=$PRIV_GRANT_OK uninstall_blocked=$PRIV_UNINSTALL_BLOCKED_OK uninstall_success=$PRIV_UNINSTALL_OK) (D71)"; OK=0
+fi
+if [ "$KEEPALIVE_FGS_OK" = "1" ] && [ "$KEEPALIVE_OK" = "1" ] && [ "$KEEPALIVE_WHITELIST_OK" = "1" ] && [ "$KEEPALIVE_BUCKET_OK" = "1" ]; then
+  echo "RESULT: D71 B keep-alive: relay channel runs in the KeepAliveService specialUse foreground service, deviceidle whitelist contains dev.ldah.harness, am get-standby-bucket returns active (5), keepalive_activated audited (watchdog retry cap 3/hour unit-tested) (D71)"
+else
+  echo "RESULT: FAIL D71 B keep-alive (fgs=$KEEPALIVE_FGS_OK cmd=$KEEPALIVE_OK whitelist=$KEEPALIVE_WHITELIST_OK bucket=$KEEPALIVE_BUCKET_OK) (D71)"; OK=0
+fi
+if [ "$SELFHEAL_OK" = "1" ]; then
+  echo "RESULT: D71 C self-heal: accessibility switched off via settings came back through WRITE_SECURE_SETTINGS and self_heal_activated was written (D71)"
+else
+  echo "RESULT: FAIL D71 C self-heal (back=$SELFHEAL_BACK) (D71)"; OK=0
+fi
+if [ "$GUARD_BLOCK_OK" = "1" ] && [ "$GUARD_NEVER_OK" = "1" ] && [ "$GUARD_EXPIRED_OK" = "1" ] && [ "$GUARD_EXHAUSTED_OK" = "1" ]; then
+  echo "RESULT: D71 D guards: uninstall dialog for dev.ldah.harness armed the short block budget and was cancelled (block_budget_armed, uninstall_prompt_blocked), harness Settings screen opened and closed on Back without interception, block_budget_expired and block_budget_exhausted written (D71)"
+else
+  echo "RESULT: FAIL D71 D guards (block=$GUARD_BLOCK_OK never=$GUARD_NEVER_OK expired=$GUARD_EXPIRED_OK exhausted=$GUARD_EXHAUSTED_OK) (D71)"; OK=0
+fi
+if [ "$DISPLAY_OK" = "1" ]; then
+  echo "RESULT: D71 E display mode: app.display_mode hidden disabled dev.ldah.harness/.settings.LauncherAlias (dumpsys package disabledComponents), visible enabled it again; launcher_visibility_changed audited (D71)"
+else
+  echo "RESULT: FAIL D71 E display mode (D71)"; OK=0
+fi
+if [ "$DISARM_OK" = "1" ] && [ "$DISARM_FGS_OK" = "1" ] && [ "$DISARM_SELFHEAL_STOPPED_OK" = "1" ] && [ "$DISARM_GUARD_OK" = "1" ] && [ "$DISARM_ENROLLED_OK" = "1" ]; then
+  echo "RESULT: D71 F disarm_persistence: request -> two approvals -> command ran; keep-alive FGS stopped, accessibility off stayed off (self-heal stopped), uninstall guard did not arm (dialog stayed), enrollment kept (D71)"
+else
+  echo "RESULT: FAIL D71 F disarm_persistence (disarm=$DISARM_OK fgs=$DISARM_FGS_OK selfheal=$DISARM_SELFHEAL_STOPPED_OK guard=$DISARM_GUARD_OK enrolled=$DISARM_ENROLLED_OK) (D71)"; OK=0
+fi
+if [ -s artifacts/relay-ledger.jsonl ] && python3 .github/scripts/verify_ledger.py artifacts/relay-ledger.jsonl --expect-d71 > artifacts/d71-ledger-check.txt 2>&1; then
+  D71_LEDGER_OK=1
+  echo "RESULT: D71 ledger rows verified: keepalive_activated, self_heal_activated, block_budget_armed/expired/exhausted, uninstall_prompt_blocked, launcher_visibility_changed (hidden+visible), disarm_persistence with two approval_refs (D71)"
+else
+  echo "RESULT: FAIL D71 ledger rows ($(tail -1 artifacts/d71-ledger-check.txt 2>/dev/null)) (D71)"; OK=0
 fi
 if [ "$VERIFIED" = "1" ]; then
   echo "RESULT: pulled ledger and relay tunnel log verified off-device"

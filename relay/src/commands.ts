@@ -154,6 +154,13 @@ export function validateOperatorCommand(body: Json): OperatorValidation {
         },
       };
     }
+    if (action === "display_mode") {
+      // D71 E (C6): launcher visibility via the activity-alias toggle. Operator role, no approval.
+      if (!exactKeys(rawArgs, ["mode"])) return { ok: false, error: "app.display_mode args must be exactly mode" };
+      const mode = rawArgs["mode"];
+      if (mode !== "visible" && mode !== "hidden") return { ok: false, error: "mode must be visible or hidden" };
+      return { ok: true, plan: { command: "app.display_mode", wireFamily: "app_management", args: { mode } } };
+    }
     if (action === "uninstall") {
       // D66: D8 destructive action; needs two approvals before the relay signs it.
       if (!exactKeys(rawArgs, ["package"])) return { ok: false, error: "app.uninstall args must be exactly package" };
@@ -185,7 +192,42 @@ export function validateOperatorCommand(body: Json): OperatorValidation {
       }
       return { ok: true, plan: { command: "app.action", wireFamily: "app_management", args: { package: pkg, action: act } } };
     }
-    return { ok: false, error: "app action must be list, action, install or uninstall" };
+    return { ok: false, error: "app action must be list, action, install, uninstall or display_mode" };
+  }
+  if (family === "persistence") {
+    // D71: the persistence layer (family persistence).
+    if (action === "privileges" || action === "keepalive") {
+      if (!exactKeys(rawArgs, [])) return { ok: false, error: `persistence.${action} args must be empty` };
+      return { ok: true, plan: { command: `persistence.${action}`, wireFamily: "persistence", args: {} } };
+    }
+    if (action === "guard") {
+      // D71 D: uninstall-dialog block budget (budget_ms, optional max_blocks).
+      const keys = Object.keys(rawArgs).sort();
+      const allowed = keys.length === 1 && keys[0] === "budget_ms" ? true : exactKeys(rawArgs, ["budget_ms", "max_blocks"]);
+      if (!allowed) return { ok: false, error: "persistence.guard args must be budget_ms and optional max_blocks" };
+      const budget = rawArgs["budget_ms"];
+      if (typeof budget !== "number" || !Number.isInteger(budget) || budget < 500 || budget > 600000) {
+        return { ok: false, error: "budget_ms must be an integer in 500..600000" };
+      }
+      const args: JsonObject = { budget_ms: budget };
+      if ("max_blocks" in rawArgs) {
+        const maxBlocks = rawArgs["max_blocks"];
+        if (typeof maxBlocks !== "number" || !Number.isInteger(maxBlocks) || maxBlocks < 1 || maxBlocks > 20) {
+          return { ok: false, error: "max_blocks must be an integer in 1..20" };
+        }
+        args["max_blocks"] = maxBlocks;
+      }
+      return { ok: true, plan: { command: "persistence.guard", wireFamily: "persistence", args } };
+    }
+    if (action === "disarm") {
+      // D71 F: D8 destructive action; two approvals before the relay signs it.
+      if (!exactKeys(rawArgs, [])) return { ok: false, error: "persistence.disarm args must be empty" };
+      return {
+        ok: true,
+        plan: { command: "persistence.disarm", wireFamily: "persistence", args: {}, destructive: "disarm_persistence" },
+      };
+    }
+    return { ok: false, error: "persistence action must be privileges, keepalive, guard or disarm" };
   }
   if (family === "perm") {
     if (action !== "action") return { ok: false, error: "perm action must be action" };
@@ -209,5 +251,5 @@ export function validateOperatorCommand(body: Json): OperatorValidation {
       plan: { command: "perm.action", wireFamily: "app_management", args: { package: pkg, permission: perm, action: act } },
     };
   }
-  return { ok: false, error: "family must be input, state, app or perm" };
+  return { ok: false, error: "family must be input, state, app, perm or persistence" };
 }

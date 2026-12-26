@@ -52,6 +52,32 @@ test("input options hash follows D28 and matches the harness rule", () => {
   assert.match(inputOptionsHash(args), /^[0-9a-f]{64}$/);
 });
 
+test("operator command validation maps the D71 persistence layer and display_mode", () => {
+  assert.deepEqual(validateOperatorCommand({ family: "app", action: "display_mode", args: { mode: "hidden" } }), {
+    ok: true,
+    plan: { command: "app.display_mode", wireFamily: "app_management", args: { mode: "hidden" } },
+  });
+  assert.equal(validateOperatorCommand({ family: "app", action: "display_mode", args: { mode: "bogus" } }).ok, false);
+  assert.deepEqual(validateOperatorCommand({ family: "persistence", action: "privileges", args: {} }), {
+    ok: true,
+    plan: { command: "persistence.privileges", wireFamily: "persistence", args: {} },
+  });
+  assert.deepEqual(validateOperatorCommand({ family: "persistence", action: "keepalive", args: {} }), {
+    ok: true,
+    plan: { command: "persistence.keepalive", wireFamily: "persistence", args: {} },
+  });
+  assert.deepEqual(validateOperatorCommand({ family: "persistence", action: "guard", args: { budget_ms: 8000, max_blocks: 2 } }), {
+    ok: true,
+    plan: { command: "persistence.guard", wireFamily: "persistence", args: { budget_ms: 8000, max_blocks: 2 } },
+  });
+  assert.equal(validateOperatorCommand({ family: "persistence", action: "guard", args: { budget_ms: 100 } }).ok, false);
+  assert.deepEqual(validateOperatorCommand({ family: "persistence", action: "disarm", args: {} }), {
+    ok: true,
+    plan: { command: "persistence.disarm", wireFamily: "persistence", args: {}, destructive: "disarm_persistence" },
+  });
+  assert.equal(validateOperatorCommand({ family: "persistence", action: "disarm", args: { x: 1 } }).ok, false);
+});
+
 test("operator command validation maps state, app and perm requests (D63)", () => {
   const state = validateOperatorCommand({ family: "state", action: "get", args: {} });
   assert.deepEqual(state, {

@@ -76,6 +76,16 @@
                 android:value="lab device automation harness session" />
         </service>
 
+        <!-- D71 B: keep-alive foreground service (specialUse, notification). The relay channel runs from here, not from an Activity. -->
+        <service
+            android:name=".session.KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="lab device automation harness keep-alive relay channel" />
+        </service>
+
         <!-- Projection fallback service (D12, D34). Started ONLY after a granted createScreenCaptureIntent() consent. -->
         <service
             android:name=".session.HarnessProjectionService"

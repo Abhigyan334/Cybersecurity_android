@@ -19,6 +19,8 @@ class ScopeGateTest {
             CommandFamily.INPUT_AUTOMATION,
             CommandFamily.SCREEN,
             CommandFamily.NOTIFICATION_LAUNCH_FIXTURES,
+            // D71: persistence layer allowed on enrolled lab devices.
+            CommandFamily.PERSISTENCE,
         ),
         DeviceClass.TEST_TARGET to setOf(
             CommandFamily.ENROLLMENT,
@@ -27,6 +29,7 @@ class ScopeGateTest {
             CommandFamily.INPUT_AUTOMATION,
             CommandFamily.SCREEN,
             CommandFamily.NOTIFICATION_LAUNCH_FIXTURES,
+            CommandFamily.PERSISTENCE,
             CommandFamily.SENSOR_PROBES,
             CommandFamily.TEXT_NOTIFICATION_CAPTURE,
             CommandFamily.CREDENTIAL_VAULT,

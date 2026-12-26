@@ -26,12 +26,15 @@ fun interface CommandHandler {
     fun handle(args: Map<String, JsonValue>): ExecutionOutcome
 }
 
-/** D70 A: context passed to handlers that record the command id / envelope identity (app.install). */
+/** D70 A / D71: context passed to handlers that record the command id / envelope identity. */
 data class CommandContext(
     val commandId: String,
     val sessionId: String?,
     val optionsHash: String,
     val signingKeyId: String?,
+    // D71: D8 destructive gate context (disarm_persistence needs the two approval_refs).
+    val approvalRefs: List<String> = emptyList(),
+    val destructiveAction: String? = null,
 )
 
 /** D70 A: an action handler that also needs the command context (for the self-update marker). */
@@ -176,7 +179,10 @@ class CommandDispatcher(
         val contextHandler = contextExecutors[action]
         val outcome = when {
             contextHandler != null -> try {
-                contextHandler.handle(args, CommandContext(commandId, sessionId, optionsHash, signingKeyId))
+                contextHandler.handle(
+                    args,
+                    CommandContext(commandId, sessionId, optionsHash, signingKeyId, refs, destructiveAction),
+                )
             } catch (t: Throwable) {
                 ExecutionOutcome(false, EXECUTION_FAILED, null, t.javaClass.simpleName)
             }

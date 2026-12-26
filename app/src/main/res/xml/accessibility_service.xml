@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- D47b, D49: onboarding needs window content, interactive windows, view ids and gestures.
      flagReportViewIds is required for AccessibilityNodeInfo.viewIdResourceName (D47b ids).
+     D71 D: flagRequestFilterKeyEvents + canRequestFilterKeyEvents let the service consume Back
+     on OUR device-admin screen only (D22 §0); every other key event is returned unhandled.
      Scope for the C5 item 4 uninstall dialog stays in the service logic. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagReportViewIds|flagIncludeNotImportantViews"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagReportViewIds|flagIncludeNotImportantViews|flagRequestFilterKeyEvents"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
+    android:canRequestFilterKeyEvents="true"
     android:notificationTimeout="100" />

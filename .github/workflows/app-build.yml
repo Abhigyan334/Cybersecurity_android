@@ -322,6 +322,21 @@ jobs:
             artifacts/queue-command.json
             artifacts/queue-status-queued.json
             artifacts/queue-status-result.json
+            artifacts/d71-state.txt
+            artifacts/d71-privileges.json
+            artifacts/d71-device-policy.txt
+            artifacts/d71-keepalive.json
+            artifacts/d71-fgs.txt
+            artifacts/d71-deviceidle.txt
+            artifacts/d71-guard-config.json
+            artifacts/d71-display-hidden.json
+            artifacts/d71-display-visible.json
+            artifacts/d71-display-dumpsys.txt
+            artifacts/d71-disarm-request.json
+            artifacts/d71-disarm-approval-b.json
+            artifacts/d71-disarm-approval-c.json
+            artifacts/d71-fgs-after-disarm.txt
+            artifacts/d71-ledger-check.txt
             artifacts/ends-stdout.txt
             artifacts/ends-log.jsonl
             artifacts/ends-denied.json

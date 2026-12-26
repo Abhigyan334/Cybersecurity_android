@@ -20,6 +20,8 @@ export const REQUIRED_APPROVALS = 2;
 export const APPROVAL_TTL_MS = 15 * 60_000;
 export const DESTRUCTIVE_APPROVAL_ACTIONS: { [command: string]: string } = {
   "app.uninstall": "uninstall_enrolled_app",
+  // D71 F: D8 disarm persistence (two approvers, same flow as D66).
+  "persistence.disarm": "disarm_persistence",
   // D68 B: D13 release request (two approvers, same flow as D66).
   "release": "release_requested",
 };
@@ -39,6 +41,9 @@ export interface ApprovalRequest {
   approval_id: string;
   action: string;
   command: string;
+  /** D71: command family and signed command params for the approved command (defaults: app_management, {package}). */
+  command_family: string;
+  params: { [key: string]: Json };
   package: string;
   device_id: string;
   campaign_id: string;
@@ -73,6 +78,9 @@ export interface CreateApprovalInput {
   campaign_id: string;
   command: string;
   package: string;
+  // D71: optional family and params of the approved command.
+  command_family?: string;
+  params?: { [key: string]: Json };
   actor: ApprovalActor;
   command_id: string;
   nowMs?: number;
@@ -86,6 +94,8 @@ export function createApprovalRequest(input: CreateApprovalInput): ApprovalReque
     approval_id: crypto.randomUUID(),
     action,
     command: input.command,
+    command_family: input.command_family ?? "app_management",
+    params: input.params ?? (input.package ? { package: input.package } : {}),
     package: input.package,
     device_id: input.device_id,
     campaign_id: input.campaign_id,
