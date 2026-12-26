@@ -103,7 +103,8 @@ try {
         result.login = true;
         const embedUrl =
             `${baseURL}/embed.html?device=${encodeURIComponent(device)}` +
-            '&codec=h264&audio=false&keyboard=false&maxSize=1024';
+            // secure=true: embed defaults to ws:// and the HTTPS listener only accepts wss://.
+            '&codec=h264&audio=false&keyboard=false&maxSize=1024&secure=true';
         await page.goto(embedUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
         const env = await page.evaluate(() => ({
             secureContext: window.isSecureContext,

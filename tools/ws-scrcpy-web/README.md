@@ -82,7 +82,9 @@ With `WS_SCRCPY_SKIP_BOOT_LATEST=1` the app then starts without dependency downl
   close `4002 Unsupported request`: the server registers `DeviceTracker` only on the
   multiplexer.
 - `capture.mjs` (D57 steps 3-5): opens the login page, signs in, opens
-  `/embed.html?device=<serial>&codec=h264&audio=false&keyboard=false`, counts decoded
+  `/embed.html?device=<serial>&codec=h264&audio=false&keyboard=false&maxSize=1024&secure=true`
+  (`secure=true` is required: the embed page builds a `ws://` URL by default and the HTTPS
+  listener only accepts `wss://`; CI finding, run 51887478785), counts decoded
   frames (a `VideoDecoder` wrapper installed before page scripts), writes the page
   screenshot, and prints `LDAH_SCRCPY_CAPTURE {...}` with `connected`, `frames`, `shot`,
   `scrcpyServer` (while the stream is live it runs the bundled adb `shell ps -A` and
