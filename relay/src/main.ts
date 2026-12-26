@@ -1109,6 +1109,8 @@ server.on("error", (e) => {
 const heartbeatTimer = setInterval(() => {
   const now = Date.now();
   for (const device of Array.from(devices.values())) {
+    // D61: registry records stay after a disconnect (offline list entry); only live channels time out.
+    if (!device.online || !device.ws) continue;
     if (now - device.lastSeen > args.heartbeatTimeoutMs) {
       logLine(`RELAY_HEARTBEAT_TIMEOUT device_id=${device.deviceId}`);
       disconnectDevice(device, "heartbeat_timeout");

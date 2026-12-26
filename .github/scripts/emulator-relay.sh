@@ -385,7 +385,7 @@ $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E "LDAH_COMMAND_FINISHED|LDAH_
 say "D60: heartbeat / channel drop diagnostics (process state + surrounding logcat)"
 HEARTBEAT_FILE=artifacts/relay-heartbeat.txt
 proc_state() {
-  $ADB shell dumpsys activity processes 2>/dev/null | tr -d '\r' | grep -A5 -m1 'dev.ldah.harness' | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-500
+  $ADB shell dumpsys activity processes 2>/dev/null | tr -d '\r' | grep -A16 -m1 'dev.ldah.harness' | grep -iE 'ProcessRecord|oom:|state=|curProc' | head -6 | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-700
 }
 {
   echo "== process state after the input command =="
@@ -492,17 +492,20 @@ $ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.
 $ADB shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
 # D58 diagnostics from the stream stage: keep them before logcat is cleared.
 $ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_SCRCPY_POLL' > artifacts/relay-scrcpy-poll.txt || true
+# Earlier logcat (tunnel closes, input commands) is kept for the final result checks.
+$ADB logcat -d -s LdahRelay:I 2>/dev/null > artifacts/relay-logcat-early.txt || true
 $ADB logcat -c
 $ADB root >/dev/null 2>&1 || true
 sleep 3
 adb wait-for-device
+# Snapshot the relay stdout before the app restarts so the new registration is found in the tail.
+BEFORE_LINES="$(wc -l < "$RELAY_STDOUT")"
 $ADB shell am start -n dev.ldah.harness/.relay.RelayDebugActivity >/dev/null 2>&1 || true
 sleep 2
 $ADB unroot >/dev/null 2>&1 || true
 sleep 4
 adb wait-for-device
 echo "adb shell id: $($ADB shell id | tr -d '\r')"
-BEFORE_LINES="$(wc -l < "$RELAY_STDOUT")"
 for _ in $(seq 1 80); do
   if tail -n +$((BEFORE_LINES + 1)) "$RELAY_STDOUT" | grep -q "^RELAY_DEVICE_REGISTERED device_id=$DEVICE_ID " && \
      tail -n +$((BEFORE_LINES + 1)) "$RELAY_STDOUT" | grep -q "^RELAY_TUNNEL_PORT device_id=$DEVICE_ID "; then break; fi
@@ -572,6 +575,7 @@ if [ -n "$CTL_TUNNEL_PORT" ] && [ -f "$WSSW_DIR/dist/index.js" ]; then
     if [ "$(grep -c '^RELAY_TUNNEL_CLOSED ' "$RELAY_STDOUT" 2>/dev/null || echo 0)" -gt "${CLOSED_BEFORE:-0}" ]; then break; fi
     sleep 0.5
   done
+  sleep 2
   if [ -n "$WSSW_PID" ] && kill -0 "$WSSW_PID" 2>/dev/null; then
     kill -TERM "$WSSW_PID" 2>/dev/null || true
     for _ in $(seq 1 20); do kill -0 "$WSSW_PID" 2>/dev/null || break; sleep 0.25; done
@@ -582,6 +586,7 @@ say "Slice 11: pull the ledger and verify sessions + scrcpy rows off-device"
 sleep 1
 $ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/relay-ledger.jsonl 2>/dev/null || true
 $ADB logcat -d -s LdahRelay:I 2>/dev/null > artifacts/relay-logcat.txt || true
+cat artifacts/relay-logcat-early.txt >> artifacts/relay-logcat.txt 2>/dev/null || true
 VERIFIED=0
 if [ -s artifacts/relay-ledger.jsonl ]; then
   VERIFY_ARGS=(artifacts/relay-ledger.jsonl --expect-tunnel --relay-log "$RELAY_LOG" --expect-denied --expect-session --expect-scrcpy)
