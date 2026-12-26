@@ -10,5 +10,9 @@
         <activity
             android:name=".relay.RelayDebugActivity"
             android:exported="false" />
+        <!-- D80 Slice 17 debug-only P2P armed window entry. Exported=false. -->
+        <activity
+            android:name=".p2p.P2pDebugActivity"
+            android:exported="false" />
     </application>
 </manifest>

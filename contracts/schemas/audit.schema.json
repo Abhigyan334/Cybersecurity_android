@@ -25,9 +25,15 @@
     "before_state",
     "after_state",
     "result",
-    "destructive_action"
+    "destructive_action",
+    "transport"
   ],
   "properties": {
+    "transport": {
+      "type": "string",
+      "enum": ["relay", "p2p"],
+      "description": "D74 (draft 14): transport that carried the command or produced the event: relay (the existing relay channel) or p2p (the WebRTC data channel, Slice 17)."
+    },
     "audit_id": {
       "type": "string",
       "format": "uuid"
@@ -134,7 +140,11 @@
         "shell_verified",
         "onboarding_step",
         "audit_chain_broken",
-        "command_rejected"
+        "command_rejected",
+        "p2p_arm_opened",
+        "p2p_arm_closed",
+        "p2p_handshake_rejected",
+        "p2p_session_established"
       ]
     },
     "action": {

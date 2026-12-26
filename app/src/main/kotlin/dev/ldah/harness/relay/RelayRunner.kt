@@ -75,6 +75,17 @@ object RelayRunner {
         thread.start()
     }
 
+    /** D74: stops the relay channel worker (Transport.stop for RelayTransport). */
+    fun stop(context: Context) {
+        val old: Thread?
+        synchronized(this) {
+            old = channelThread
+            channelThread = null
+            started = false
+        }
+        old?.interrupt()
+    }
+
     /** D71 B: watchdog restart of the channel worker (retry-capped 3 per hour by the caller). */
     fun restartChannel(context: Context) {
         val app = context.applicationContext ?: context

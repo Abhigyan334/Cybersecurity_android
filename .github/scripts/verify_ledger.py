@@ -24,6 +24,7 @@ Usage:
                    [--expect-install <command_id> <package>]
                    [--expect-install-sha-mismatch <command_id>]
                    [--expect-queue-replay <command_id>] [--expect-d71]
+                   [--expect-p2p]
 
 Exit code 0 only when the chain verifies, and:
   --expect-onboarding  the ledger reads 6 onboarding_step rows, then pairing_attempted,
@@ -89,6 +90,15 @@ Exit code 0 only when the chain verifies, and:
   --expect-install-sha-mismatch ID  D70 A: a row for the app.install command ID with
                        error_code install_sha_mismatch (failed/denied), after_state package,
                        sha256 (expected) and actual_sha256 (different, 64-hex each)
+  --expect-p2p         D82 (Slice 17): P2P transport rows: every row carries transport
+                       relay|p2p; p2p_arm_opened (initiator controller, indicator controller),
+                       p2p_handshake_rejected (unknown_knocker negative case),
+                       p2p_session_established with after_state.candidate_pair_type in
+                       host|srflx|relay|unknown, a state.get command_received + command_finished
+                       with transport=p2p and status success, a denied app.uninstall
+                       (command_rejected, approval_required) with transport=p2p, session_ended
+                       with transport=p2p reason controller_closed, and p2p_arm_closed reason
+                       window_expired.
   --expect-queue-replay ID  D70 B: the queued command ID was replayed and executed: the same
                        checks as --expect-tool-command (command_received then command_finished,
                        status success, implementation shell)
@@ -983,6 +993,85 @@ def check_campaign_end(rows):
     )
 
 
+
+def check_p2p(rows):
+    """D82 (Slice 17): P2P transport rows, negative case, denied row, session end."""
+    problems = []
+    transports = [r.get("transport") for r in rows]
+    bad = [t for t in transports if t not in ("relay", "p2p")]
+    if bad:
+        problems.append(f"{len(bad)} rows carry an invalid or missing transport: {sorted(set(map(str, bad)))}")
+
+    def after(r):
+        return r.get("after_state") or {}
+
+    arm = [r for r in rows if r.get("event_type") == "p2p_arm_opened" and r.get("transport") == "p2p"]
+    if not arm:
+        problems.append("no p2p_arm_opened row with transport=p2p")
+    else:
+        a = arm[0]
+        if after(a).get("initiator") != "controller":
+            problems.append(f"p2p_arm_opened initiator is {after(a).get('initiator')!r}")
+        if a.get("indicator_location") != "controller":
+            problems.append(f"p2p_arm_opened indicator_location is {a.get('indicator_location')!r}")
+
+    rejected = [r for r in rows if r.get("event_type") == "p2p_handshake_rejected" and r.get("transport") == "p2p"]
+    if not rejected:
+        problems.append("no p2p_handshake_rejected row (negative case missing)")
+    else:
+        codes = [(r.get("result") or {}).get("error_code") for r in rejected]
+        if "unknown_knocker" not in codes:
+            problems.append(f"p2p_handshake_rejected has no unknown_knocker case: {codes}")
+
+    established = [r for r in rows if r.get("event_type") == "p2p_session_established" and r.get("transport") == "p2p"]
+    pair_type = None
+    if not established:
+        problems.append("no p2p_session_established row with transport=p2p")
+    else:
+        pair_type = after(established[0]).get("candidate_pair_type")
+        if pair_type not in ("host", "srflx", "relay", "unknown"):
+            problems.append(f"candidate_pair_type is {pair_type!r}")
+
+    recv = [r for r in rows if r.get("event_type") == "command_received" and r.get("action") == "state.get" and r.get("transport") == "p2p"]
+    fin = [r for r in rows if r.get("event_type") == "command_finished" and r.get("action") == "state.get" and r.get("transport") == "p2p"]
+    fin_ok = [r for r in fin if result_status(r) == "success"]
+    if not recv or not fin_ok:
+        problems.append("no state.get command_received + command_finished (success) with transport=p2p")
+    elif not any(r.get("command_id") == fin_ok[0].get("command_id") for r in recv):
+        problems.append("state.get command_received and command_finished command ids differ")
+
+    denied = [
+        r for r in rows
+        if r.get("event_type") == "command_rejected"
+        and r.get("transport") == "p2p"
+        and r.get("action") == "app.uninstall"
+        and result_status(r) == "denied"
+        and (r.get("result") or {}).get("error_code") == "approval_required"
+    ]
+    if not denied:
+        problems.append("no denied app.uninstall row (transport=p2p, approval_required)")
+
+    ended = [r for r in rows if r.get("event_type") == "session_ended" and r.get("transport") == "p2p"]
+    if not ended:
+        problems.append("no session_ended row with transport=p2p")
+    elif not any(r.get("reason") == "controller_closed" for r in ended):
+        problems.append(f"session_ended reasons: {[r.get('reason') for r in ended]}")
+
+    closed = [r for r in rows if r.get("event_type") == "p2p_arm_closed" and r.get("transport") == "p2p"]
+    if not closed:
+        problems.append("no p2p_arm_closed row with transport=p2p")
+    elif not any(after(r).get("reason") == "window_expired" for r in closed):
+        problems.append(f"p2p_arm_closed reasons: {[after(r).get('reason') for r in closed]}")
+
+    if problems:
+        return False, "; ".join(problems)
+    return True, (
+        f"transport field on all {len(rows)} rows; p2p_arm_opened + p2p_arm_closed(window_expired); "
+        f"p2p_handshake_rejected unknown_knocker; p2p_session_established candidate_pair_type={pair_type}; "
+        f"state.get success + app.uninstall denied approval_required (transport=p2p); session_ended controller_closed"
+    )
+
+
 def main():
     args = sys.argv[1:]
     expect_onboarding = "--expect-onboarding" in args
@@ -996,6 +1085,7 @@ def main():
     expect_release = "--expect-release" in args
     expect_campaign_end = "--expect-campaign-end" in args
     expect_d71 = "--expect-d71" in args
+    expect_p2p = "--expect-p2p" in args
     expect_installs = []
     expect_install_sha_mismatches = []
     expect_queue_replays = []
@@ -1193,6 +1283,12 @@ def main():
         print(f"d71 persistence ledger: {'OK' if ok21 else 'MISMATCH'} - {msg21}")
         if not ok21:
             print(f"LEDGER VERIFY FAIL: {msg21}")
+            return 1
+    if expect_p2p:
+        ok22, msg22 = check_p2p(rows)
+        print(f"p2p transport ledger: {'OK' if ok22 else 'MISMATCH'} - {msg22}")
+        if not ok22:
+            print(f"LEDGER VERIFY FAIL: {msg22}")
             return 1
     if expect_campaign_end:
         ok17, msg17 = check_campaign_end(rows)

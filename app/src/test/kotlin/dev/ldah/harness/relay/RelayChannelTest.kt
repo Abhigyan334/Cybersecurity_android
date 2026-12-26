@@ -21,20 +21,14 @@ import java.util.concurrent.TimeUnit
 /** D55: relay command verification, WebSocket frame codec, pinned config, ADB tunnel pipe and rows. */
 class RelayChannelTest {
 
-    // Fixture produced by relay/src/protocol.test.ts wire vector (Node relay, same RFC 8785 rules).
+    // Fixture produced by Node (relay/dist/jcs.js canonical JSON + node:crypto Ed25519), same RFC 8785
+    // rules as relay/src/protocol.test.ts. Regenerated for contracts draft 14: the envelope carries
+    // transport = "relay" (D74).
     private companion object {
-        const val PUBKEY_SPKI = "MCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc="
+        const val PUBKEY_SPKI = "MCowBQYDK2VwAyEAtnmVjBBqTfPjn3Zca9JeBZuZfAj6JTGG4AdrNh21C2Y="
         const val OPTIONS_HASH_5555 = "74b46516b1f90b63a2d8910115547ab166a322c135c86f8393441e24d328c053"
         const val SESSION_ID = "33333333-3333-4333-8333-333333333333"
-        const val MESSAGE = "{\"envelope\":{\"approval_refs\":[],\"campaign_id\":\"campaign-ci\"," +
-            "\"command\":\"tunnel.open\",\"command_family\":\"session\"," +
-            "\"command_id\":\"22222222-2222-4222-8222-222222222222\",\"device_id\":\"emulator-5554\"," +
-            "\"envelope_version\":1,\"expires_at\":\"2026-01-01T00:01:00.000Z\"," +
-            "\"issued_at\":\"2026-01-01T00:00:00.000Z\",\"operator_id\":null," +
-            "\"options_hash\":\"$OPTIONS_HASH_5555\",\"params\":{\"device_port\":5555}," +
-            "\"seat_id\":null,\"session_id\":\"$SESSION_ID\",\"signing_key_id\":\"relay-ci-1\"}," +
-            "\"signature\":\"RcHSDv3B7h+4qCeu6OXF7kJ3m0EBdWvIJnE431fhTTq+9SM6KazU+JFrqnZxOgJXWP+brl1pKVoXWUcFvxpkAQ==\"," +
-            "\"type\":\"command\"}"
+        const val MESSAGE = "{\"envelope\":{\"approval_refs\":[],\"campaign_id\":\"campaign-ci\",\"command\":\"tunnel.open\",\"command_family\":\"session\",\"command_id\":\"22222222-2222-4222-8222-222222222222\",\"device_id\":\"emulator-5554\",\"envelope_version\":1,\"expires_at\":\"2026-01-01T00:01:00.000Z\",\"issued_at\":\"2026-01-01T00:00:00.000Z\",\"operator_id\":null,\"options_hash\":\"74b46516b1f90b63a2d8910115547ab166a322c135c86f8393441e24d328c053\",\"params\":{\"device_port\":5555},\"seat_id\":null,\"session_id\":\"33333333-3333-4333-8333-333333333333\",\"signing_key_id\":\"relay-ci-1\",\"transport\":\"relay\"},\"signature\":\"ZwHbtkG/vE00yUHA55V7TDdga0NkFH2lvy1bNj6SW1Gtec7d9HFpBf9oHX/G9LuoWO4KI7JZaJXkWDkO1h+uAQ==\",\"type\":\"command\"}"
         const val NOW_IN_WINDOW = "2026-01-01T00:00:30.000Z"
     }
 

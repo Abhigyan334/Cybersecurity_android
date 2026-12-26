@@ -6,6 +6,7 @@ import dev.ldah.harness.audit.JsonValue
 import dev.ldah.harness.audit.Rfc8785
 import dev.ldah.harness.scope.CommandFamily
 import dev.ldah.harness.scope.ScopeGate
+import dev.ldah.harness.transport.Transport
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -96,6 +97,8 @@ class CommandDispatcher(
         // D66: D8 destructive gate. A destructive action needs two distinct approval_refs on the envelope.
         approvalRefs: List<String> = emptyList(),
         destructiveAction: String? = null,
+        // D74: transport recorded on every row this dispatch writes (relay | p2p).
+        transport: String = Transport.RELAY,
     ): DispatchResult {
         val optionsHash = optionsHash(args)
         val initiator = if (sessionId != null) INITIATOR_CONTROLLER else null
@@ -122,6 +125,7 @@ class CommandDispatcher(
                     initiator = initiator,
                     indicatorLocation = indicator,
                     approvalRefs = refs,
+                    transport = transport,
                     after = linkedMapOf("command" to JsonValue.Str(action)),
                 ),
             )
@@ -147,6 +151,7 @@ class CommandDispatcher(
                     initiator = initiator,
                     indicatorLocation = indicator,
                     approvalRefs = refs,
+                    transport = transport,
                     after = linkedMapOf("command" to JsonValue.Str(action)),
                 ),
             )
@@ -170,6 +175,7 @@ class CommandDispatcher(
                 indicatorLocation = indicator,
                 approvalRefs = refs,
                 destructiveAction = destructiveAction,
+                transport = transport,
                 after = linkedMapOf("command" to JsonValue.Str(action)),
             ),
         )
@@ -218,6 +224,7 @@ class CommandDispatcher(
                 indicatorLocation = indicator,
                 approvalRefs = refs,
                 destructiveAction = destructiveAction,
+                transport = transport,
                 after = if (after.isEmpty()) null else after,
                 extra = mapOf("duration_ms" to JsonValue.Num(durationMs.toDouble())),
             ),

@@ -37,6 +37,8 @@ export interface EnvelopeInput {
   operatorId?: string | null;
   seatId?: string | null;
   approvalRefs?: string[];
+  // D74: transport that carries the envelope (relay | p2p). Relay-signed envelopes use "relay".
+  transport?: "relay" | "p2p";
 }
 
 export function buildEnvelope(input: EnvelopeInput): Record<string, Json> {
@@ -57,6 +59,7 @@ export function buildEnvelope(input: EnvelopeInput): Record<string, Json> {
     seat_id: input.seatId ?? null,
     approval_refs: input.approvalRefs ?? [],
     signing_key_id: input.signingKeyId,
+    transport: input.transport ?? "relay",
   };
 }
 

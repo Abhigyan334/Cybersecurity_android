@@ -1,5 +1,6 @@
 package dev.ldah.harness.audit
 
+import dev.ldah.harness.transport.Transport
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -34,6 +35,8 @@ object AuditRows {
         // D66: D8 approval record ids and the exact destructive action name (null for all other rows).
         approvalRefs: List<String> = emptyList(),
         destructiveAction: String? = null,
+        // D74: transport that produced this row (relay | p2p). Default: the existing relay path.
+        transport: String = Transport.RELAY,
         extra: Map<String, JsonValue> = emptyMap(),
         timestamp: String = nowIso(),
     ): JsonValue.Obj {
@@ -46,6 +49,7 @@ object AuditRows {
         fields["command_id"] = JsonValue.Str(commandId)
         fields["device_id"] = deviceId?.let { JsonValue.Str(it) } ?: JsonValue.Null
         fields["campaign_id"] = JsonValue.Str(campaignId)
+        fields["transport"] = JsonValue.Str(transport)
         fields["operator_id"] = operatorId?.let { JsonValue.Str(it) } ?: JsonValue.Null
         fields["timestamp"] = JsonValue.Str(timestamp)
         fields["event_type"] = JsonValue.Str(eventType)

@@ -13,6 +13,8 @@ local.properties
 # D55 relay build output and dependencies (npm ci rebuilds them)
 relay/dist/
 relay/node_modules/
+# D82 p2p peer dependencies (npm ci rebuilds them)
+tools/p2p-peer/node_modules/
 
 # D57 ws-scrcpy-web checkout (the workflow clones the pinned commit and applies tools/ patch)
 /ws-scrcpy-web/

@@ -4,7 +4,7 @@ Shared schemas for the harness (`app/`), the operator app (`controller/`), and t
 
 Slice 1a revises the two schemas from slice 1. Draft 3 adds the C1-C7 and R1-R3 items from attachment01 and attachment02. Draft 4 adds D21-D29 from attachment 03. Draft 4 (baseline tag `v0.4-contracts`) adds D28-D33 from attachment04. D34-D37 (attachment05) are build fixes for the `app/` skeleton. D39-D41 (attachment06) move the Gradle build to the repo root, add dependency verification, and add the slice 4 audit ledger (pure Kotlin in `app/`). D49/D50 (attachment09, attachment10) add the `onboarding_step` audit event type, `step` and `step_name` fields, `asset_tag` in the enrollment record, and the `audit_chain_broken` event type; draft 5 is tagged `v0.5-contracts`. D52 (attachment10, slice 7) adds the guardrail core in `app/`: enrollment, persistent ledger verify, scope gate and dispatcher stub. D53/D54/D55 (attachment11, slice 8) add the `command-envelope`, `seat` and `approval` schemas, the audit event type `command_rejected`, and `relay/` (Node + TypeScript relay, signed harness channel, ADB tunnel); draft 6 is tagged `v0.6-contracts`. D56 (attachment12A, review notes on slice 8) tightens `Ed25519Pure` (torsion/identity key rejection, `S < L`, constant-time final compare, negative tests), adds WebSocket client tests (fragmentation, interleaved ping, close handshake, 70 KB binary), refuses a second concurrent tunnel with a relay log row, and records the relay-authority gap. D57 (attachment12B, slice 9) runs ws-scrcpy-web behind the relay tunnel with the LDAH reduced profile (mirror-only, no ADB shell, no file manager, no mDNS scan, login on, HTTPS, `frame-ancestors`, one operator session per device, loopback bind; D33 fallback patch under `tools/ws-scrcpy-web/`). D58 (attachment13, review follow-up on slice 9) emits `scrcpy_server_started` / `scrcpy_server_stopped` from harness polling while a tunnel is open, keeps the `frame-ancestors` placeholder for slice 11 and records the four slice 9 CI findings. D59 (attachment13, slice 10) adds the relay operator command API (`POST /v1/devices/{device_id}/commands`), the harness command path (`CommandDispatcher` -> scope gate -> input executor), the input family (`input.tap`, `input.swipe`, `input.key`) and the audit event types `command_received` and `command_finished`; draft 7 is tagged `v0.7-contracts`. `relay/` exists now; no `controller/` code exists yet. D60/D61 (attachment14, slice 11) add the relay web controller page (`relay/web/`), stream sessions (`session_started`/`session_ended`), ws-scrcpy-web behind the tunnel and the harness launcher; draft 8 is tagged `v0.8-contracts`. D62/D63 (attachment15, slice 12) add the controller Tools panel (state, apps, app/perm actions), the disconnect-session flow and the D63 tool commands; draft 9 is tagged `v0.9-contracts`. D66 (attachment16, slice 13) adds the seat registry and the two-approver destructive-action flow (`seat.schema.json` draft 10, `audit.schema.json` draft 10); tag `v0.10-contracts`. D67/D68 (attachment17, slice 14) gate `--test-hooks` behind an explicit off-by-default flag (D67), add the campaign state machine (`hold_campaign`/`resume_campaign`/`campaign_ended`), the D13 release-code flow (two approvals -> 6-digit one-time code -> typed on the harness Settings screen -> release effect set) and the CI acceptance for both (D68); `audit.schema.json` draft 11 adds the D68 row rules (no new event types) and is tagged `v0.11-contracts`. D69 (review notes on slice 14) makes the CI run the `campaign.ends_at` automatic path for real (second relay run with `--campaign-ends-at` in the past) and adds "0 numeric release codes across artifacts" to acceptance. D70 (attachment18, slice 15) adds APK install/update over the relay (upload, one-time HTTPS download, signed `app.install` with url/sha256/size, harness hash/package check, `pm install -r` via the UID-2000 shell, self-update recovery) and the offline command queue with replay and TTL expiry; `audit.schema.json` draft 12 adds the D70 row rules (no new harness event types) and is tagged `v0.12-contracts`.
 
-Terms (D26): "console" is retired D71 (attachment19, slice 16) adds the persistence and guards layer: privileges through the UID-2000 shell (device admin, WRITE_SECURE_SETTINGS), the relay channel from a specialUse keep-alive foreground service (deviceidle whitelist, standby bucket, watchdog, `keepalive_activated`), accessibility self-heal (`self_heal_activated`), the D22 uninstall-dialog and device-admin guards with a configurable block budget (`block_budget_armed` / `uninstall_prompt_blocked` / `block_budget_expired` / `block_budget_exhausted` / `device_admin_back_intercepted`), `app.display_mode` (`launcher_visibility_changed`) and the D8 destructive `persistence.disarm` (`disarm_persistence`); the scope gate allows the `persistence` family on enrolled lab devices; `audit.schema.json` draft 13 adds the D71 row rules (no new event types) and is tagged `v0.13-contracts`.. Controller = operator app. Relay = server. This rename applies to all text. JSON field names and enum values from draft 3 are unchanged.
+Terms (D26): "console" is retired D71 (attachment19, slice 16) adds the persistence and guards layer: privileges through the UID-2000 shell (device admin, WRITE_SECURE_SETTINGS), the relay channel from a specialUse keep-alive foreground service (deviceidle whitelist, standby bucket, watchdog, `keepalive_activated`), accessibility self-heal (`self_heal_activated`), the D22 uninstall-dialog and device-admin guards with a configurable block budget (`block_budget_armed` / `uninstall_prompt_blocked` / `block_budget_expired` / `block_budget_exhausted` / `device_admin_back_intercepted`), `app.display_mode` (`launcher_visibility_changed`) and the D8 destructive `persistence.disarm` (`disarm_persistence`); the scope gate allows the `persistence` family on enrolled lab devices; `audit.schema.json` draft 13 adds the D71 row rules (no new event types) and is tagged `v0.13-contracts`.. attachment20 (D72, D74-D82, slice 17) adds a second transport behind one interface: every audit row and command envelope now carries `transport: "relay" | "p2p"` (required), event types `p2p_arm_opened`, `p2p_arm_closed`, `p2p_handshake_rejected` and `p2p_session_established` are added, relay behaviour is unchanged and P2P is off by default; `audit.schema.json` and `command-envelope.schema.json` draft 14 are tagged `v0.14-contracts`. Controller = operator app. Relay = server. This rename applies to all text. JSON field names and enum values from draft 3 are unchanged.
 
 ## Scope
 
@@ -745,6 +745,136 @@ Order: privileges -> keep-alive -> self-heal -> guards -> display mode -> disarm
 - Ledger: `RESULT: D71 ledger rows verified: keepalive_activated, self_heal_activated, block_budget_armed/expired/exhausted, uninstall_prompt_blocked, launcher_visibility_changed (hidden+visible), disarm_persistence with two approval_refs (D71)`.
 - Earlier stages (D55 .. D70) stayed green; the D70 queued `state.get` replay passed with the one-retry `state.get` fix.
 - CI iterations before green (same slice, all fixed): run 51944285321 (empty `WRITE_SECURE_SETTINGS` grep picked the requested-permission line; 3 blocks spent on one dialog hid the expired window; `settings put ... ''` and `dpm remove-active-admin` limits), run 51947356363 (D70 queued `state.get` EOF retry; logcat clear removed), run 51949863686 and 51951778585 (admin removal flow; `settings put ... ''` empty-argument `Bad arguments` replaced by `settings delete`).
+
+## D72, D74-D82: Slice 17 P2P transport seam + authenticated WebRTC data channel (control plane only)
+
+attachment20 (slice 17) adds a second transport behind one interface. Relay behaviour is
+unchanged and stays the default. `audit.schema.json` and `command-envelope.schema.json`
+draft 14 add the `transport` field and four event types, and are tagged `v0.14-contracts`.
+
+### D74: one transport interface, two transports
+
+- `Transport` (`app/src/main/kotlin/dev/ldah/harness/transport/Transport.kt`): `start()`,
+  `stop()`, `status()`. `RelayTransport` wraps the existing `RelayRunner` (unchanged relay
+  behaviour). `P2pTransport` is the WebRTC data-channel transport.
+- Command handling (`relay/EnvelopeCommands.kt`), seat/approval checks, block budget,
+  indicator and the ledger run through the same code on both transports. Only the socket
+  differs. The P2P handler builds its dispatcher with the same executors but
+  `campaignHooks = null` (see KNOWN_LIMITS.md).
+- Every audit row carries `transport: "relay" | "p2p"` (required in the audit schema
+  draft 14). Every command envelope carries `transport` in its signed body: the relay signs
+  `relay`, the P2P peer signs `p2p`. The harness rejects an envelope whose `transport` is
+  missing or does not match the transport it arrived on (`transport_mismatch`).
+- New audit event types: `p2p_arm_opened`, `p2p_arm_closed`, `p2p_handshake_rejected`,
+  `p2p_session_established`.
+
+### D75: harness is the offerer, controller knocks
+
+- Room id = lowercase base32 (no padding) of HKDF-SHA256(seat_secret, salt = 32 zero bytes,
+  info = `"ldah/p2p/room/v1"`, 16 bytes) = 26 characters. Test vectors:
+  `gcs6j4zmpkv4kbwpkggd4bufmy` and `djavu4bjlioshhvvngdhnxea3q` (`TransportCoreTest`).
+- Knock frame: `{"type":"knock","room":<room>,"seat_id":<id>,"nonce":<b64>,"sig":<b64>}`.
+  Signature = Ed25519 over UTF-8 `"ldah/p2p/1|knock|" + room + "|" + nonce` with the
+  enrolled seat key.
+- The harness verifies seat enrolment and the knock signature before any SDP. Unknown or
+  unenrolled knocker: audit `p2p_handshake_rejected` (`error_code: unknown_knocker`),
+  signalling `bye {"reason":"unknown_knocker"}`, no offer, harness stays in the room.
+  A second knock while a session is active: `p2p_handshake_rejected`
+  (`error_code: session_active`), `bye {"reason":"session_active"}`.
+- The offer is sent only after the knock verifies and carries the harness DTLS
+  fingerprint.
+
+### D76: signalling client
+
+- `SignallingClient` (`p2p/SignallingClient.kt`): one WebSocket, frames
+  `knock | offer | answer | candidate | bye` only. Off by default: `P2pConfigRepository`
+  returns null unless the build is debuggable and `files/p2p/config.json` exists.
+- URL, optional token and seat keys come from runtime config only. No provider URL, key,
+  SDK or token is in the source, the APK or the repo. The stub and peer are test tools in
+  `tools/`.
+- Join = `<signalling_url>/room/<room_id>`; token sent as `Authorization: Bearer <token>`
+  when set. `ws://` is supported; `wss://` uses the platform TLS trust store (no pinning;
+  see KNOWN_LIMITS.md).
+
+### D77: session binding
+
+- 32 random bytes single-use nonce per side, 30 s TTL per side. Each side signs
+  `Ed25519(protocol_id || own_dtls_fp || peer_dtls_fp || nonce)`: the raw byte
+  concatenation of the UTF-8 `protocol_id` (`ldah/p2p/1`, 15 bytes), the signer's own
+  64-character lowercase hex SHA-256 DTLS fingerprint (ASCII, colons removed), the peer's
+  fingerprint (same form), and the 32 raw nonce bytes. No separator bytes.
+- Controller (peer) signature travels in the signalling `answer`; the harness verifies it
+  against the enrolled seat key and the expected transcript before any envelope is
+  accepted. Harness signature is the first framed control on the data channel:
+  `{"type":"binding","nonce":<b64>,"sig":<b64>,"transport":"p2p"}`.
+- Mismatch, replay (nonce already used), expiry or a malformed signature closes the data
+  channel and writes `p2p_handshake_rejected` (`error_code`: `signature_invalid`,
+  `nonce_replayed`, `nonce_expired`, `malformed_frame`, `unknown_knocker`,
+  `session_active`). The negative matrix is unit-tested (`P2pSessionTest`,
+  `TransportCoreTest`).
+
+### D78: framing
+
+- Frame = 1 byte kind (`0x01` JSON, `0x02` chunk, `0x03` ack) | 4-byte big-endian length
+  (payload bytes) | 2-byte msg id | payload. Max 16 KiB payload per frame. A JSON message
+  larger than 16 KiB is split into `0x02` chunks with the same msg id followed by a
+  zero-length terminator chunk. The reassembler enforces a 1 MiB cap and a per-message
+  timeout.
+- Rejected: over-cap message, out-of-order or duplicate msg id, chunk for an unknown id,
+  malformed header, timeout.
+- Data channel label `ldah/ctrl`, ordered + reliable, no compression extension. Data
+  channels only: no media, camera or microphone.
+
+### D79: signalling is untrusted infrastructure
+
+- The signalling service sees SDP, ICE candidates and the hashed room id only. It never
+  sees command envelopes. It can drop or deny service; it cannot decrypt or impersonate
+  (D77 binding + enrolled seat key).
+- The harness leaves the room and closes its socket at session end; the stub notifies the
+  other side with `bye {"reason":"harness_left"}`. Audit row `session_ended` (`reason`:
+  `controller_closed` | `window_closed` | `device_disconnected`, `transport: "p2p"`).
+
+### D80: armed window
+
+- P2P is reachable only while an armed window is open. Opening is explicit (operator
+  action; debug build: `P2pDebugActivity --el arm_ms N`), bound to the initiator
+  (controller) and clamped to the block-budget cap of 5 minutes
+  (`armed = min(requested, 300000)`).
+- Rows: `p2p_arm_opened` (`after_state.initiator`, `indicator_location: "controller"`,
+  `after_state.budget_ms`), `p2p_arm_closed` (`after_state.reason`: `window_expired` |
+  `closed`).
+- On-device indicator while open: `LDAH_P2P_INDICATOR state=ARMED bound_to=controller`
+  (log markers `LDAH_INDICATOR_UP bound_to=controller` / `LDAH_INDICATOR_DOWN
+  bound_to=controller`).
+- The window auto-closes at expiry: data channel and signalling socket close and the
+  indicator goes down. An active session ends with `session_ended` + `window_closed`. No
+  renewal without a fresh explicit arm.
+
+### D81: WebRTC dependency
+
+- `io.getstream:stream-webrtc-android:1.3.10` (Apache-2.0); ABIs limited to `arm64-v8a`
+  and `x86_64` via `ndk.abiFilters`. SHA-256 pins in `gradle/verification-metadata.xml`
+  cover the AAR/module/POM and the two `androidx.annotation` artifacts it brings in.
+  APK size delta and licence notes: KNOWN_LIMITS.md.
+
+### D82: CI acceptance (`p2p-control` job)
+
+- Job `p2p-control` in `.github/workflows/app-build.yml`; the relay jobs are untouched.
+  Runner: `tools/signal-stub/server.mjs` on 127.0.0.1:8787 (loopback only, no
+  persistence, logs message kinds only) and `tools/p2p-peer/peer.mjs`
+  (`@roamhq/wrtc` 0.10.0, BSD-2-Clause, CI-only tool, not in the APK) holding the
+  enrolled seat key. Emulator reaches the stub at `ws://10.0.2.2:8787`, `iceServers: []`.
+- Flow: unknown knocker refused (no SDP) -> enrolled knock -> offer/answer -> data channel
+  -> binding -> `state.get` (ok) -> `app.uninstall` without approvals (denied,
+  `approval_required`) -> bye -> harness leaves the room, its signalling socket closes and
+  the peer gets `bye harness_left`.
+- `verify_ledger.py --expect-p2p`: chain OK; `transport` present on every row and in
+  {relay, p2p}; `p2p_arm_opened` (initiator controller, indicator controller);
+  `p2p_handshake_rejected` with `unknown_knocker`; `p2p_session_established` with
+  `after_state.candidate_pair_type` in host/srflx/relay/unknown; `state.get`
+  command_received + command_finished (success) with transport p2p; denied
+  `app.uninstall` row (command_rejected, `approval_required`) with transport p2p;
+  `session_ended` `controller_closed`; `p2p_arm_closed` `window_expired`.
 
 ## CI traps (D44)
 

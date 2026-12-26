@@ -67,6 +67,44 @@ object Ed25519Pure {
         return samePoint(lhs, rhs)
     }
 
+    /**
+     * D77: raw 32-byte Ed25519 public key from a 32-byte seed (RFC 8032 §5.1.5).
+     * Used for the harness identity key in the P2P session binding.
+     */
+    fun publicKeyFromSeed(seed: ByteArray): ByteArray {
+        require(seed.size == 32) { "Ed25519 seed must be 32 bytes" }
+        val h = MessageDigest.getInstance("SHA-512").digest(seed)
+        return encodePoint(scalarMult(clampedScalar(h), BASE))
+    }
+
+    /**
+     * D77: deterministic Ed25519 signature, 64 bytes, from a 32-byte seed (RFC 8032 §5.1.6).
+     * Same math as Node `crypto.sign(null, message, ed25519Key)`.
+     */
+    fun sign(seed: ByteArray, message: ByteArray): ByteArray {
+        require(seed.size == 32) { "Ed25519 seed must be 32 bytes" }
+        val h = MessageDigest.getInstance("SHA-512").digest(seed)
+        val a = clampedScalar(h)
+        val prefix = h.copyOfRange(32, 64)
+        val publicKey = encodePoint(scalarMult(a, BASE))
+        val r = fromLittleEndian(
+            MessageDigest.getInstance("SHA-512").digest(prefix + message),
+        ).mod(L)
+        val rEncoded = encodePoint(scalarMult(r, BASE))
+        val k = fromLittleEndian(
+            MessageDigest.getInstance("SHA-512").digest(rEncoded + publicKey + message),
+        ).mod(L)
+        val s = r.add(k.multiply(a)).mod(L)
+        return rEncoded + toLittleEndian(s)
+    }
+
+    // RFC 8032 §5.1.5: clamp the first 32 bytes of SHA-512(seed) into a scalar.
+    private fun clampedScalar(h: ByteArray): BigInteger {
+        h[0] = (h[0].toInt() and 248).toByte()
+        h[31] = ((h[31].toInt() and 127) or 64).toByte()
+        return fromLittleEndian(h.copyOfRange(0, 32))
+    }
+
     // Addition on twisted Edwards a = -1 (extended coordinates, RFC 8032 §5.1.4).
     private fun add(p: Point, q: Point): Point {
         val a = p.y.subtract(p.x).multiply(q.y.subtract(q.x)).mod(P)

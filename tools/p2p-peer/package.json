@@ -1,0 +1,10 @@
+{
+  "name": "ldah-p2p-peer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "D82 (Slice 17): enrolled controller peer for the p2p-control CI job (WebRTC data channel only).",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@roamhq/wrtc": "0.10.0"
+  }
+}

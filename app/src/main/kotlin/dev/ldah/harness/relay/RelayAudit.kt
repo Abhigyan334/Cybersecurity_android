@@ -1,5 +1,6 @@
 package dev.ldah.harness.relay
 
+import dev.ldah.harness.transport.Transport
 import dev.ldah.harness.audit.AuditLedger
 import dev.ldah.harness.audit.AuditRows
 import dev.ldah.harness.campaign.ReleaseChallenge
@@ -48,6 +49,7 @@ class RelayAudit(
         optionsHash: String? = null,
         sessionId: String? = null,
         approvalRefs: List<String> = emptyList(),
+        transport: String = Transport.RELAY,
     ): JsonValue.Obj = ledger.append(
         AuditRows.build(
             commandId = commandId?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString(),
@@ -66,6 +68,7 @@ class RelayAudit(
             initiator = if (sessionId != null) INITIATOR_CONTROLLER else null,
             indicatorLocation = if (sessionId != null) INDICATOR_CONTROLLER else null,
             approvalRefs = approvalRefs,
+            transport = transport,
             after = linkedMapOf(
                 "command" to JsonValue.Str(command ?: "unknown"),
                 "reason" to JsonValue.Str(reason),
@@ -84,6 +87,7 @@ class RelayAudit(
             AuditRows.build(
                 commandId = command.commandId,
                 deviceId = deviceId,
+                transport = command.transport,
                 campaignId = campaignId,
                 eventType = "approval_requested",
                 action = action,
@@ -125,6 +129,7 @@ class RelayAudit(
             AuditRows.build(
                 commandId = command.commandId,
                 deviceId = deviceId,
+                transport = command.transport,
                 campaignId = campaignId,
                 eventType = if (denied) "approval_denied" else "approval_granted",
                 action = action,
@@ -152,6 +157,7 @@ class RelayAudit(
             AuditRows.build(
                 commandId = command.commandId,
                 deviceId = deviceId,
+                transport = command.transport,
                 campaignId = campaignId,
                 eventType = "hold_campaign",
                 action = "campaign.hold",
@@ -181,6 +187,7 @@ class RelayAudit(
             AuditRows.build(
                 commandId = command.commandId,
                 deviceId = deviceId,
+                transport = command.transport,
                 campaignId = campaignId,
                 eventType = "resume_campaign",
                 action = "campaign.resume",
@@ -239,6 +246,7 @@ class RelayAudit(
             AuditRows.build(
                 commandId = command.commandId,
                 deviceId = deviceId,
+                transport = command.transport,
                 campaignId = campaignId,
                 eventType = "release_requested",
                 action = "release.request",
@@ -366,6 +374,7 @@ class RelayAudit(
         AuditRows.build(
             commandId = command.commandId,
             deviceId = deviceId,
+                transport = command.transport,
             campaignId = campaignId,
             eventType = "scrcpy_server_started",
             action = "scrcpy.server.start",
@@ -391,6 +400,7 @@ class RelayAudit(
         AuditRows.build(
             commandId = command.commandId,
             deviceId = deviceId,
+                transport = command.transport,
             campaignId = campaignId,
             eventType = "scrcpy_server_stopped",
             action = "scrcpy.server.stop",
@@ -412,6 +422,7 @@ class RelayAudit(
         AuditRows.build(
             commandId = command.commandId,
             deviceId = deviceId,
+                transport = command.transport,
             campaignId = campaignId,
             eventType = "session_started",
             action = "session.start",
@@ -435,6 +446,7 @@ class RelayAudit(
         AuditRows.build(
             commandId = command.commandId,
             deviceId = deviceId,
+                transport = command.transport,
             campaignId = campaignId,
             eventType = "session_ended",
             action = "session.end",
@@ -463,6 +475,7 @@ class RelayAudit(
             AuditRows.build(
                 commandId = UUID.randomUUID().toString(),
                 deviceId = deviceId,
+                transport = startCommand.transport,
                 campaignId = campaignId,
                 eventType = "session_ended",
                 action = "session.end",
@@ -487,6 +500,7 @@ class RelayAudit(
         AuditRows.build(
             commandId = command.commandId,
             deviceId = deviceId,
+                transport = command.transport,
             campaignId = campaignId,
             eventType = "adb_tunnel_opened",
             action = "adb.tunnel.open",
@@ -516,6 +530,7 @@ class RelayAudit(
         AuditRows.build(
             commandId = command.commandId,
             deviceId = deviceId,
+                transport = command.transport,
             campaignId = campaignId,
             eventType = "adb_tunnel_closed",
             action = "adb.tunnel.close",
@@ -727,6 +742,141 @@ class RelayAudit(
                 "keepalive" to JsonValue.Str("stopped"),
                 "watchdog" to JsonValue.Str("stopped"),
                 "enrollment_kept" to JsonValue.Bool(true),
+            ),
+        ),
+    )
+
+    // ---------------------------------------------------------------------------------
+    // D74 / D77 / D80 (Slice 17): P2P transport rows. All carry transport = p2p.
+    // ---------------------------------------------------------------------------------
+
+    private fun isoAt(ms: Long): String {
+        val format = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
+        format.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return format.format(java.util.Date(ms))
+    }
+
+    /** D80: a P2P armed window opened; the indicator is bound to the initiator (controller). */
+    /** D80: P2P rows carry the top-level initiator/indicator_location pair (schema allows it without session_id). */
+    private fun p2pIndicatorFields(): Map<String, JsonValue> = linkedMapOf(
+        "initiator" to JsonValue.Str(INITIATOR_CONTROLLER),
+        "indicator_location" to JsonValue.Str(INDICATOR_CONTROLLER),
+    )
+
+    fun p2pArmOpened(deadlineMs: Long, budgetMs: Long, initiator: String): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "p2p_arm_opened",
+            action = "p2p.arm",
+            commandFamily = "session",
+            actorId = actorId,
+            status = "success",
+            transport = Transport.P2P,
+            extra = p2pIndicatorFields(),
+            after = linkedMapOf(
+                "initiator" to JsonValue.Str(initiator),
+                "budget_ms" to JsonValue.Num(budgetMs.toDouble()),
+                "closes_at" to JsonValue.Str(isoAt(deadlineMs)),
+            ),
+        ),
+    )
+
+    /** D80: the P2P armed window closed (window_expired or an explicit close). */
+    fun p2pArmClosed(reason: String, initiator: String, sessionWasOpen: Boolean): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "p2p_arm_closed",
+            action = "p2p.arm",
+            commandFamily = "session",
+            actorId = actorId,
+            status = "success",
+            reason = reason,
+            transport = Transport.P2P,
+            extra = p2pIndicatorFields(),
+            after = linkedMapOf(
+                "initiator" to JsonValue.Str(initiator),
+                "reason" to JsonValue.Str(reason),
+                "session_was_open" to JsonValue.Bool(sessionWasOpen),
+            ),
+        ),
+    )
+
+    /** D77: a P2P knock or session binding was refused. The channel is closed. */
+    fun p2pHandshakeRejected(
+        reason: String,
+        detail: String? = null,
+        seatId: String? = null,
+        nonceState: String? = null,
+    ): JsonValue.Obj {
+        val after = linkedMapOf<String, JsonValue>("reason" to JsonValue.Str(reason))
+        detail?.takeIf { it.isNotEmpty() }?.let { after["detail"] = JsonValue.Str(it) }
+        seatId?.takeIf { it.isNotEmpty() }?.let { after["seat_id"] = JsonValue.Str(it) }
+        nonceState?.takeIf { it.isNotEmpty() }?.let { after["nonce"] = JsonValue.Str(it) }
+        return ledger.append(
+            AuditRows.build(
+                commandId = UUID.randomUUID().toString(),
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "p2p_handshake_rejected",
+                action = "p2p.handshake",
+                commandFamily = "session",
+                actorId = actorId,
+                status = "denied",
+                errorCode = reason,
+                reason = "P2P handshake rejected: $reason",
+                transport = Transport.P2P,
+                extra = p2pIndicatorFields(),
+                after = after,
+            ),
+        )
+    }
+
+    /** D77 / D82: P2P binding verified and the data channel is open; candidate-pair type best effort. */
+    fun p2pSessionEstablished(candidatePairType: String, seatId: String? = null): JsonValue.Obj {
+        val after = linkedMapOf<String, JsonValue>(
+            "protocol" to JsonValue.Str("ldah/p2p/1"),
+            "channel" to JsonValue.Str("ldah/ctrl"),
+            "candidate_pair_type" to JsonValue.Str(candidatePairType),
+        )
+        seatId?.takeIf { it.isNotEmpty() }?.let { after["seat_id"] = JsonValue.Str(it) }
+        return ledger.append(
+            AuditRows.build(
+                commandId = UUID.randomUUID().toString(),
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "p2p_session_established",
+                action = "p2p.session",
+                commandFamily = "session",
+                actorId = actorId,
+                status = "success",
+                transport = Transport.P2P,
+                extra = p2pIndicatorFields(),
+                after = after,
+            ),
+        )
+    }
+
+    /** D80: a P2P data-channel session ended (peer closed it, or the armed window closed mid-session). */
+    fun p2pSessionEnded(reason: String): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "session_ended",
+            action = "session.end",
+            commandFamily = "session",
+            actorId = actorId,
+            status = "success",
+            reason = reason,
+            transport = Transport.P2P,
+            extra = p2pIndicatorFields(),
+            after = linkedMapOf(
+                "reason" to JsonValue.Str(reason),
+                "closed_by" to JsonValue.Str("harness"),
             ),
         ),
     )

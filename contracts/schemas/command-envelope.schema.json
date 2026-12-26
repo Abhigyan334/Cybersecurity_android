@@ -18,6 +18,7 @@
     "issued_at",
     "expires_at",
     "signing_key_id",
+    "transport",
     "signature"
   ],
   "properties": {
@@ -111,6 +112,11 @@
       "type": "string",
       "minLength": 1,
       "description": "Relay signing key identifier. Copied to signing_key_id on audit rows produced by this command."
+    },
+    "transport": {
+      "type": "string",
+      "enum": ["relay", "p2p"],
+      "description": "D74 (draft 14): transport that carries this envelope: relay (signed by the relay, the existing channel) or p2p (signed by the enrolled seat key over the WebRTC data channel, Slice 17). The harness rejects an envelope whose transport does not match its channel."
     },
     "signature": {
       "type": "string",

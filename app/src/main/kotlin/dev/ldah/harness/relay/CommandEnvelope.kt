@@ -2,6 +2,7 @@ package dev.ldah.harness.relay
 
 import dev.ldah.harness.audit.JsonValue
 import dev.ldah.harness.audit.Rfc8785
+import dev.ldah.harness.transport.Transport
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -23,6 +24,8 @@ data class VerifiedCommand(
     val operatorId: String? = null,
     val seatId: String? = null,
     val approvalRefs: List<String> = emptyList(),
+    // D74: transport that carried the envelope (relay | p2p); copied to audit rows.
+    val transport: String = Transport.RELAY,
 )
 
 /** Result of verifying one relay `command` message. */
@@ -56,6 +59,8 @@ object CommandEnvelopeVerifier {
         publicKey: Ed25519PublicKey,
         expectedDeviceId: String,
         nowMs: Long = System.currentTimeMillis(),
+        // D74: the envelope must name the transport that carried it.
+        expectedTransport: String = Transport.RELAY,
     ): EnvelopeCheck {
         val envelope = message.fields["envelope"] as? JsonValue.Obj
             ?: return EnvelopeCheck.Rejected(ERR_ENVELOPE_INVALID, "command message has no envelope object", null, null, null)
@@ -120,6 +125,9 @@ object CommandEnvelopeVerifier {
             }
             else -> return reject("approval_refs must be an array of non-empty strings")
         }
+        val transport = text("transport") ?: return reject("missing transport")
+        if (transport !in Transport.VALUES) return reject("transport must be relay or p2p")
+        if (transport != expectedTransport) return reject("transport does not match the $expectedTransport channel")
         val operatorId = text("operator_id")
         val seatId = text("seat_id")
         return EnvelopeCheck.Valid(
@@ -138,6 +146,7 @@ object CommandEnvelopeVerifier {
                 operatorId = operatorId,
                 seatId = seatId,
                 approvalRefs = approvalRefs,
+                transport = transport,
             ),
         )
     }

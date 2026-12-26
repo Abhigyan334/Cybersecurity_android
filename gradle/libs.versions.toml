@@ -10,6 +10,8 @@ junit = "4.13.2"
 coroutines = "1.11.0"
 # D42 rung 1c: Robolectric runner. Test-only.
 robolectric = "4.18.1"
+# D81: WebRTC data channels only (Apache-2.0). ABIs kept: arm64-v8a + x86_64.
+webrtc = "1.3.10"
 # AGP 9 has built-in Kotlin and a runtime dependency on KGP 2.2.10 (floor).
 # No standalone Kotlin plugin pin here; org.jetbrains.kotlin.android is not applied.
 
@@ -20,6 +22,8 @@ conscrypt-android = { module = "org.conscrypt:conscrypt-android", version.ref = 
 # Local JVM unit tests (slice 4 audit ledger).
 junit = { module = "junit:junit", version.ref = "junit" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+# D81: stream-webrtc-android (io.getstream), data-channel peer connection only.
+webrtc-android = { module = "io.getstream:stream-webrtc-android", version.ref = "webrtc" }
 # Kotlinx coroutines (runBlocking for the suspend Kadb.pair call).
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 

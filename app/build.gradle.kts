@@ -30,6 +30,10 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0-skeleton"
+        // D81: keep only the two ABIs the lab phones and the CI emulator need.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     compileOptions {
@@ -48,6 +52,9 @@ dependencies {
     // Conscrypt for the pairing SSLContext on Android below API 28 only (D36).
     // Explicit provider in the pairing code, never installed globally.
     implementation(libs.conscrypt.android)
+    // D81: WebRTC data channels only (Apache-2.0, io.getstream:stream-webrtc-android:1.3.10).
+    // No media, no camera/microphone permissions; ICE servers come from runtime config.
+    implementation(libs.webrtc.android)
 
     // Slice 4: audit ledger unit tests.
     testImplementation(libs.junit)

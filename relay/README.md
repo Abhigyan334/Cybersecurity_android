@@ -141,3 +141,21 @@ and `RELAY_TUNNEL_DENIED ... error_code=campaign_ended`, `state.get` was denied
 `--expect-campaign-end`. `RESULT: 0 numeric release codes across artifacts (D68/D69 acceptance)`.
 
 D71 CI result (run 51953546681, commit 89eb74b; both jobs success, 0 FAIL/WARN lines): the relay validated and signed `persistence.privileges`, `persistence.keepalive`, `persistence.guard` (20000 ms / 3 blocks and 20000 ms / 1 block), `persistence.admin_off` (not used in CI), `app.display_mode` hidden and visible, and the D8 destructive `persistence.disarm` (approval action `disarm_persistence`; seat B grant left the request `pending`, seat C grant returned `200`, `status: granted`, `command_status: ok`, two distinct `approval_refs`, `data.enrollment_kept: true`). D70's queued `state.get` replay passed again. Artifacts: `relay-tunnel` (`d71-privileges.json`, `d71-keepalive.json`, `d71-guard-config.json`, `d71-display-hidden.json`, `d71-display-visible.json`, `d71-disarm-request.json`, `d71-disarm-approval-b.json`, `d71-disarm-approval-c.json`, `d71-admin-*.txt/.xml`, `d71-state.txt`, `d71-ledger-check.txt`).
+
+## Slice 17 (D72, D74, D76, D79): transport field and P2P on the wire
+
+- Every command envelope the relay signs now carries `transport: "relay"` in the signed
+  body (`relay/src/protocol.ts` `buildEnvelope`). The relay rejects an inbound envelope
+  whose `transport` is not `relay` or is missing. No other relay behaviour changed; the
+  relay is not part of the P2P data path.
+- P2P signalling is not served by the relay. `tools/signal-stub/server.mjs` is a test-only
+  loopback stub (one WebSocket per peer, room = 26-char base32 id, frames knock / offer /
+  answer / candidate / bye only, no persistence, logs message kinds only, optional bearer
+  token, sends `bye {"reason":"harness_left"}` when the other side leaves). It has zero npm
+  dependencies, so it does not reuse the `ws` dependency used by the relay tests.
+- `tools/p2p-peer/peer.mjs` (`@roamhq/wrtc` 0.10.0, BSD-2-Clause) is the controller side
+  of the `p2p-control` CI job: knock, verify the harness binding, one `state.get`, one
+  denied `app.uninstall`, close, wait for `bye harness_left`.
+- The signalling endpoint URL and token are runtime configuration of the harness
+  (`files/p2p/config.json`, debug builds only). The repo, the relay and the APK contain no
+  provider URL, key or token.

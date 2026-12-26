@@ -22,16 +22,18 @@ class WebSocketClient(private val input: InputStream, private val output: Output
 
     private val random = SecureRandom()
 
-    fun handshake(host: String, port: Int, path: String) {
+    fun handshake(host: String, port: Int, path: String, extraHeaders: Map<String, String> = emptyMap()) {
         val keyBytes = ByteArray(16)
         random.nextBytes(keyBytes)
         val key = RelayBase64.encode(keyBytes)
+        val extra = extraHeaders.entries.joinToString("") { (name, value) -> "$name: $value\r\n" }
         val request = "GET $path HTTP/1.1\r\n" +
             "Host: $host:$port\r\n" +
             "Upgrade: websocket\r\n" +
             "Connection: Upgrade\r\n" +
             "Sec-WebSocket-Key: $key\r\n" +
             "Sec-WebSocket-Version: 13\r\n" +
+            extra +
             "\r\n"
         output.write(request.toByteArray(Charsets.US_ASCII))
         output.flush()
