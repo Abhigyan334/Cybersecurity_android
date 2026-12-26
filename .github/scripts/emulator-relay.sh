@@ -1149,7 +1149,7 @@ if [ -n "$DEVICE_ID" ]; then
 
   ################ C. Self-heal: accessibility off -> re-enabled through WRITE_SECURE_SETTINGS ################
   SELFHEAL_BEFORE="$(d71_logcat | grep -c 'LDAH_SELF_HEAL_ACTIVATED' || true)"
-  $ADB shell settings put secure enabled_accessibility_services '' >/dev/null 2>&1 || true
+  $ADB shell settings delete secure enabled_accessibility_services >/dev/null 2>&1 || true
   $ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true
   echo "accessibility after turning it off: [$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)]" >> artifacts/d71-state.txt
   SELFHEAL_BACK=0
@@ -1282,7 +1282,7 @@ assert (d.get("data") or {}).get("enrollment_kept") is True, d.get("data")
   }
   SELFHEAL_LOGS_BEFORE="$(d71_logcat | grep -c 'LDAH_SELF_HEAL_ACTIVATED' || true)"
   SELFHEAL_ROWS_BEFORE="$(d71_ledger_count self_heal_activated)"
-  A11Y_CLEAR_OUT="$($ADB shell settings put secure enabled_accessibility_services '' 2>&1 | tr -d '\r'; echo " exit=$?")"
+  A11Y_CLEAR_OUT="$($ADB shell settings delete secure enabled_accessibility_services 2>&1 | tr -d '\r' || true)"
   $ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true
   A11Y_RIGHT_AFTER="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
   echo "accessibility clear: out=[$A11Y_CLEAR_OUT] right_after=[$A11Y_RIGHT_AFTER]" | tee -a artifacts/d71-state.txt
@@ -1290,7 +1290,7 @@ assert (d.get("data") or {}).get("enrollment_kept") is True, d.get("data")
   A11Y_AFTER_DISARM_1="$($ADB shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r' || true)"
   # The system may re-persist the enabled list of a still-bound service once: clear it again.
   case "$A11Y_AFTER_DISARM_1" in *HarnessAccessibilityService*)
-    $ADB shell settings put secure enabled_accessibility_services '' >/dev/null 2>&1 || true
+    $ADB shell settings delete secure enabled_accessibility_services >/dev/null 2>&1 || true
     $ADB shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true ;;
   esac
   sleep 4
@@ -1656,7 +1656,7 @@ PYADMIN
   $ADB root >/dev/null 2>&1 || true
   sleep 3
   adb wait-for-device
-  ADMIN_START_OUT="$($ADB shell am start -n 'com.android.settings/com.android.settings.Settings$DeviceAdminSettingsActivity' 2>&1 | tr -d '\r' || true)"
+  ADMIN_START_OUT="$($ADB shell am start -n 'com.android.settings/.DeviceAdminSettings' 2>&1 | tr -d '\r' || true)"
   echo "Device admin apps list start: $ADMIN_START_OUT" | tee -a artifacts/d71-state.txt
   printf '%s' "$ADMIN_START_OUT" > artifacts/d71-admin-start.txt
   sleep 3
