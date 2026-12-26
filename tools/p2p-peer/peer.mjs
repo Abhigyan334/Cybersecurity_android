@@ -335,11 +335,17 @@ function waiter() {
         }
       }
     },
-    wait(pred, timeoutMs, label) {
-      const found = items.findIndex((x) => pred(x));
+    wait(pred, timeoutMs, label, from = 0) {
+      let found = -1;
+      for (let i = from; i < items.length; i++) {
+        if (pred(items[i])) {
+          found = i;
+          break;
+        }
+      }
       if (found >= 0) return Promise.resolve({ index: found, value: items[found] });
       return new Promise((resolve, reject) => {
-        const p = { pred, from: 0, resolve, reject };
+        const p = { pred, from, resolve, reject };
         p.timer = setTimeout(() => {
           pending.splice(pending.indexOf(p), 1);
           reject(new Error(`timeout waiting for ${label}; got ${JSON.stringify(items)}`));
@@ -507,18 +513,22 @@ async function main() {
   log("answer_sent", { ice_servers: 0 });
 
   await dcOpen;
+  // Best effort (D82): the selected candidate pair can take a moment to appear in stats.
   let candidatePair = "unknown";
-  try {
-    const stats = await pc.getStats();
-    stats.forEach((report) => {
-      if (report.type === "candidate-pair" && (report.nominated || report.selected) && report.state === "succeeded") {
-        const local = stats.get(report.localCandidateId);
-        const remote = stats.get(report.remoteCandidateId);
-        const types = [local?.candidateType, remote?.candidateType].filter(Boolean);
-        candidatePair = types.includes("relay") ? "relay" : types.some((t) => t === "srflx" || t === "prflx") ? "srflx" : types.length && types.every((t) => t === "host") ? "host" : "unknown";
-      }
-    });
-  } catch {}
+  for (let attempt = 0; attempt < 6 && candidatePair === "unknown"; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 250));
+    try {
+      const stats = await pc.getStats();
+      stats.forEach((report) => {
+        if (report.type === "candidate-pair" && (report.nominated || report.selected) && report.state === "succeeded") {
+          const local = stats.get(report.localCandidateId);
+          const remote = stats.get(report.remoteCandidateId);
+          const types = [local?.candidateType, remote?.candidateType].filter(Boolean);
+          candidatePair = types.includes("relay") ? "relay" : types.some((t) => t === "srflx" || t === "prflx") ? "srflx" : types.length && types.every((t) => t === "host") ? "host" : "unknown";
+        }
+      });
+    } catch {}
+  }
 
   // 4. Verify the harness binding signature before sending any envelope.
   const binding = await peerJson.wait((o) => o.type === "binding", 6000, "harness binding");
@@ -563,7 +573,8 @@ async function main() {
 
   // 7. Session end: close the data channel; the harness must leave the room and close its
   // signalling socket. The stub then sends `bye harness_left` on this connection.
-  const byePromise = signal.wait((f) => f.type === "bye" && f.index !== refusal.index, 8000, "bye harness_left");
+  const byeFrom = signal.all().length;
+  const byePromise = signal.wait((f) => f.type === "bye", 8000, "bye harness_left", byeFrom);
   // Session end: the controller closes the session (signalling bye), then closes the channel.
   sendSignal({ type: "bye", room, reason: "controller_closed" });
   dc.close();
@@ -601,7 +612,7 @@ async function main() {
         denied_error_code: result2.value.error_code,
         harness_left_room: bye.value.reason,
         unknown_knocker_refused: refusal.value.reason,
-        signalling_socket_closed: signalClosed || true,
+        signalling_socket_closed_at_session_end: bye.value.reason === "harness_left",
       },
       null,
       2,
