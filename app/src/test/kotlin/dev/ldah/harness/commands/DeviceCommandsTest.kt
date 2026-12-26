@@ -75,7 +75,9 @@ class DeviceCommandsTest {
         assertEquals(false, DeviceParsers.charging("status: 3"))
         assertEquals(true, DeviceParsers.charging("status: 5"))
 
-        val packages = DeviceParsers.packages(dumpsysOutput)
+        val uids = DeviceParsers.packageUids("package:dev.ldah.harness uid:10209\npackage:com.android.settings uid:1000\n")
+        assertEquals(10209, uids["dev.ldah.harness"])
+        val packages = DeviceParsers.packages(dumpsysOutput, uids)
         assertEquals(2, packages.size)
         val harness = packages.first { it.packageName == "dev.ldah.harness" }
         assertEquals("0.1.0", harness.version)
@@ -109,7 +111,10 @@ class DeviceCommandsTest {
 
     @Test
     fun appListReturnsPackagesAndKeepsTheListOutOfTheLedgerAfterState() {
-        val shell = FakeShell(ShellResult(0, dumpsysOutput))
+        // The real script prints pm list packages -U and the filtered dumpsys; uid comes from pm when absent.
+        val scriptOutput = "@@PACKAGES\npackage:dev.ldah.harness uid:10209\npackage:com.android.settings uid:1000\n" +
+            "@@DUMPSYS\n" + dumpsysOutput.replace("  userId=10209\n", "")
+        val shell = FakeShell(ShellResult(0, scriptOutput))
         val out = DeviceExecutor(shell).appList(emptyMap())
         assertTrue(out.ok)
         val packages = (out.response!!["packages"] as JsonValue.Arr).items
@@ -118,6 +123,10 @@ class DeviceCommandsTest {
         assertEquals("dev.ldah.harness", (harness["package"] as JsonValue.Str).value)
         assertEquals("LDAH Harness", (harness["label"] as JsonValue.Str).value)
         assertEquals(10209.0, (harness["uid"] as JsonValue.Num).value, 0.0)
+        // When the dumpsys block has no userId line either, pm list packages -U still supplies it.
+        val dumpsysOnly = DeviceExecutor(FakeShell(ShellResult(0, dumpsysOutput))).appList(emptyMap())
+        assertTrue(dumpsysOnly.ok)
+        assertEquals(2, (dumpsysOnly.response!!["packages"] as JsonValue.Arr).items.size)
         assertEquals("0.1.0", (harness["version"] as JsonValue.Str).value)
         assertEquals("2026-12-26 05:12:33", (harness["installed_at"] as JsonValue.Str).value)
         assertEquals(true, (harness["enabled"] as JsonValue.Bool).value)
@@ -202,7 +211,11 @@ class DeviceCommandsTest {
         val ledger = AuditLedger(InMemoryAuditRowSink())
         val shell = object : ShellConnection {
             override fun exec(command: String): ShellResult? =
-                if (command.contains("dumpsys package")) ShellResult(0, dumpsysOutput) else ShellResult(0, stateOutput)
+                if (command.contains("dumpsys package")) {
+                    ShellResult(0, "@@PACKAGES\npackage:dev.ldah.harness uid:10209\n@@DUMPSYS\n" + dumpsysOutput)
+                } else {
+                    ShellResult(0, stateOutput)
+                }
         }
         val executor = DeviceExecutor(shell)
 

@@ -755,7 +755,7 @@ BG_FILE=artifacts/relay-background.txt
 BG_DISC_BEFORE="$($ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -c 'LDAH_RELAY_DISCONNECTED' || true)"
 $ADB shell am start -a android.settings.SETTINGS >/dev/null 2>&1 || true
 sleep 5
-FOREGROUND_BG="$($ADB shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -m1 'mResumedActivity' | sed 's/.*u0 //;s/\/.*//' | tr -d ' ' || true)"
+FOREGROUND_BG="$($ADB shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -m1 -E 'mResumedActivity|topResumedActivity' | sed 's/.*u0 //;s/\/.*//' | tr -d ' ' || true)"
 sleep 40
 BG_DISC_AFTER="$($ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -c 'LDAH_RELAY_DISCONNECTED' || true)"
 {

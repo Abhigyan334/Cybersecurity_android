@@ -97,12 +97,23 @@ object DeviceParsers {
         val enabled: Boolean?,
     )
 
+    /** `pm list packages -U` lines: `package:<name> uid:<uid>`. */
+    fun packageUids(text: String): Map<String, Int> {
+        val out = LinkedHashMap<String, Int>()
+        for (raw in text.lines()) {
+            val m = Regex("package:([A-Za-z0-9_.]+)\\s+uid:(\\d+)").find(raw.trim()) ?: continue
+            out[m.groupValues[1]] = m.groupValues[2].toIntOrNull() ?: continue
+        }
+        return out
+    }
+
     /**
      * Parses the filtered `dumpsys package packages` output. Android has no shell command
      * for application labels: the label is read from an `Application Label:` line when a
-     * build prints it, otherwise it is the package name.
+     * build prints it, otherwise it is the package name. `uids` (from `pm list packages -U`)
+     * fills the uid where the dumpsys block does not print one.
      */
-    fun packages(dumpsys: String): List<PackageRecord> {
+    fun packages(dumpsys: String, uids: Map<String, Int> = emptyMap()): List<PackageRecord> {
         val out = LinkedHashMap<String, PackageRecord>()
         var name: String? = null
         var label: String? = null
@@ -144,7 +155,9 @@ object DeviceParsers {
             }
         }
         flush()
-        return out.values.sortedBy { it.packageName }
+        return out.values
+            .map { if (it.uid == null && uids.containsKey(it.packageName)) it.copy(uid = uids[it.packageName]) else it }
+            .sortedBy { it.packageName }
     }
 }
 
@@ -193,7 +206,9 @@ class DeviceExecutor(private val shell: ShellConnection, private val log: (Strin
         if (args.isNotEmpty()) return invalid("app.list takes no arguments")
         val result = shell.exec(APP_LIST_SCRIPT) ?: return shellUnavailable()
         if (result.exitCode != 0) return failed("shell_exit_${result.exitCode}")
-        val records = DeviceParsers.packages(result.output)
+        val sections = DeviceParsers.sections(result.output)
+        val dumpsys = sections["DUMPSYS"] ?: result.output
+        val records = DeviceParsers.packages(dumpsys, DeviceParsers.packageUids(sections["PACKAGES"].orEmpty()))
         if (records.isEmpty()) return failed("app_list_empty")
         val packages = records.map { r ->
             JsonValue.Obj(
@@ -313,7 +328,8 @@ class DeviceExecutor(private val shell: ShellConnection, private val log: (Strin
                 "echo @@SIZE; wm size"
 
         const val APP_LIST_SCRIPT =
-            "dumpsys package packages | grep -E 'Package \\[|versionName=|firstInstallTime=|userId=|User 0:|Application Label'"
+            "echo @@PACKAGES; pm list packages -U; " +
+                "echo @@DUMPSYS; dumpsys package packages | grep -E 'Package \\[|versionName=|firstInstallTime=|userId=|User 0:|Application Label'"
 
         fun handlers(executor: DeviceExecutor): Map<String, CommandHandler> = mapOf(
             ACTION_STATE_GET to CommandHandler { args -> executor.stateGet(args) },
