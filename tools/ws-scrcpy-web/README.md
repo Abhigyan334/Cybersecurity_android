@@ -87,11 +87,13 @@ With `WS_SCRCPY_SKIP_BOOT_LATEST=1` the app then starts without dependency downl
   listener only accepts `wss://`; CI finding, run 51887478785), counts decoded
   frames (a `VideoDecoder` wrapper installed before page scripts), writes the page
   screenshot, and prints `LDAH_SCRCPY_CAPTURE {...}` with `connected`, `frames`, `shot`,
-  `scrcpyServer` (as soon as frames arrive, while the stream is live, it runs the bundled
-  adb `shell ps -A -o USER,PID,NAME` — plain `ps -A` truncates NAME when stdout is a pipe —
-  and records the `com.genymobile.scrcpy.Server` line and user), `psError`, `psCandidates`
-  (matching `scrcpy|app_process` lines when no exact match), `deviceUptimeSec` (`/proc/uptime`
-  at frame time). Exit 0 only when frames were decoded and the screenshot was written.
+  `scrcpyServer` (as soon as frames arrive, while the stream is live: bundled adb
+  `shell ps -A -o USER,PID,NAME,ARGS`, then `ps -A -o USER,PID,NAME` plus
+  `/proc/<pid>/cmdline` for each `app_process` pid; records user, pid and line containing
+  `com.genymobile.scrcpy.Server` — the Android 15 kernel comm is `app_process` and plain
+  `ps -A` truncates NAME when stdout is a pipe), `psError`, `psCandidates` (matching
+  `scrcpy|app_process` rows when no exact match), `deviceUptimeSec` (`/proc/uptime` at frame
+  time). Exit 0 only when frames were decoded and the screenshot was written.
 
 Both import `@playwright/test` / `ws` from the ws-scrcpy-web checkout's own
 `node_modules` (`WSSW_DIR`).

@@ -39,31 +39,46 @@ const result = {
 function probeDevice(adbBin, serial) {
     if (!adbBin) return;
     try {
-        const runPs = (args) =>
+        const run = (args) =>
             execFileSync(adbBin, ['-s', serial, 'shell', ...args], {
                 encoding: 'utf8',
                 env: process.env,
                 timeout: 30000,
             });
-        // Plain `ps -A` truncates the NAME column to the 80-column terminal width when the
-        // output is a pipe (run 51888400540: no match); `-o USER,PID,NAME` prints the full name.
-        let ps = '';
-        for (const args of [['ps', '-A', '-o', 'USER,PID,NAME'], ['ps', '-A']]) {
-            try {
-                ps = runPs(args);
-            } catch (e) {
-                result.psError = e && e.message ? e.message : String(e);
-                continue;
-            }
-            if (ps.includes('com.genymobile.scrcpy.Server')) break;
+        const splitLines = (out) =>
+            out
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter(Boolean);
+        const isScrcpy = (l) => l.includes('com.genymobile.scrcpy.Server');
+        // The Android 15 kernel comm is `app_process`; the scrcpy server is the argv after it
+        // (run 51889259952). Plain `ps -A` also truncates NAME when stdout is a pipe
+        // (run 51888400540). So: try `ps -A -o USER,PID,NAME,ARGS` (full command line), then
+        // the USER,PID,NAME table, then /proc/<pid>/cmdline for each app_process pid.
+        let line = '';
+        try {
+            line = splitLines(run(['ps', '-A', '-o', 'USER,PID,NAME,ARGS'])).find(isScrcpy) || '';
+        } catch (e) {
+            result.psError = e && e.message ? e.message : String(e);
         }
-        const lines = ps.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-        const line = lines.find((l) => l.includes('com.genymobile.scrcpy.Server'));
-        result.scrcpyServer = line ? { user: line.split(/\s+/)[0], line } : null;
-        if (!line) {
-            result.psCandidates = lines
-                .filter((l) => /scrcpy|app_process/i.test(l))
-                .slice(0, 5);
+        if (line) {
+            result.scrcpyServer = { user: line.split(/\s+/)[0], line };
+        } else {
+            const tableLines = splitLines(run(['ps', '-A', '-o', 'USER,PID,NAME']));
+            result.psCandidates = tableLines.filter((l) => /scrcpy|app_process/i.test(l)).slice(0, 5);
+            const cmdlines = splitLines(
+                run(['for p in $(pidof app_process); do printf "%s " "$p"; tr "\\0" " " < /proc/$p/cmdline; echo; done']),
+            );
+            const hit = cmdlines.find(isScrcpy);
+            if (hit) {
+                const pid = hit.split(/\s+/)[0];
+                const row = tableLines.find((l) => l.split(/\s+/)[1] === pid);
+                result.scrcpyServer = {
+                    user: row ? row.split(/\s+/)[0] : null,
+                    pid,
+                    line: hit,
+                };
+            }
         }
     } catch (e) {
         result.psError = e && e.message ? e.message : String(e);
