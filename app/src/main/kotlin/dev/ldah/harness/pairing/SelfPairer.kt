@@ -47,12 +47,16 @@ class SelfPairer(private val context: Context) {
         Kadb.pair(host, pairingPort, code, AssetIdentity.hostName(asset))
     }
 
-    /** Connects to the device's own wireless debugging port and runs `id`. */
-    fun connect(port: Int): ShellCheck {
-        Kadb.create("127.0.0.1", port).use { kadb ->
+    /**
+     * Connects to the device's own wireless debugging port and runs `id`.
+     * D64 b: try 127.0.0.1 first; if the connection is refused, retry against the device's
+     * own wlan0 address (hedge for the unshipped proposal that adbd binds only to wlan0).
+     */
+    fun connect(port: Int): ShellCheck = connectHosts(port, connectHostOrder(wlan0Address())) { host, p ->
+        Kadb.create(host, p).use { kadb ->
             val response = kadb.shell("id")
             val output = response.allOutput.trim()
-            return ShellCheck(output, output.contains(ShellCheck.SHELL_UID))
+            ShellCheck(output, output.contains(ShellCheck.SHELL_UID))
         }
     }
 
@@ -121,8 +125,48 @@ class SelfPairer(private val context: Context) {
         return found.get().takeIf { it > 0 }
     }
 
+    private fun wlan0Address(): String? = runCatching {
+        java.net.NetworkInterface.getByName("wlan0")?.inetAddresses?.toList()
+            ?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+            ?.hostAddress
+    }.getOrNull()
+
     companion object {
         const val SERVICE_TYPE = "_adb-tls-connect._tcp"
         const val DISCOVERY_TIMEOUT_MS = 6_000L
+
+        /** D64 b: loopback first, then the wlan0 address (when there is one and it differs). */
+        fun connectHostOrder(wlan0: String?): List<String> {
+            val hosts = mutableListOf("127.0.0.1")
+            val v4 = wlan0?.trim()?.takeIf { it.isNotEmpty() && it != "127.0.0.1" }
+            if (v4 != null) hosts.add(v4)
+            return hosts
+        }
+
+        fun isConnectionRefused(t: Throwable): Boolean {
+            var cur: Throwable? = t
+            var depth = 0
+            while (cur != null && depth < 5) {
+                if (cur is java.net.ConnectException) return true
+                if (cur.message?.contains("refused", ignoreCase = true) == true) return true
+                cur = cur.cause
+                depth++
+            }
+            return false
+        }
+
+        /** Tries each host in order; only a refused connection moves on to the next host. */
+        fun connectHosts(port: Int, hosts: List<String>, connect: (String, Int) -> ShellCheck): ShellCheck {
+            var refused: Throwable? = null
+            for (host in hosts) {
+                try {
+                    return connect(host, port)
+                } catch (t: Throwable) {
+                    if (!isConnectionRefused(t)) throw t
+                    refused = t
+                }
+            }
+            throw refused ?: IllegalStateException("no connect host")
+        }
     }
 }

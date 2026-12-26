@@ -168,6 +168,38 @@ class RelayAudit(
         ),
     )
 
+    /**
+     * D62: `session_ended` written by the harness when the relay channel or tunnel is gone
+     * (reason `device_disconnected`), so the session does not stay open in the ledger.
+     * `signing_key_id` is the relay key that signed the `session.start` command.
+     */
+    fun sessionEndedLocal(startCommand: VerifiedCommand, reason: String): JsonValue.Obj {
+        val params = JsonValue.Obj(mapOf("reason" to JsonValue.Str(reason)))
+        val hash = MessageDigest.getInstance("SHA-256").digest(Rfc8785.toUtf8(params)).joinToString("") { "%02x".format(it) }
+        return ledger.append(
+            AuditRows.build(
+                commandId = UUID.randomUUID().toString(),
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "session_ended",
+                action = "session.end",
+                commandFamily = "session",
+                actorId = actorId,
+                status = "success",
+                reason = reason,
+                optionsHash = hash,
+                signingKeyId = startCommand.signingKeyId,
+                sessionId = startCommand.sessionId,
+                initiator = INITIATOR_CONTROLLER,
+                indicatorLocation = INDICATOR_CONTROLLER,
+                after = linkedMapOf(
+                    "reason" to JsonValue.Str(reason),
+                    "closed_by" to JsonValue.Str("harness"),
+                ),
+            ),
+        )
+    }
+
     fun tunnelOpened(command: VerifiedCommand, devicePort: Int): JsonValue.Obj = ledger.append(
         AuditRows.build(
             commandId = command.commandId,

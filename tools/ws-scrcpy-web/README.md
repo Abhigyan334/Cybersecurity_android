@@ -13,6 +13,21 @@ the eventual controller origin, one operator session per device, loopback bind.
   `ldah-reduced-profile.patch` with `git apply`, stages the vendored scrcpy-server seed,
   and runs `npm ci` + `npm run build`. Node.js 24 is required by upstream.
 
+## Version bumps are a migration (D62)
+
+The patch is tied to the pinned commit `e5eb76e10194aa6396a6b250169e3bad283a9abc` (v0.5.13).
+A ws-scrcpy-web version bump is now a migration, not a routine change:
+
+1. update the pin in the workflow build step and in `tools/ws-scrcpy-web/README.md`;
+2. re-apply `ldah-reduced-profile.patch` to the new commit (fix hunks that no longer apply)
+   and record any change in the patch and in this README;
+3. run `npx tsc --noEmit` in the patched checkout;
+4. re-run the CI stream check: `tools/ws-scrcpy-web/capture.mjs` (frame + `scrcpyServer`
+   check) and `tools/relay/controller.mjs` (controller page: device listed, first media
+   frame, overlay tap increments `TAPS`, End session, Tools panel checks);
+5. re-check the overlay mapping constants in `relay/web/controller.js` (`TOOLBAR_PX`,
+   video rect) against the new embed layout.
+
 ## PHASE0-01 result (D33)
 
 Upstream v0.5.13 has **no configuration switch** for: mirror-only (input/control), the ADB

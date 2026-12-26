@@ -337,6 +337,40 @@ class RelayChannelTest {
         assertEquals(0, ledger.size)
     }
 
+    @Test
+    fun d62LocalSessionEndRowKeepsControllerInitiatorAndRelayKey() {
+        val ledger = AuditLedger(InMemoryAuditRowSink())
+        val audit = RelayAudit(ledger, "emulator-5554", "campaign-ci", "ldah-admin@LAB-01")
+        val start = VerifiedCommand(
+            commandId = "cmd-start",
+            command = "session.start",
+            commandFamily = "session",
+            deviceId = "emulator-5554",
+            campaignId = "campaign-ci",
+            sessionId = SESSION_ID,
+            params = JsonValue.Obj(emptyMap()),
+            optionsHash = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            issuedAt = "2026-01-01T00:00:00.000Z",
+            expiresAt = "2026-01-01T00:01:00.000Z",
+            signingKeyId = "relay-ci-1",
+        )
+        audit.sessionStarted(start)
+        val ended = audit.sessionEndedLocal(start, "device_disconnected")
+        assertEquals("session_ended", (ended.fields["event_type"] as JsonValue.Str).value)
+        assertEquals("device_disconnected", (ended.fields["reason"] as JsonValue.Str).value)
+        assertEquals("session", (ended.fields["command_family"] as JsonValue.Str).value)
+        assertEquals(SESSION_ID, (ended.fields["session_id"] as JsonValue.Str).value)
+        assertEquals("controller", (ended.fields["initiator"] as JsonValue.Str).value)
+        assertEquals("controller", (ended.fields["indicator_location"] as JsonValue.Str).value)
+        assertEquals("relay-ci-1", (ended.fields["signing_key_id"] as JsonValue.Str).value)
+        assertEquals("success", ((ended.fields["result"] as JsonValue.Obj).fields["status"] as JsonValue.Str).value)
+        val after = ended.fields["after_state"] as JsonValue.Obj
+        assertEquals("harness", (after.fields["closed_by"] as JsonValue.Str).value)
+        val hash = (ended.fields["options_hash"] as JsonValue.Str).value
+        assertEquals(64, hash.length)
+        assertEquals(2, ledger.size)
+    }
+
     private fun waitUntil(timeoutMs: Long = 3000, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {

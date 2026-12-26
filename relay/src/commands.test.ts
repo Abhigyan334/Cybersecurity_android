@@ -3,7 +3,7 @@ import * as crypto from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildEnvelope, commandMessage, signEnvelope } from "./protocol";
-import { INPUT_FAMILY_WIRE, inputOptionsHash, validateInputCommand } from "./commands";
+import { INPUT_FAMILY_WIRE, inputOptionsHash, validateInputCommand, validateOperatorCommand } from "./commands";
 import { canonical } from "./jcs";
 
 test("input command validation accepts tap, swipe and key with exact args", () => {
@@ -50,6 +50,71 @@ test("input options hash follows D28 and matches the harness rule", () => {
     crypto.createHash("sha256").update(Buffer.from('{"x":540,"y":960}', "utf8")).digest("hex"),
   );
   assert.match(inputOptionsHash(args), /^[0-9a-f]{64}$/);
+});
+
+test("operator command validation maps state, app and perm requests (D63)", () => {
+  const state = validateOperatorCommand({ family: "state", action: "get", args: {} });
+  assert.deepEqual(state, {
+    ok: true,
+    plan: { command: "state.get", wireFamily: "state_inventory", args: {} },
+  });
+  const list = validateOperatorCommand({ family: "app", action: "list", args: {} });
+  assert.deepEqual(list, {
+    ok: true,
+    plan: { command: "app.list", wireFamily: "app_management", args: {} },
+  });
+  const action = validateOperatorCommand({
+    family: "app",
+    action: "action",
+    args: { package: "com.example.app", action: "force-stop" },
+  });
+  assert.deepEqual(action, {
+    ok: true,
+    plan: {
+      command: "app.action",
+      wireFamily: "app_management",
+      args: { package: "com.example.app", action: "force-stop" },
+    },
+  });
+  const perm = validateOperatorCommand({
+    family: "perm",
+    action: "action",
+    args: { package: "com.example.app", permission: "android.permission.CAMERA", action: "grant" },
+  });
+  assert.deepEqual(perm, {
+    ok: true,
+    plan: {
+      command: "perm.action",
+      wireFamily: "app_management",
+      args: { package: "com.example.app", permission: "android.permission.CAMERA", action: "grant" },
+    },
+  });
+  const input = validateOperatorCommand({ family: "input", action: "tap", args: { x: 1, y: 2 } });
+  assert.equal(input.ok, true);
+  if (input.ok) {
+    assert.equal(input.plan.command, "input.tap");
+    assert.equal(input.plan.wireFamily, INPUT_FAMILY_WIRE);
+  }
+});
+
+test("operator command validation rejects unsafe packages and unknown actions (D63)", () => {
+  const bad: unknown[] = [
+    { family: "state", action: "get", args: { extra: 1 } },
+    { family: "state", action: "set", args: {} },
+    { family: "app", action: "list", args: { package: "x" } },
+    { family: "app", action: "action", args: { package: "com.example; rm -rf /", action: "force-stop" } },
+    { family: "app", action: "action", args: { package: "com.example.app", action: "uninstall" } },
+    { family: "app", action: "action", args: { package: "nodot", action: "enable" } },
+    { family: "app", action: "action", args: { package: "com.example.app", action: "enable", extra: true } },
+    { family: "perm", action: "action", args: { package: "com.example.app", permission: "android.permission.CAMERA; id", action: "grant" } },
+    { family: "perm", action: "action", args: { package: "com.example.app", permission: "android.permission.CAMERA", action: "reset" } },
+    { family: "perm", action: "grant", args: { package: "com.example.app", permission: "android.permission.CAMERA" } },
+    { family: "other", action: "x", args: {} },
+  ];
+  for (const body of bad) {
+    const result = validateOperatorCommand(body as Parameters<typeof validateOperatorCommand>[0]);
+    assert.equal(result.ok, false, JSON.stringify(body));
+  }
 });
 
 test("signed input.tap envelope verifies over canonical JSON", () => {

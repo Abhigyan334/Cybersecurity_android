@@ -25,6 +25,20 @@
     <ul id="deviceList"></ul>
   </section>
 
+  <section id="tools" class="card" data-testid="tools-panel">
+    <h2>Tools</h2>
+    <div class="tool-row">
+      <button id="stateBtn" type="button" data-testid="state-refresh">Refresh state</button>
+      <div id="stateBlock" data-testid="state-block" class="state-block">state not loaded</div>
+    </div>
+    <div class="tool-row">
+      <input id="appSearch" type="search" placeholder="Search apps" data-testid="app-search" autocomplete="off">
+      <button id="appsBtn" type="button" data-testid="apps-refresh">Load apps</button>
+    </div>
+    <div id="toolResult" data-testid="tool-result" class="tool-result"></div>
+    <ul id="appList" data-testid="app-list" class="app-list"></ul>
+  </section>
+
   <section id="session" hidden>
     <div id="chip" data-testid="session-chip">
       <span id="chipDevice" class="chip-device"></span>

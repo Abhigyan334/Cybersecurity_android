@@ -61,6 +61,15 @@ const result = {
     shot: false,
     error: null,
     logs: [],
+    // D63 Tools panel checks.
+    toolsState: null,
+    toolsStateText: '',
+    toolsAppsCount: 0,
+    toolsAppsHasHarness: false,
+    toolsSearchCount: 0,
+    toolsSearchText: '',
+    toolsResultText: '',
+    toolsOk: false,
 };
 
 function dumpTexts() {
@@ -201,6 +210,46 @@ try {
     result.sessionEnded = true;
     await page.waitForTimeout(500);
     if (shotEnd) await page.screenshot({ path: shotEnd, fullPage: false });
+
+    // 6. D63 Tools panel: state block, searchable app list, last command result.
+    await page.locator('#stateBtn').click();
+    await page.waitForFunction(
+        () => {
+            const t = window.__ldahController.getTools();
+            return !!(t && t.state && typeof t.state.battery_percent === 'number');
+        },
+        null,
+        { timeout: 30000 },
+    );
+    result.toolsState = await page.evaluate(() => window.__ldahController.getTools().state);
+    result.toolsStateText = ((await page.locator('#stateBlock').innerText()) || '').trim();
+    await page.locator('#appsBtn').click();
+    await page.waitForFunction(
+        () => {
+            const t = window.__ldahController.getTools();
+            return !!(t && t.apps && t.apps.length > 0);
+        },
+        null,
+        { timeout: 90000 },
+    );
+    const apps = await page.evaluate(() => window.__ldahController.getTools().apps);
+    result.toolsAppsCount = apps.length;
+    result.toolsAppsHasHarness = apps.some((a) => a.package === 'dev.ldah.harness');
+    await page.locator('#appSearch').fill('dev.ldah.harness');
+    await page
+        .waitForFunction(
+            (total) => {
+                const n = document.querySelectorAll('#appList li').length;
+                return n > 0 && n < total;
+            },
+            result.toolsAppsCount,
+            { timeout: 10000 },
+        )
+        .catch(() => {});
+    result.toolsSearchCount = await page.locator('#appList li').count();
+    result.toolsSearchText = ((await page.locator('#appList').innerText()) || '').slice(0, 200);
+    result.toolsResultText = ((await page.locator('#toolResult').innerText()) || '').trim();
+    await page.locator('#appSearch').fill('');
 } catch (err) {
     result.error = err && err.message ? err.message : String(err);
     try {
@@ -219,6 +268,17 @@ const tapOk =
     result.tapResult.action === 'tap' &&
     Number.isFinite(tapX) &&
     Number.isFinite(tapY);
+const toolsOk =
+    !!result.toolsState &&
+    typeof result.toolsState.battery_percent === 'number' &&
+    typeof result.toolsState.storage_free_kb === 'number' &&
+    typeof result.toolsState.foreground_pkg === 'string' &&
+    result.toolsAppsCount > 0 &&
+    result.toolsAppsHasHarness &&
+    result.toolsSearchCount >= 1 &&
+    result.toolsSearchCount < result.toolsAppsCount &&
+    result.toolsSearchText.includes('dev.ldah.harness');
+result.toolsOk = toolsOk;
 const passed =
     result.login &&
     result.deviceListed &&
@@ -228,6 +288,7 @@ const passed =
     result.counterBefore !== result.counterAfter &&
     result.counterAfter !== null &&
     result.sessionEnded &&
+    toolsOk &&
     !result.error;
 result.passed = passed;
 result.tapCoords = { x: tapX, y: tapY };

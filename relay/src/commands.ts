@@ -79,3 +79,90 @@ export function validateInputCommand(body: Json): InputValidation {
 export function inputOptionsHash(args: JsonObject): string {
   return sha256Hex(Buffer.from(canonical(args), "utf8"));
 }
+
+// D63: device state and app management requests. Same body shape {family, action, args}:
+//   {"family":"state","action":"get","args":{}}                       -> state.get  (state_inventory)
+//   {"family":"app","action":"list","args":{}}                        -> app.list   (app_management)
+//   {"family":"app","action":"action","args":{"package":..,"action":"force-stop|clear-data|enable|disable"}}
+//                                                                       -> app.action (app_management)
+//   {"family":"perm","action":"action","args":{"package":..,"permission":..,"action":"grant|revoke"}}
+//                                                                       -> perm.action (app_management)
+export interface OperatorPlan {
+  command: string;
+  wireFamily: string;
+  args: JsonObject;
+}
+
+export type OperatorValidation =
+  | { ok: true; plan: OperatorPlan }
+  | { ok: false; error: string };
+
+const PACKAGE_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
+const PERMISSION_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/;
+const APP_ACTIONS = ["force-stop", "clear-data", "enable", "disable"];
+const PERM_ACTIONS = ["grant", "revoke"];
+
+export function validateOperatorCommand(body: Json): OperatorValidation {
+  if (!isObject(body)) return { ok: false, error: "body must be a JSON object" };
+  if (!exactKeys(body, ["family", "action", "args"])) {
+    return { ok: false, error: "body must have exactly family, action, args" };
+  }
+  const rawArgs = body["args"];
+  if (!isObject(rawArgs)) return { ok: false, error: "args must be an object" };
+  const family = body["family"];
+  if (family === "input") {
+    const v = validateInputCommand(body);
+    if (!v.ok) return { ok: false, error: v.error };
+    return { ok: true, plan: { command: `input.${v.action}`, wireFamily: INPUT_FAMILY_WIRE, args: v.args } };
+  }
+  const action = body["action"];
+  if (family === "state") {
+    if (action !== "get") return { ok: false, error: "state action must be get" };
+    if (!exactKeys(rawArgs, [])) return { ok: false, error: "state.get args must be empty" };
+    return { ok: true, plan: { command: "state.get", wireFamily: "state_inventory", args: {} } };
+  }
+  if (family === "app") {
+    if (action === "list") {
+      if (!exactKeys(rawArgs, [])) return { ok: false, error: "app.list args must be empty" };
+      return { ok: true, plan: { command: "app.list", wireFamily: "app_management", args: {} } };
+    }
+    if (action === "action") {
+      if (!exactKeys(rawArgs, ["package", "action"])) {
+        return { ok: false, error: "app.action args must be exactly package, action" };
+      }
+      const pkg = rawArgs["package"];
+      const act = rawArgs["action"];
+      if (typeof pkg !== "string" || !PACKAGE_RE.test(pkg)) {
+        return { ok: false, error: "package must be a valid package name" };
+      }
+      if (typeof act !== "string" || !APP_ACTIONS.includes(act)) {
+        return { ok: false, error: "action must be force-stop, clear-data, enable or disable" };
+      }
+      return { ok: true, plan: { command: "app.action", wireFamily: "app_management", args: { package: pkg, action: act } } };
+    }
+    return { ok: false, error: "app action must be list or action" };
+  }
+  if (family === "perm") {
+    if (action !== "action") return { ok: false, error: "perm action must be action" };
+    if (!exactKeys(rawArgs, ["package", "permission", "action"])) {
+      return { ok: false, error: "perm.action args must be exactly package, permission, action" };
+    }
+    const pkg = rawArgs["package"];
+    const perm = rawArgs["permission"];
+    const act = rawArgs["action"];
+    if (typeof pkg !== "string" || !PACKAGE_RE.test(pkg)) {
+      return { ok: false, error: "package must be a valid package name" };
+    }
+    if (typeof perm !== "string" || !PERMISSION_RE.test(perm)) {
+      return { ok: false, error: "permission must be a valid permission name" };
+    }
+    if (typeof act !== "string" || !PERM_ACTIONS.includes(act)) {
+      return { ok: false, error: "action must be grant or revoke" };
+    }
+    return {
+      ok: true,
+      plan: { command: "perm.action", wireFamily: "app_management", args: { package: pkg, permission: perm, action: act } },
+    };
+  }
+  return { ok: false, error: "family must be input, state, app or perm" };
+}

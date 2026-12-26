@@ -24,7 +24,7 @@ import {
   spkiSha256,
   tunnelOptionsHash,
 } from "./protocol";
-import { INPUT_FAMILY_WIRE, inputOptionsHash, validateInputCommand } from "./commands";
+import { inputOptionsHash, validateOperatorCommand } from "./commands";
 import {
   parseDisplay,
   parseScrcpyPs,
@@ -196,6 +196,8 @@ interface CommandResult {
   error_code: string | null;
   duration_ms: number | null;
   implementation: string | null;
+  // D63: command payload from the harness (state fields, app list); null for input commands.
+  data: Json;
 }
 
 interface PendingCommand {
@@ -295,7 +297,7 @@ function waitForResult(commandId: string): Promise<CommandResult> {
   return new Promise<CommandResult>((resolve) => {
     const timer = setTimeout(() => {
       pendingCommands.delete(commandId);
-      resolve({ status: "timeout", error_code: "result_timeout", duration_ms: null, implementation: null });
+      resolve({ status: "timeout", error_code: "result_timeout", duration_ms: null, implementation: null, data: null });
     }, args.commandTimeoutMs);
     pendingCommands.set(commandId, { resolve, timer });
   });
@@ -454,6 +456,31 @@ function closeSessionRelay(device: Device, reason: string): void {
   logLine(`RELAY_SESSION_ENDED device_id=${device.deviceId} session_id=${session.sessionId} reason=${reason}`);
 }
 
+/**
+ * D62: the device (or its tunnel) is gone while a controller session is open. The relay
+ * signs `session.end` with reason `device_disconnected` so the harness writes the
+ * `session_ended` row, then closes the session and the scrcpy watch on the relay side.
+ */
+function endSessionOnDisconnect(device: Device): void {
+  const session = device.session;
+  if (!session) return;
+  const params: Record<string, Json> = { reason: "device_disconnected" };
+  const commandId = sendSignedCommand(
+    device,
+    "session.end",
+    "session",
+    session.sessionId,
+    params,
+    sessionOptionsHash(params),
+  );
+  if (commandId) {
+    logLine(
+      `RELAY_SESSION_DISCONNECT_END device_id=${device.deviceId} session_id=${session.sessionId} command_id=${commandId}`,
+    );
+  }
+  closeSessionRelay(device, "device_disconnected");
+}
+
 function closeTunnelRow(device: Device, sessionId: string, optionsHash: string, reason: string): void {
   logRow({
     event_type: "adb_tunnel_closed",
@@ -546,6 +573,8 @@ function onTcpClose(device: Device, sessionId: string): void {
     device.active = null;
     closeTunnelRow(device, sessionId, active.optionsHash, "adb_disconnect");
     sendCommand(device, "tunnel.close", sessionId, { reason: "adb_disconnect" }, active.optionsHash);
+    // D62: a dropped tunnel ends an open controller session (harness writes session_ended).
+    if (device.session) endSessionOnDisconnect(device);
   }
 }
 
@@ -572,9 +601,12 @@ function onDeviceText(device: Device, text: string): void {
     const errorCode = typeof msg["error_code"] === "string" ? (msg["error_code"] as string) : "";
     const durationMs = typeof msg["duration_ms"] === "number" ? (msg["duration_ms"] as number) : null;
     const implementation = typeof msg["implementation"] === "string" ? (msg["implementation"] as string) : null;
+    const data = msg["data"] !== undefined && msg["data"] !== null ? msg["data"] : null;
+    const dataSize = data !== null && typeof data === "object" ? Object.keys(data as Record<string, Json>).length : 0;
     logLine(
       `RELAY_COMMAND_RESULT device_id=${device.deviceId} command_id=${commandId} session_id=${sessionId} ` +
-        `status=${status} error_code=${errorCode} duration_ms=${durationMs ?? ""} implementation=${implementation ?? ""}`,
+        `status=${status} error_code=${errorCode} duration_ms=${durationMs ?? ""} implementation=${implementation ?? ""} ` +
+        `data_fields=${dataSize}`,
     );
     const waiting = pendingCommands.get(commandId);
     if (waiting) {
@@ -585,6 +617,7 @@ function onDeviceText(device: Device, text: string): void {
         error_code: errorCode || null,
         duration_ms: durationMs,
         implementation,
+        data,
       });
     }
     const pending = device.pending;
@@ -624,6 +657,7 @@ function onDeviceText(device: Device, text: string): void {
       device.active = null;
       active.socket.destroy();
       closeTunnelRow(device, sessionId, active.optionsHash, reason);
+      if (device.session) endSessionOnDisconnect(device);
     }
     return;
   }
@@ -708,7 +742,7 @@ function disconnectDevice(device: Device, reason: string): void {
     active.socket.destroy();
     closeTunnelRow(device, active.sessionId, active.optionsHash, reason);
   }
-  if (device.session) closeSessionRelay(device, "device_disconnected");
+  if (device.session) endSessionOnDisconnect(device);
   else stopScrcpyWatch(device, "device_disconnected");
   device.ws?.close(1000);
   device.ws = null;
@@ -895,7 +929,7 @@ async function endSession(res: ServerResponse, deviceId: string, sessionId: stri
     return;
   }
   const params: Record<string, Json> = { reason: "controller_closed" };
-  let outcome: CommandResult = { status: "ok", error_code: null, duration_ms: null, implementation: null };
+  let outcome: CommandResult = { status: "ok", error_code: null, duration_ms: null, implementation: null, data: null };
   const commandId = sendSignedCommand(device, "session.end", "session", sessionId, params, sessionOptionsHash(params));
   if (commandId) outcome = await waitForResult(commandId);
   const durationMs = Date.now() - session.startedAt;
@@ -939,12 +973,13 @@ async function handleCommandRequest(req: IncomingMessage, res: ServerResponse, d
     sendResponse(res, 400, { error: "invalid_json", detail: (e as Error).message });
     return;
   }
-  const validation = validateInputCommand(parsed);
+  const validation = validateOperatorCommand(parsed);
   if (!validation.ok) {
     logLine(`RELAY_OPERATOR_COMMAND_REJECTED error=invalid_request`);
     sendResponse(res, 400, { error: "invalid_request", detail: validation.error });
     return;
   }
+  const plan = validation.plan;
   const device = devices.get(deviceId);
   if (!device || !device.ws || device.ws.isClosed) {
     logLine(`RELAY_OPERATOR_COMMAND_REJECTED device_id=${deviceId} error=device_not_registered`);
@@ -952,17 +987,17 @@ async function handleCommandRequest(req: IncomingMessage, res: ServerResponse, d
     return;
   }
   const commandId = crypto.randomUUID();
-  // D61: an input command belongs to the open controller session; otherwise a fresh id (D59).
+  // D61: an operator command belongs to the open controller session; otherwise a fresh id (D59).
   const sessionId = device.session ? device.session.sessionId : crypto.randomUUID();
-  const commandName = `input.${validation.action}`;
+  const commandName = plan.command;
   const envelope = buildEnvelope({
     command: commandName,
-    commandFamily: INPUT_FAMILY_WIRE,
+    commandFamily: plan.wireFamily,
     deviceId: device.deviceId,
     campaignId: device.campaignId,
     sessionId,
-    params: validation.args,
-    optionsHash: inputOptionsHash(validation.args),
+    params: plan.args,
+    optionsHash: inputOptionsHash(plan.args),
     signingKeyId: args.keyId,
     commandId,
   });
@@ -984,6 +1019,7 @@ async function handleCommandRequest(req: IncomingMessage, res: ServerResponse, d
     error_code: outcome.error_code,
     duration_ms: outcome.duration_ms,
     implementation: outcome.implementation,
+    data: outcome.data,
   });
 }
 

@@ -54,8 +54,8 @@ class RelayClient(
     @Volatile
     private var session: Session? = null
 
-    /** D61: controller stream sessions opened on this channel (session ids). */
-    private val activeSessions = java.util.Collections.synchronizedSet(HashSet<String>())
+    /** D61: controller stream sessions opened on this channel (session id -> signed session.start command). */
+    private val activeSessions = java.util.Collections.synchronizedMap(HashMap<String, VerifiedCommand>())
 
     fun sendBinary(data: ByteArray) {
         val s = session ?: return
@@ -82,6 +82,8 @@ class RelayClient(
                     session = null
                     opened.close()
                     tunnel.closeAll("relay_disconnected")
+                    // D62: a lost channel must not leave a controller session open in the ledger.
+                    endActiveSessionsLocally("device_disconnected")
                 }
             } catch (t: Throwable) {
                 log("LDAH_RELAY_DISCONNECTED reason=${t.javaClass.simpleName} detail=${t.message ?: ""}")
@@ -265,6 +267,9 @@ class RelayClient(
                     command.command == "session.end" -> handleSessionEnd(current, command)
                     command.command == "scrcpy.server.started" || command.command == "scrcpy.server.stopped" ->
                         handleScrcpyObservation(current, command)
+                    // D63: device state and app management through the UID-2000 shell.
+                    command.command in DeviceCommandFamilies ->
+                        handleDeviceCommand(current, command, DeviceCommandFamilies.getValue(command.command))
                     else -> reject(
                         current, command.commandId, command.sessionId, command.command,
                         "unknown_command", "command is not supported by this harness", command.signingKeyId,
@@ -314,7 +319,7 @@ class RelayClient(
             )
             return
         }
-        activeSessions.add(command.sessionId)
+        activeSessions[command.sessionId] = command
         audit.sessionStarted(command)
         log("LDAH_SESSION_STARTED session=${command.sessionId} command_id=${command.commandId}")
         sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
@@ -330,7 +335,7 @@ class RelayClient(
             )
             return
         }
-        if (!activeSessions.remove(command.sessionId)) {
+        if (activeSessions.remove(command.sessionId) == null) {
             reject(
                 current, command.commandId, command.sessionId, command.command,
                 "session_not_active", "no controller session with this session_id is open",
@@ -368,6 +373,22 @@ class RelayClient(
         sendCommandResult(current, command.commandId, command.sessionId, "ok", null)
     }
 
+    /**
+     * D62: ends every controller session still open on this channel when the relay channel or
+     * tunnel is gone (relay stopped, heartbeat timeout, device offline). The harness writes
+     * `session_ended` with reason `device_disconnected` itself; the relay key that signed
+     * `session.start` stays in `signing_key_id`.
+     */
+    private fun endActiveSessionsLocally(reason: String) {
+        val ids = synchronized(activeSessions) { activeSessions.keys.toList() }
+        for (id in ids) {
+            val start = activeSessions.remove(id) ?: continue
+            runCatching { audit.sessionEndedLocal(start, reason) }
+                .onSuccess { log("LDAH_SESSION_ENDED session=$id reason=$reason source=harness") }
+                .onFailure { log("LDAH_SESSION_END_FAILED session=$id error=${it.javaClass.simpleName}") }
+        }
+    }
+
     /** D59: verified input command -> CommandDispatcher (scope gate) -> result. */
     private fun handleInputCommand(current: Session, command: VerifiedCommand) {
         val family = CommandFamily.fromWire(command.commandFamily)
@@ -379,6 +400,25 @@ class RelayClient(
             )
             return
         }
+        handleDispatch(current, command, CommandFamily.INPUT_AUTOMATION)
+    }
+
+    /** D63: verified `state.get`, `app.list`, `app.action` or `perm.action` command. */
+    private fun handleDeviceCommand(current: Session, command: VerifiedCommand, expected: CommandFamily) {
+        val family = CommandFamily.fromWire(command.commandFamily)
+        if (family != expected) {
+            reject(
+                current, command.commandId, command.sessionId, command.command,
+                "unsupported_family", "command_family must be ${expected.wire} for ${command.command}",
+                command.signingKeyId,
+            )
+            return
+        }
+        handleDispatch(current, command, expected)
+    }
+
+    /** D59/D63: options_hash check, scope gate via CommandDispatcher, result with optional data. */
+    private fun handleDispatch(current: Session, command: VerifiedCommand, family: CommandFamily) {
         val args = command.params.fields
         if (command.optionsHash != dispatcher.optionsHash(args)) {
             reject(
@@ -410,6 +450,7 @@ class RelayClient(
             result.errorCode,
             durationMs = result.durationMs,
             implementation = result.implementation,
+            data = result.response,
         )
     }
 
@@ -440,6 +481,7 @@ class RelayClient(
         errorCode: String?,
         durationMs: Long? = null,
         implementation: String? = null,
+        data: Map<String, JsonValue>? = null,
     ) {
         val result = LinkedHashMap<String, JsonValue>()
         result["type"] = JsonValue.Str("command_result")
@@ -449,11 +491,18 @@ class RelayClient(
         result["error_code"] = errorCode?.let { JsonValue.Str(it) } ?: JsonValue.Null
         result["duration_ms"] = durationMs?.let { JsonValue.Num(it.toDouble()) } ?: JsonValue.Null
         result["implementation"] = implementation?.let { JsonValue.Str(it) } ?: JsonValue.Null
+        result["data"] = data?.let { JsonValue.Obj(it) } ?: JsonValue.Null
         runCatching { current.ws.sendText(Rfc8785.canonicalize(JsonValue.Obj(result))) }
     }
 
     companion object {
         private val InputCommandNames = setOf("input.tap", "input.swipe", "input.key")
+        private val DeviceCommandFamilies = mapOf(
+            "state.get" to CommandFamily.STATE_INVENTORY,
+            "app.list" to CommandFamily.APP_MANAGEMENT,
+            "app.action" to CommandFamily.APP_MANAGEMENT,
+            "perm.action" to CommandFamily.APP_MANAGEMENT,
+        )
         private val SESSION_END_REASONS = setOf("controller_closed", "session_timeout", "device_disconnected")
         const val PROTOCOL_VERSION = 1
         private const val INITIAL_BACKOFF_MS = 1_000L

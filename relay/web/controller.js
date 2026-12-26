@@ -21,6 +21,8 @@
   var RESULT_VISIBLE_MS = 10000;
   var TAP_MAX_MOVE_PX = 8;
 
+  var CAMERA_PERMISSION = 'android.permission.CAMERA';
+
   var state = {
     token: '',
     devices: [],
@@ -30,6 +32,11 @@
     pollTimer: null,
     elapsedTimer: null,
     resultTimer: null,
+    // D63 Tools panel: last state block, app list and last command result.
+    toolsState: null,
+    apps: [],
+    appFilter: '',
+    toolResult: null,
   };
 
   function el(id) {
@@ -333,31 +340,206 @@
     return { x: clamp(Math.round(dx), 0, l.dw - 1), y: clamp(Math.round(dy), 0, l.dh - 1) };
   }
 
+  function activeDeviceId() {
+    if (state.session) return state.session.deviceId;
+    for (var i = 0; i < state.devices.length; i++) {
+      if (state.devices[i].online) return state.devices[i].device_id;
+    }
+    return state.devices.length ? state.devices[0].device_id : null;
+  }
+
+  // D63: one operator command (input, state, app, perm) through the relay API.
+  function postCommand(deviceId, body) {
+    var startedAt = performance.now();
+    return api('POST', '/v1/devices/' + encodeURIComponent(deviceId) + '/commands', body).then(function (res) {
+      var latency = Math.round(performance.now() - startedAt);
+      var data = res.data || {};
+      return {
+        family: body.family,
+        action: body.action,
+        args: body.args,
+        status: data.status || (res.ok ? 'ok' : 'denied'),
+        error_code: data.error_code || (res.ok ? null : data.error || String(res.status)),
+        implementation: data.implementation || null,
+        duration_ms: typeof data.duration_ms === 'number' ? data.duration_ms : null,
+        latency_ms: latency,
+        command_id: data.command_id || null,
+        payload: data.data || null,
+      };
+    });
+  }
+
   function sendInput(action, args) {
     var session = state.session;
     if (!session) return Promise.resolve(null);
-    var body = { family: 'input', action: action, args: args };
-    var startedAt = performance.now();
-    return api('POST', '/v1/devices/' + encodeURIComponent(session.deviceId) + '/commands', body).then(
-      function (res) {
-        var latency = Math.round(performance.now() - startedAt);
-        var data = res.data || {};
-        var result = {
-          action: action,
-          args: args,
-          status: data.status || (res.ok ? 'ok' : 'denied'),
-          error_code: data.error_code || (res.ok ? null : data.error || String(res.status)),
-          implementation: data.implementation || null,
-          duration_ms: typeof data.duration_ms === 'number' ? data.duration_ms : null,
-          latency_ms: latency,
-          command_id: data.command_id || null,
-          session_id: session.sessionId,
-        };
-        state.lastResult = result;
-        showResult(result);
-        return result;
-      },
-    );
+    return postCommand(session.deviceId, { family: 'input', action: action, args: args }).then(function (result) {
+      result.session_id = session.sessionId;
+      state.lastResult = result;
+      showResult(result);
+      return result;
+    });
+  }
+
+  function toolLabel(result) {
+    var label = result.family + ' ' + result.action;
+    if (result.args && result.args.action) label += ' ' + result.args.action;
+    if (result.args && result.args.package) label += ' (' + result.args.package + ')';
+    if (result.action === 'action' && result.family === 'perm' && result.args) {
+      label += ' ' + result.args.permission;
+    }
+    return label;
+  }
+
+  function showToolResult(result) {
+    state.toolResult = result;
+    var node = el('toolResult');
+    if (!node || !result) return;
+    var text = toolLabel(result) + ': ' + result.status;
+    if (result.error_code) text += ' ' + result.error_code;
+    if (result.implementation) text += ' · ' + result.implementation;
+    text += ' · ' + result.latency_ms + ' ms';
+    node.textContent = text;
+    node.className = result.status === 'ok' ? 'tool-result ok' : 'tool-result denied';
+  }
+
+  function renderState() {
+    var block = el('stateBlock');
+    if (!block) return;
+    var s = state.toolsState;
+    if (!s) {
+      block.textContent = 'state not loaded';
+      return;
+    }
+    var parts = [];
+    parts.push('battery ' + (s.battery_percent !== undefined && s.battery_percent !== null ? s.battery_percent + '%' : '?'));
+    if (s.charging !== undefined && s.charging !== null) parts.push('charging ' + (s.charging ? 'yes' : 'no'));
+    if (s.storage_free_kb !== undefined && s.storage_free_kb !== null) {
+      parts.push('storage ' + Math.round(s.storage_free_kb / 1024) + ' MB free / ' + Math.round(s.storage_total_kb / 1024) + ' MB');
+    }
+    if (s.uptime_sec !== undefined && s.uptime_sec !== null) parts.push('uptime ' + s.uptime_sec + ' s');
+    if (s.locked !== undefined && s.locked !== null) parts.push('lock ' + (s.locked ? 'locked' : 'unlocked'));
+    if (s.foreground_pkg) parts.push('foreground ' + s.foreground_pkg);
+    if (s.display) parts.push('display ' + s.display.w + 'x' + s.display.h);
+    block.textContent = parts.join(' · ');
+  }
+
+  function loadState() {
+    var deviceId = activeDeviceId();
+    if (!deviceId) {
+      el('toolResult').textContent = 'no device selected';
+      return Promise.resolve(null);
+    }
+    return postCommand(deviceId, { family: 'state', action: 'get', args: {} }).then(function (result) {
+      showToolResult(result);
+      if (result.status === 'ok' && result.payload) {
+        state.toolsState = result.payload;
+        renderState();
+      }
+      return result;
+    });
+  }
+
+  function renderApps() {
+    var list = el('appList');
+    if (!list) return;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    var filter = state.appFilter.trim().toLowerCase();
+    state.apps.forEach(function (app) {
+      var haystack = (app.package + ' ' + (app.label || '')).toLowerCase();
+      if (filter && haystack.indexOf(filter) < 0) return;
+      var li = document.createElement('li');
+      li.setAttribute('data-package', app.package);
+
+      var pkg = document.createElement('div');
+      pkg.className = 'app-pkg';
+      pkg.textContent = app.label && app.label !== app.package ? app.label + ' (' + app.package + ')' : app.package;
+      li.appendChild(pkg);
+
+      var meta = document.createElement('div');
+      meta.className = 'app-meta';
+      meta.textContent =
+        'version ' +
+        (app.version || '?') +
+        ' · uid ' +
+        (app.uid !== null && app.uid !== undefined ? app.uid : '?') +
+        ' · ' +
+        (app.enabled === false ? 'disabled' : 'enabled') +
+        ' · installed ' +
+        (app.installed_at || '?');
+      li.appendChild(meta);
+
+      var actions = document.createElement('div');
+      actions.className = 'app-actions';
+      function addButton(text, handler) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = text;
+        b.addEventListener('click', handler);
+        actions.appendChild(b);
+      }
+      addButton('Force stop', function () {
+        appAction(app.package, 'force-stop');
+      });
+      addButton('Clear data', function () {
+        appAction(app.package, 'clear-data');
+      });
+      addButton('Enable', function () {
+        appAction(app.package, 'enable');
+      });
+      addButton('Disable', function () {
+        appAction(app.package, 'disable');
+      });
+      addButton('Grant CAMERA', function () {
+        permAction(app.package, CAMERA_PERMISSION, 'grant');
+      });
+      addButton('Revoke CAMERA', function () {
+        permAction(app.package, CAMERA_PERMISSION, 'revoke');
+      });
+      li.appendChild(actions);
+      list.appendChild(li);
+    });
+  }
+
+  function loadApps() {
+    var deviceId = activeDeviceId();
+    if (!deviceId) {
+      el('toolResult').textContent = 'no device selected';
+      return Promise.resolve(null);
+    }
+    return postCommand(deviceId, { family: 'app', action: 'list', args: {} }).then(function (result) {
+      showToolResult(result);
+      if (result.status === 'ok' && result.payload && Array.isArray(result.payload.packages)) {
+        state.apps = result.payload.packages;
+        renderApps();
+      }
+      return result;
+    });
+  }
+
+  function appAction(packageName, action) {
+    var deviceId = activeDeviceId();
+    if (!deviceId) return Promise.resolve(null);
+    return postCommand(deviceId, {
+      family: 'app',
+      action: 'action',
+      args: { package: packageName, action: action },
+    }).then(function (result) {
+      showToolResult(result);
+      return result;
+    });
+  }
+
+  function permAction(packageName, permission, action) {
+    var deviceId = activeDeviceId();
+    if (!deviceId) return Promise.resolve(null);
+    return postCommand(deviceId, {
+      family: 'perm',
+      action: 'action',
+      args: { package: packageName, permission: permission, action: action },
+    }).then(function (result) {
+      showToolResult(result);
+      return result;
+    });
   }
 
   function bindOverlay() {
@@ -421,6 +603,15 @@
         devices: state.devices,
       };
     },
+    // D63 Tools panel hooks.
+    getTools: function () {
+      return {
+        state: state.toolsState,
+        apps: state.apps,
+        appFilter: state.appFilter,
+        toolResult: state.toolResult,
+      };
+    },
     mapDeviceToClient: mapDeviceToClient,
     clientToDevice: clientToDevice,
     layout: layout,
@@ -428,6 +619,16 @@
 
   function init() {
     bindOverlay();
+    el('stateBtn').addEventListener('click', function () {
+      loadState();
+    });
+    el('appsBtn').addEventListener('click', function () {
+      loadApps();
+    });
+    el('appSearch').addEventListener('input', function (e) {
+      state.appFilter = e.target.value || '';
+      renderApps();
+    });
     el('loginBtn').addEventListener('click', function () {
       var token = el('token').value.trim();
       if (!token) {

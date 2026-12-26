@@ -16,6 +16,8 @@ Usage:
                    [--expect-command <command_id>] [--expect-denied]
                    [--expect-shell-command <command_id>]
                    [--expect-session] [--expect-scrcpy]
+                   [--expect-tool-command <command_id>] [--expect-tool-denied]
+                   [--expect-disconnect-session <session_id>]
 
 Exit code 0 only when the chain verifies, and:
   --expect-onboarding  the ledger reads 6 onboarding_step rows, then pairing_attempted,
@@ -37,6 +39,15 @@ Exit code 0 only when the chain verifies, and:
   --expect-scrcpy      a scrcpy_server_started row followed by a matching scrcpy_server_stopped
                        row: same session_id and 64-hex options_hash, controller initiator and
                        indicator_location, relay signing key, version in after_state (D60/D61)
+  --expect-tool-command ID  command_received then command_finished for command_id ID in
+                       state_inventory or app_management: relay signing key, controller
+                       initiator, options_hash, result success, duration_ms,
+                       after_state.implementation `shell` (D63)
+  --expect-tool-denied  a command_rejected row for state_inventory or app_management with
+                       result.status denied and error_code scope_denied (D63 UNENROLLED denial)
+  --expect-disconnect-session ID  session_started then session_ended for session_id ID with
+                       reason device_disconnected: session family, controller initiator and
+                       indicator_location, relay signing key, success (D62)
 """
 import hashlib
 import json
@@ -311,6 +322,100 @@ def check_scrcpy(rows):
     )
 
 
+def check_tool_command(rows, command_id):
+    received = [r for r in rows if r.get("event_type") == "command_received" and r.get("command_id") == command_id]
+    finished = [r for r in rows if r.get("event_type") == "command_finished" and r.get("command_id") == command_id]
+    if len(received) != 1:
+        return False, f"expected 1 command_received row for {command_id}, found {len(received)}"
+    if len(finished) != 1:
+        return False, f"expected 1 command_finished row for {command_id}, found {len(finished)}"
+    rec, fin = received[0], finished[0]
+    if rec.get("seq") >= fin.get("seq"):
+        return False, f"command_received seq {rec.get('seq')} is not before command_finished seq {fin.get('seq')}"
+    for row in (rec, fin):
+        label = f"seq {row.get('seq')} {row.get('event_type')}"
+        if row.get("command_family") not in ("state_inventory", "app_management"):
+            return False, f"{label} command_family is {row.get('command_family')!r}, expected state_inventory or app_management"
+        if not is_hex64(row.get("options_hash")):
+            return False, f"{label} has no 64-hex options_hash"
+        if not isinstance(row.get("signing_key_id"), str) or not row["signing_key_id"]:
+            return False, f"{label} has no signing_key_id"
+        if row.get("initiator") != "controller" or row.get("indicator_location") != "controller":
+            return False, f"{label} initiator/indicator_location must be controller"
+        if not isinstance(row.get("session_id"), str) or not row["session_id"]:
+            return False, f"{label} has no session_id"
+    if rec.get("options_hash") != fin.get("options_hash"):
+        return False, "options_hash differs between command_received and command_finished"
+    if result_status(fin) != "success":
+        return False, f"command_finished result is not success: {fin.get('result')!r}"
+    duration = fin.get("duration_ms")
+    if not isinstance(duration, int) or isinstance(duration, bool) or duration < 0:
+        return False, f"command_finished duration_ms is invalid: {duration!r}"
+    after = fin.get("after_state")
+    if not isinstance(after, dict) or after.get("implementation") != "shell":
+        return False, f"command_finished after_state.implementation is invalid: {after!r}"
+    if after.get("packages") is not None:
+        return False, "command_finished after_state must not store the package list (D63)"
+    return True, (
+        f"tool command {command_id}: {fin.get('action')} family={fin.get('command_family')} "
+        f"received seq {rec.get('seq')} -> finished seq {fin.get('seq')} status=success "
+        f"duration_ms={duration} implementation=shell options_hash={fin.get('options_hash')}"
+    )
+
+
+def check_tool_denied(rows):
+    denied = [
+        r for r in rows
+        if r.get("event_type") == "command_rejected"
+        and r.get("command_family") in ("state_inventory", "app_management")
+        and result_status(r) == "denied"
+        and (r.get("result") or {}).get("error_code") == "scope_denied"
+    ]
+    if not denied:
+        return False, "no command_rejected row for state_inventory or app_management with scope_denied"
+    row = denied[-1]
+    if not is_hex64(row.get("options_hash")):
+        return False, f"seq {row.get('seq')} command_rejected has no 64-hex options_hash"
+    if not isinstance(row.get("session_id"), str) or not row["session_id"]:
+        return False, f"seq {row.get('seq')} command_rejected has no session_id"
+    if row.get("initiator") != "controller" or row.get("indicator_location") != "controller":
+        return False, f"seq {row.get('seq')} command_rejected initiator/indicator_location must be controller"
+    return True, (
+        f"seq {row.get('seq')} command_rejected action={row.get('action')} "
+        f"family={row.get('command_family')} error_code=scope_denied"
+    )
+
+
+def check_disconnect_session(rows, session_id):
+    started = [r for r in rows if r.get("event_type") == "session_started" and r.get("session_id") == session_id]
+    ended = [r for r in rows if r.get("event_type") == "session_ended" and r.get("session_id") == session_id]
+    if len(started) != 1:
+        return False, f"expected 1 session_started row for {session_id}, found {len(started)}"
+    if len(ended) != 1:
+        return False, f"expected 1 session_ended row for {session_id}, found {len(ended)}"
+    st, en = started[0], ended[0]
+    if en.get("seq") <= st.get("seq"):
+        return False, f"session_ended seq {en.get('seq')} is not after session_started seq {st.get('seq')}"
+    for row in (st, en):
+        label = f"seq {row.get('seq')} {row.get('event_type')}"
+        if row.get("command_family") != "session":
+            return False, f"{label} command_family is {row.get('command_family')!r}, expected session"
+        if row.get("initiator") != "controller" or row.get("indicator_location") != "controller":
+            return False, f"{label} initiator/indicator_location must be controller (D62)"
+        if not isinstance(row.get("signing_key_id"), str) or not row["signing_key_id"]:
+            return False, f"{label} has no signing_key_id"
+        if result_status(row) != "success":
+            return False, f"{label} result is not success: {row.get('result')!r}"
+        if not is_hex64(row.get("options_hash")):
+            return False, f"{label} has no 64-hex options_hash"
+    if en.get("reason") != "device_disconnected":
+        return False, f"session {session_id} ended with reason {en.get('reason')!r}, expected device_disconnected"
+    return True, (
+        f"disconnect session {session_id}: seq {st.get('seq')} started -> seq {en.get('seq')} "
+        f"ended reason=device_disconnected (D62)"
+    )
+
+
 def check_denied(rows):
     denied = [
         r for r in rows
@@ -341,8 +446,11 @@ def main():
     expect_denied = "--expect-denied" in args
     expect_session = "--expect-session" in args
     expect_scrcpy = "--expect-scrcpy" in args
+    expect_tool_denied = "--expect-tool-denied" in args
     expect_commands = []
     expect_shell_commands = []
+    expect_tool_commands = []
+    expect_disconnect_sessions = []
     relay_log = None
     rest = []
     i = 0
@@ -366,6 +474,20 @@ def main():
                 print("usage: --expect-shell-command needs a command id")
                 return 2
             expect_shell_commands.append(args[i + 1])
+            i += 2
+            continue
+        if args[i] == "--expect-tool-command":
+            if i + 1 >= len(args):
+                print("usage: --expect-tool-command needs a command id")
+                return 2
+            expect_tool_commands.append(args[i + 1])
+            i += 2
+            continue
+        if args[i] == "--expect-disconnect-session":
+            if i + 1 >= len(args):
+                print("usage: --expect-disconnect-session needs a session id")
+                return 2
+            expect_disconnect_sessions.append(args[i + 1])
             i += 2
             continue
         if not args[i].startswith("--"):
@@ -442,6 +564,24 @@ def main():
         print(f"scrcpy observation ledger: {'OK' if ok9 else 'MISMATCH'} - {msg9}")
         if not ok9:
             print(f"LEDGER VERIFY FAIL: {msg9}")
+            return 1
+    for command_id in expect_tool_commands:
+        ok10, msg10 = check_tool_command(rows, command_id)
+        print(f"tool command ledger: {'OK' if ok10 else 'MISMATCH'} - {msg10}")
+        if not ok10:
+            print(f"LEDGER VERIFY FAIL: {msg10}")
+            return 1
+    if expect_tool_denied:
+        ok11, msg11 = check_tool_denied(rows)
+        print(f"tool denied ledger: {'OK' if ok11 else 'MISMATCH'} - {msg11}")
+        if not ok11:
+            print(f"LEDGER VERIFY FAIL: {msg11}")
+            return 1
+    for session_id in expect_disconnect_sessions:
+        ok12, msg12 = check_disconnect_session(rows, session_id)
+        print(f"disconnect session ledger: {'OK' if ok12 else 'MISMATCH'} - {msg12}")
+        if not ok12:
+            print(f"LEDGER VERIFY FAIL: {msg12}")
             return 1
     if expect_denied:
         ok6, msg6 = check_denied(rows)

@@ -50,6 +50,25 @@ CTL_OK=0
 CTL_SESSION_ID=""
 CTL_TUNNEL_PORT=""
 CTL_DRIVER_FILE=artifacts/controller-driver.txt
+# D63: Slice 12 device state and app management.
+STATE_OK=0
+APPS_OK=0
+STATE_CMD_ID=""
+APPS_CMD_ID=""
+FS_OK=0
+CLEAR_OK=0
+GRANT_OK=0
+REVOKE_OK=0
+FS_CMD_ID=""
+CLEAR_CMD_ID=""
+GRANT_CMD_ID=""
+REVOKE_CMD_ID=""
+TOOL_PKG=""
+TOOL_DENIED_OK=0
+# D62: device disconnect session + backgrounded-drop repro.
+DISC_SESSION_ID=""
+BG_DISC_BEFORE=""
+BG_DISC_AFTER=""
 # D59: static operator token for the CI run (never printed).
 OP_TOKEN="$(openssl rand -hex 16)"
 
@@ -466,6 +485,14 @@ if [ -n "$DENIED_DEV_ID" ]; then
   case "$DENY_RESP" in
     *'"status":"denied"'*) case "$DENY_RESP" in *'"error_code":"scope_denied"'*) DENIED_OK=1 ;; esac ;;
   esac
+  # D63: state/app/perm families are denied on an UNENROLLED device too.
+  TOOL_DENY_RESP="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST \
+    -d '{"family":"state","action":"get","args":{}}' \
+    "https://127.0.0.1:$RELAY_PORT/v1/devices/$DENIED_DEV_ID/commands" || true)"
+  echo "denied POST state get response: $TOOL_DENY_RESP"
+  case "$TOOL_DENY_RESP" in
+    *'"status":"denied"'*) case "$TOOL_DENY_RESP" in *'"error_code":"scope_denied"'*) TOOL_DENIED_OK=1 ;; esac ;;
+  esac
 fi
 sleep 1
 $ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/relay-ledger.jsonl 2>/dev/null || true
@@ -473,6 +500,7 @@ $ADB logcat -d -s LdahRelay:I 2>/dev/null > artifacts/relay-logcat.txt || true
 VERIFIED=0
 if [ -s artifacts/relay-ledger.jsonl ]; then
   VERIFY_ARGS=(artifacts/relay-ledger.jsonl --expect-tunnel --relay-log "$RELAY_LOG" --expect-denied)
+  [ "$TOOL_DENIED_OK" = "1" ] && VERIFY_ARGS+=(--expect-tool-denied)
   [ -n "$INPUT_CMD_ID" ] && VERIFY_ARGS+=(--expect-command "$INPUT_CMD_ID")
   [ -n "$SHELL_CMD_ID" ] && VERIFY_ARGS+=(--expect-shell-command "$SHELL_CMD_ID")
   if python3 .github/scripts/verify_ledger.py "${VERIFY_ARGS[@]}"; then
@@ -582,6 +610,119 @@ if [ -n "$CTL_TUNNEL_PORT" ] && [ -f "$WSSW_DIR/dist/index.js" ]; then
   fi
   WSSW_PID=""
 fi
+say "Slice 12 (D63): device state and app management through the operator API"
+post_tool() {
+  curl -sk -H "Authorization: Bearer $OP_TOKEN" -H 'content-type: application/json' -X POST -d "$1" \
+    "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/commands" || true
+}
+tool_ok() {
+  printf '%s' "$1" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r.get("status")=="ok", r' 2>/dev/null
+}
+tool_cmd_id() {
+  printf '%s' "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("command_id",""))' 2>/dev/null || true
+}
+STATE_RESP="$(post_tool '{"family":"state","action":"get","args":{}}')"
+echo "state.get response: $STATE_RESP"
+printf '%s' "$STATE_RESP" > artifacts/state-command.json
+STATE_CMD_ID="$(tool_cmd_id "$STATE_RESP")"
+if printf '%s' "$STATE_RESP" | python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+d=r.get("data") or {}
+assert r.get("status")=="ok", r.get("status")
+assert isinstance(d.get("battery_percent"), int), d
+assert isinstance(d.get("storage_free_kb"), int), d
+assert isinstance(d.get("foreground_pkg"), str) and d["foreground_pkg"], d
+print("state.get ok: battery=%s storage_free_kb=%s foreground=%s" % (d.get("battery_percent"), d.get("storage_free_kb"), d.get("foreground_pkg")))
+' > artifacts/state-summary.txt 2>&1; then STATE_OK=1; fi
+cat artifacts/state-summary.txt 2>/dev/null || true
+APPS_RESP="$(post_tool '{"family":"app","action":"list","args":{}}')"
+printf '%s' "$APPS_RESP" > artifacts/apps-command.json
+echo "app.list response bytes: ${#APPS_RESP}"
+APPS_CMD_ID="$(tool_cmd_id "$APPS_RESP")"
+if printf '%s' "$APPS_RESP" | python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+pkgs=(r.get("data") or {}).get("packages") or []
+names=[p.get("package") for p in pkgs]
+assert r.get("status")=="ok", r.get("status")
+assert "dev.ldah.harness" in names, names[:5]
+h=next(p for p in pkgs if p.get("package")=="dev.ldah.harness")
+print("app.list ok: count=%d harness=%s" % (len(pkgs), json.dumps(h)))
+' > artifacts/apps-summary.txt 2>&1; then APPS_OK=1; fi
+cat artifacts/apps-summary.txt 2>/dev/null || true
+TOOL_PKG=""
+for p in com.android.camera2 com.google.android.GoogleCamera com.android.gallery3d com.android.deskclock com.android.calculator2; do
+  if $ADB shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$p"; then
+    [ -z "$TOOL_PKG" ] && TOOL_PKG="$p"
+    if $ADB shell dumpsys package "$p" 2>/dev/null | tr -d '\r' | grep -q 'android.permission.CAMERA'; then TOOL_PKG="$p"; break; fi
+  fi
+done
+echo "disposable test package: ${TOOL_PKG:-none}"
+if [ -n "$TOOL_PKG" ]; then
+  FS_RESP="$(post_tool "{\"family\":\"app\",\"action\":\"action\",\"args\":{\"package\":\"$TOOL_PKG\",\"action\":\"force-stop\"}}")"
+  echo "force-stop response: $FS_RESP"
+  printf '%s' "$FS_RESP" > artifacts/tool-force-stop.json
+  FS_CMD_ID="$(tool_cmd_id "$FS_RESP")"
+  sleep 1
+  FS_STOPPED="$($ADB shell dumpsys package "$TOOL_PKG" 2>/dev/null | tr -d '\r' | grep -m1 -o 'stopped=[a-z]*' || true)"
+  echo "dumpsys package after force-stop: $FS_STOPPED"
+  if tool_ok "$FS_RESP" && printf '%s' "$FS_STOPPED" | grep -q 'stopped=true'; then FS_OK=1; fi
+
+  CLEAR_RESP="$(post_tool "{\"family\":\"app\",\"action\":\"action\",\"args\":{\"package\":\"$TOOL_PKG\",\"action\":\"clear-data\"}}")"
+  echo "clear-data response: $CLEAR_RESP"
+  printf '%s' "$CLEAR_RESP" > artifacts/tool-clear-data.json
+  CLEAR_CMD_ID="$(tool_cmd_id "$CLEAR_RESP")"
+  sleep 1
+  CLEAR_STOPPED="$($ADB shell dumpsys package "$TOOL_PKG" 2>/dev/null | tr -d '\r' | grep -m1 -o 'stopped=[a-z]*' || true)"
+  echo "dumpsys package after clear-data: $CLEAR_STOPPED"
+  if tool_ok "$CLEAR_RESP" && printf '%s' "$CLEAR_STOPPED" | grep -q 'stopped=true'; then CLEAR_OK=1; fi
+
+  GRANT_RESP="$(post_tool "{\"family\":\"perm\",\"action\":\"action\",\"args\":{\"package\":\"$TOOL_PKG\",\"permission\":\"android.permission.CAMERA\",\"action\":\"grant\"}}")"
+  echo "grant CAMERA response: $GRANT_RESP"
+  printf '%s' "$GRANT_RESP" > artifacts/tool-grant.json
+  GRANT_CMD_ID="$(tool_cmd_id "$GRANT_RESP")"
+  sleep 1
+  GRANT_LINE="$($ADB shell dumpsys package "$TOOL_PKG" 2>/dev/null | tr -d '\r' | grep -E 'android.permission.CAMERA: granted=' | head -1 || true)"
+  echo "dumpsys package CAMERA after grant: $GRANT_LINE"
+  if tool_ok "$GRANT_RESP" && printf '%s' "$GRANT_LINE" | grep -q 'granted=true'; then GRANT_OK=1; fi
+
+  REVOKE_RESP="$(post_tool "{\"family\":\"perm\",\"action\":\"action\",\"args\":{\"package\":\"$TOOL_PKG\",\"permission\":\"android.permission.CAMERA\",\"action\":\"revoke\"}}")"
+  echo "revoke CAMERA response: $REVOKE_RESP"
+  printf '%s' "$REVOKE_RESP" > artifacts/tool-revoke.json
+  REVOKE_CMD_ID="$(tool_cmd_id "$REVOKE_RESP")"
+  sleep 1
+  REVOKE_LINE="$($ADB shell dumpsys package "$TOOL_PKG" 2>/dev/null | tr -d '\r' | grep -E 'android.permission.CAMERA: granted=' | head -1 || true)"
+  echo "dumpsys package CAMERA after revoke: $REVOKE_LINE"
+  if tool_ok "$REVOKE_RESP" && printf '%s' "$REVOKE_LINE" | grep -q 'granted=false'; then REVOKE_OK=1; fi
+fi
+
+say "D62: session.end when the device disconnects mid-session (drop the tunnel)"
+if [ -n "$CTL_TUNNEL_PORT" ] && [ -x "$WSSW_ADB" ]; then
+  OPENED_BEFORE="$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || true)"
+  ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" connect "127.0.0.1:$CTL_TUNNEL_PORT" || true
+  for _ in $(seq 1 40); do
+    if [ "$(grep -c '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" 2>/dev/null || echo 0)" -gt "${OPENED_BEFORE:-0}" ]; then break; fi
+    sleep 0.5
+  done
+  sleep 1
+  DISC_RESP="$(curl -sk -H "Authorization: Bearer $OP_TOKEN" -X POST \
+    "https://127.0.0.1:$RELAY_PORT/v1/devices/$DEVICE_ID/sessions" || true)"
+  echo "disconnect test session start response: $DISC_RESP"
+  printf '%s' "$DISC_RESP" > artifacts/disconnect-session.json
+  DISC_SESSION_ID="$(printf '%s' "$DISC_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("session_id",""))' 2>/dev/null || true)"
+  if [ -n "$DISC_SESSION_ID" ]; then
+    ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" "$WSSW_ADB" disconnect "127.0.0.1:$CTL_TUNNEL_PORT" >/dev/null 2>&1 || true
+    for _ in $(seq 1 40); do
+      if grep -q "^RELAY_SESSION_ENDED device_id=$DEVICE_ID session_id=$DISC_SESSION_ID " "$RELAY_STDOUT" 2>/dev/null; then break; fi
+      sleep 0.5
+    done
+    sleep 2
+    echo "relay session end after tunnel drop: $(grep "^RELAY_SESSION_ENDED device_id=$DEVICE_ID session_id=$DISC_SESSION_ID " "$RELAY_STDOUT" 2>/dev/null | tail -1)"
+    echo "harness logcat after the disconnect session: $($ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_SESSION_ENDED|LDAH_COMMAND_FINISHED.*session' | tail -4 | tr '\n' ' ')"
+  fi
+fi
+
 say "Slice 11: pull the ledger and verify sessions + scrcpy rows off-device"
 sleep 1
 $ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > artifacts/relay-ledger.jsonl 2>/dev/null || true
@@ -592,6 +733,14 @@ if [ -s artifacts/relay-ledger.jsonl ]; then
   VERIFY_ARGS=(artifacts/relay-ledger.jsonl --expect-tunnel --relay-log "$RELAY_LOG" --expect-denied --expect-session --expect-scrcpy)
   [ -n "$INPUT_CMD_ID" ] && VERIFY_ARGS+=(--expect-command "$INPUT_CMD_ID")
   [ -n "$SHELL_CMD_ID" ] && VERIFY_ARGS+=(--expect-shell-command "$SHELL_CMD_ID")
+  [ "$TOOL_DENIED_OK" = "1" ] && VERIFY_ARGS+=(--expect-tool-denied)
+  [ -n "$DISC_SESSION_ID" ] && VERIFY_ARGS+=(--expect-disconnect-session "$DISC_SESSION_ID")
+  [ -n "$STATE_CMD_ID" ] && VERIFY_ARGS+=(--expect-tool-command "$STATE_CMD_ID")
+  [ -n "$APPS_CMD_ID" ] && VERIFY_ARGS+=(--expect-tool-command "$APPS_CMD_ID")
+  [ -n "$FS_CMD_ID" ] && VERIFY_ARGS+=(--expect-tool-command "$FS_CMD_ID")
+  [ -n "$CLEAR_CMD_ID" ] && VERIFY_ARGS+=(--expect-tool-command "$CLEAR_CMD_ID")
+  [ -n "$GRANT_CMD_ID" ] && VERIFY_ARGS+=(--expect-tool-command "$GRANT_CMD_ID")
+  [ -n "$REVOKE_CMD_ID" ] && VERIFY_ARGS+=(--expect-tool-command "$REVOKE_CMD_ID")
   if python3 .github/scripts/verify_ledger.py "${VERIFY_ARGS[@]}"; then
     VERIFIED=1
   else
@@ -600,6 +749,38 @@ if [ -s artifacts/relay-ledger.jsonl ]; then
 else
   echo "(ledger after the controller run is missing or unreadable)"
 fi
+
+say "D62: backgrounded-drop repro - another app in front for 45 s (process state, socket error, logcat)"
+BG_FILE=artifacts/relay-background.txt
+BG_DISC_BEFORE="$($ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -c 'LDAH_RELAY_DISCONNECTED' || true)"
+$ADB shell am start -a android.settings.SETTINGS >/dev/null 2>&1 || true
+sleep 5
+FOREGROUND_BG="$($ADB shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -m1 'mResumedActivity' | sed 's/.*u0 //;s/\/.*//' | tr -d ' ' || true)"
+sleep 40
+BG_DISC_AFTER="$($ADB logcat -d -s LdahRelay:I 2>/dev/null | grep -c 'LDAH_RELAY_DISCONNECTED' || true)"
+{
+  echo "== D62 backgrounded drop repro (harness in background 45 s) =="
+  echo "foreground_after_start: ${FOREGROUND_BG:-unknown}"
+  echo "process_state_during_background: $(proc_state)"
+  echo "disconnect_count_before=$BG_DISC_BEFORE"
+  echo "disconnect_count_during=$BG_DISC_AFTER"
+  echo "== LdahRelay connect/disconnect/heartbeat lines =="
+  $ADB logcat -d -v time -s LdahRelay:I 2>/dev/null | grep -E 'LDAH_RELAY_(CONNECTED|DISCONNECTED|RECONNECT|REGISTERED|START)|LDAH_HEARTBEAT' | tail -40 || true
+  echo "== full logcat around any LDAH_RELAY_DISCONNECTED =="
+  $ADB logcat -d -v time 2>/dev/null | grep -B6 -A6 'LDAH_RELAY_DISCONNECTED' | tail -80 || true
+  echo "== last LdahRelay line =="
+  $ADB logcat -d -s LdahRelay:I 2>/dev/null | tail -1 || true
+} > "$BG_FILE" 2>&1 || true
+cat "$BG_FILE" 2>/dev/null || true
+# Bring the harness activity back to the foreground before the relay stops.
+$ADB root >/dev/null 2>&1 || true
+sleep 3
+adb wait-for-device
+$ADB shell am start -n dev.ldah.harness/.relay.RelayDebugActivity >/dev/null 2>&1 || true
+sleep 2
+$ADB unroot >/dev/null 2>&1 || true
+sleep 4
+adb wait-for-device
 
 say "relay stops; harness logs the channel disconnect"
 kill -TERM "$RELAY_PID" 2>/dev/null || true
@@ -705,6 +886,27 @@ if [ "${SESSION_STARTED:-0}" -ge 1 ] && [ "${SESSION_ENDED:-0}" -ge 1 ] && [ "${
 else
   echo "RESULT: FAIL session rows missing from the harness ledger or the relay log (D61)"; OK=0
 fi
+if [ "$STATE_OK" = "1" ] && [ "$APPS_OK" = "1" ]; then
+  echo "RESULT: state.get returned battery/storage/foreground and app.list contains dev.ldah.harness (D63)"
+else
+  echo "RESULT: FAIL state.get or app.list did not return the expected fields (state=$STATE_OK apps=$APPS_OK) (D63)"; OK=0
+fi
+if [ "$FS_OK" = "1" ] && [ "$CLEAR_OK" = "1" ] && [ "$GRANT_OK" = "1" ] && [ "$REVOKE_OK" = "1" ]; then
+  echo "RESULT: force-stop + clear-data and grant then revoke CAMERA on $TOOL_PKG verified via dumpsys package (D63)"
+else
+  echo "RESULT: FAIL app/perm actions on '${TOOL_PKG:-none}' (force-stop=$FS_OK clear-data=$CLEAR_OK grant=$GRANT_OK revoke=$REVOKE_OK) (D63)"; OK=0
+fi
+if [ "$TOOL_DENIED_OK" = "1" ]; then
+  echo "RESULT: UNENROLLED device denied state.get with scope_denied (D63)"
+else
+  echo "RESULT: FAIL UNENROLLED state.get denial not observed (D63)"; OK=0
+fi
+if [ -n "$DISC_SESSION_ID" ] && grep -q "^RELAY_SESSION_ENDED device_id=$DEVICE_ID session_id=$DISC_SESSION_ID .*reason=device_disconnected" "$RELAY_STDOUT" 2>/dev/null; then
+  echo "RESULT: dropped tunnel ended the session (reason=device_disconnected, session_id=$DISC_SESSION_ID) (D62)"
+else
+  echo "RESULT: FAIL dropped tunnel did not end the session in the relay log (D62)"; OK=0
+fi
+echo "RESULT: backgrounded 45 s: disconnect_count ${BG_DISC_BEFORE:-?} -> ${BG_DISC_AFTER:-?} (D62; artifacts/relay-background.txt)"
 if [ "$UI_CHANGED" = "1" ] && [ -n "$INPUT_CMD_ID" ]; then
   echo "RESULT: input tap changed the screen; command_id=$INPUT_CMD_ID round-trip=${INPUT_ROUNDTRIP_MS} ms (D59)"
 else

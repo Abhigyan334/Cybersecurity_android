@@ -8,7 +8,9 @@ import android.view.WindowManager
 import dev.ldah.harness.HarnessGuardrails
 import dev.ldah.harness.commands.AccessibilityInput
 import dev.ldah.harness.commands.CommandDispatcher
+import dev.ldah.harness.commands.DeviceExecutor
 import dev.ldah.harness.commands.InputExecutor
+import dev.ldah.harness.commands.KadbShell
 import dev.ldah.harness.commands.KadbShellInput
 import dev.ldah.harness.enrollment.EnrollmentLoad
 import dev.ldah.harness.persistence.HarnessAccessibilityService
@@ -65,18 +67,21 @@ object RelayRunner {
                     log = log,
                     scrcpyWatcher = scrcpyWatcher,
                 )
-                // D60: the shell fallback runs through the Kadb shell connection (UID 2000), not the app process.
+                // D60/D63: the shell connection (Kadb, UID 2000) serves the input fallback and the
+                // device state / app management commands.
+                val shell = KadbShell(context = app, asset = guard.asset, port = config.devicePort, log = log)
                 val inputExecutor = InputExecutor(
                     accessibility = { HarnessAccessibilityService.instance?.let { AccessibilityInput(it) } },
-                    shell = KadbShellInput(context = app, asset = guard.asset, port = config.devicePort, log = log),
+                    shell = KadbShellInput(shell, log),
                 )
+                val deviceExecutor = DeviceExecutor(shell, log)
                 val dispatcher = CommandDispatcher(
                     ledger = guard.ledger,
                     gate = guard.scopeGate,
                     deviceId = deviceId,
                     campaignId = guard.campaignId,
                     actorId = guard.hostName,
-                    executors = InputExecutor.handlers(inputExecutor),
+                    executors = InputExecutor.handlers(inputExecutor) + DeviceExecutor.handlers(deviceExecutor),
                 )
                 // D61: report the display size so the controller can map a touch on the video to device pixels.
                 val display = displaySize(app)

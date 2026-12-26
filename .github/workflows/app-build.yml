@@ -284,6 +284,16 @@ jobs:
             artifacts/controller-page.png
             artifacts/controller-end.png
             artifacts/controller-driver.txt
+            artifacts/state-command.json
+            artifacts/state-summary.txt
+            artifacts/apps-command.json
+            artifacts/apps-summary.txt
+            artifacts/tool-force-stop.json
+            artifacts/tool-clear-data.json
+            artifacts/tool-grant.json
+            artifacts/tool-revoke.json
+            artifacts/disconnect-session.json
+            artifacts/relay-background.txt
             artifacts/wssw11-stdout.txt
             artifacts/wssw11-cookies.txt
             artifacts/wssw-data/logs/ws-scrcpy-web.log

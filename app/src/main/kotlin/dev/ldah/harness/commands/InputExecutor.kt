@@ -4,12 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.graphics.Path
-import com.flyfishxu.kadb.Kadb
-import com.flyfishxu.kadb.cert.KadbCert
-import com.flyfishxu.kadb.cert.KadbCertPolicy
 import dev.ldah.harness.audit.JsonValue
-import dev.ldah.harness.pairing.AssetIdentity
-import dev.ldah.harness.pairing.SealedKeyStore
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -186,17 +181,13 @@ class AccessibilityInput(private val service: AccessibilityService) : InputActio
  * names only, so nothing from the request reaches the shell as text.
  */
 class KadbShellInput(
-    private val context: Context,
-    private val asset: String,
-    private val port: Int,
+    private val shell: ShellConnection,
     private val log: (String) -> Unit = {},
 ) : InputActions {
-    private val configured = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    override fun tap(x: Int, y: Int): Boolean = shell("input tap $x $y")
+    override fun tap(x: Int, y: Int): Boolean = run("input tap $x $y")
 
     override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean =
-        shell("input swipe $x1 $y1 $x2 $y2 ${durationMs.coerceAtLeast(1)}")
+        run("input swipe $x1 $y1 $x2 $y2 ${durationMs.coerceAtLeast(1)}")
 
     override fun key(key: String): Boolean {
         val code = when (key) {
@@ -205,32 +196,18 @@ class KadbShellInput(
             "recents" -> "KEYCODE_APP_SWITCH"
             else -> return false
         }
-        return shell("input keyevent $code")
+        return run("input keyevent $code")
     }
 
-    private fun shell(command: String): Boolean = runCatching {
-        ensureIdentity()
-        Kadb.create("127.0.0.1", port).use { kadb ->
-            val response = kadb.shell(command)
-            if (response.exitCode != 0) {
-                log("LDAH_SHELL_INPUT_FAILED exit=${response.exitCode} verb=${command.split(' ').take(2).joinToString(" ")}")
-            }
-            response.exitCode == 0
+    private fun run(command: String): Boolean {
+        val result = shell.exec(command)
+        if (result == null) {
+            log("LDAH_SHELL_INPUT_FAILED error=unavailable")
+            return false
         }
-    }.getOrElse { t ->
-        log("LDAH_SHELL_INPUT_FAILED error=${t.javaClass.simpleName}")
-        false
-    }
-
-    private fun ensureIdentity() {
-        if (configured.get()) return
-        synchronized(this) {
-            if (configured.get()) return
-            KadbCert.configure(
-                store = SealedKeyStore(context),
-                policy = KadbCertPolicy(subject = KadbCertPolicy.Subject(cn = AssetIdentity.hostName(asset))),
-            )
-            configured.set(true)
+        if (result.exitCode != 0) {
+            log("LDAH_SHELL_INPUT_FAILED exit=${result.exitCode} verb=${command.split(' ').take(2).joinToString(" ")}")
         }
+        return result.exitCode == 0
     }
 }

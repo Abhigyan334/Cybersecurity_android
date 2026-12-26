@@ -9,12 +9,16 @@ import dev.ldah.harness.scope.ScopeGate
 import java.security.MessageDigest
 import java.util.UUID
 
-/** Outcome of one executor (input family handler); [implementation] names what ran. */
+/** Outcome of one executor (family handler); [implementation] names what ran. */
 data class ExecutionOutcome(
     val ok: Boolean,
     val errorCode: String? = null,
     val implementation: String? = null,
     val summary: String? = null,
+    /** D63: small structured fields recorded in `after_state` of the finished row. */
+    val after: Map<String, JsonValue>? = null,
+    /** D63: command payload returned to the controller over `command_result.data` (never stored in the ledger). */
+    val response: Map<String, JsonValue>? = null,
 )
 
 /** One action handler, keyed by the envelope/action name (for example `input.tap`). */
@@ -31,6 +35,7 @@ data class DispatchResult(
     val errorCode: String?,
     val durationMs: Long = 0,
     val implementation: String? = null,
+    val response: Map<String, JsonValue>? = null,
 )
 
 /**
@@ -131,6 +136,7 @@ class CommandDispatcher(
         val after = LinkedHashMap<String, JsonValue>()
         outcome.implementation?.let { after["implementation"] = JsonValue.Str(it) }
         outcome.summary?.let { after["summary"] = JsonValue.Str(it) }
+        outcome.after?.forEach { (k, v) -> after[k] = v }
         val finished = ledger.append(
             AuditRows.build(
                 commandId = commandId,
@@ -159,6 +165,7 @@ class CommandDispatcher(
             errorCode = errorCode,
             durationMs = durationMs,
             implementation = outcome.implementation,
+            response = outcome.response,
         )
     }
 

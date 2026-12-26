@@ -1,6 +1,6 @@
 # relay
 
-LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11). Node + TypeScript, zero runtime dependencies. Not part of the Android build.
+LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11, D62/D63 Slice 12). Node + TypeScript, zero runtime dependencies. Not part of the Android build.
 
 - `src/main.ts`: wss server, device registration (optional `display: {w, h}`), signed
   commands (Ed25519), one local TCP tunnel listener per registered device
@@ -18,9 +18,11 @@ LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11). Node + TypeScript
     `session_already_open`; `DELETE /v1/devices/{id}/sessions/{session_id}` signs
     `session.end` (`{"reason":"controller_closed"}`), `404 session_not_found`, `502` when
     the device result is not ok.
-  - Controller page at `GET /`, `/controller.js`, `/controller.css` (no auth; token box,
-    token in `sessionStorage`): device list, session chip (device, elapsed, End session,
-    last result), ws-scrcpy embed iframe, touch overlay (tap < 8 px move, else swipe).
+  -     Controller page at `GET /`, `/controller.js`, `/controller.css` (no auth; token box,
+    token in `sessionStorage`): device list, Tools panel (D63: state block, searchable app
+    list with Force stop / Clear data / Enable / Disable / Grant CAMERA / Revoke CAMERA,
+    last command result), session chip (device, elapsed, End session, last result),
+    ws-scrcpy embed iframe, touch overlay (tap < 8 px move, else swipe).
     CSP `frame-src` allows the `--wssw-origin` origin; `frame-ancestors 'none'`.
   - Relay-side scrcpy observation: while a session is open, polls the bundled adb
     (`--adb-bin`, `ANDROID_ADB_SERVER_PORT=<--adb-server-port>`) with
@@ -30,7 +32,8 @@ LDAH relay (D55 Slice 8, D58, D59 Slice 10, D60/D61 Slice 11). Node + TypeScript
     session, options_hash from the observed argv).
   - Heartbeat timeout loop checks only online channels; offline registry records stay in
     the list without timing out.
-- `src/commands.ts`: operator request validation and the D28 input options hash.
+- `src/commands.ts`: operator request validation (`validateOperatorCommand`: families `input`, `state`, `app`, `perm` -> `input.*`, `state.get`, `app.list`, `app.action`, `perm.action`; wire families `input_automation`, `state_inventory`, `app_management`) and the D28 options hash. Package and permission names must be dotted identifiers; unsafe names are rejected with 400 `invalid_request`. `command_result.data` carries the D63 payload (state fields, app list); the HTTP response includes `data`.
+  - D62: when the device channel or tunnel is gone during an open session the relay signs `session.end` with reason `device_disconnected` so the harness writes `session_ended` (`RELAY_SESSION_DISCONNECT_END`).
 - `src/scrcpy.ts`: `ps` parsing for scrcpy-server, scrcpy and session options hashes,
   display validation, scrcpy params.
 - `src/ws.ts`: minimal RFC 6455 server connection.
@@ -52,6 +55,7 @@ Run:
 The relay prints `RELAY_SPKI_PIN`, `RELAY_PUBKEY`, `RELAY_READY`, `RELAY_DEVICE_REGISTERED`,
 `RELAY_TUNNEL_PORT`, `RELAY_TUNNEL_OPENED`, `RELAY_TUNNEL_CLOSED`, `RELAY_OPERATOR_COMMAND`,
 `RELAY_OPERATOR_RESULT`, `RELAY_SESSION_STARTED`, `RELAY_SESSION_ENDED`,
+`RELAY_SESSION_DISCONNECT_END`,
 `RELAY_SCRCPY_POLL_START`, `RELAY_SCRCPY_SERVER_STARTED`, `RELAY_SCRCPY_SERVER_STOPPED`,
 `RELAY_SCRCPY_POLL_STOP`. The operator token is a static per-run token (temporary; seat
 identity later). See `contracts/README.md` (Slice 8 to Slice 11) for the wire protocol.
