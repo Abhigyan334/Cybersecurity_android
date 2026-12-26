@@ -50,6 +50,7 @@ class ScrcpyServerWatcher(
         var started = false
         var stopped = false
         var observed: Observation? = null
+        var polls = 0
     }
 
     private val lock = Any()
@@ -84,6 +85,10 @@ class ScrcpyServerWatcher(
                 writeStopped(current, current.observed, reason)
             }
         }
+        log(
+            "LDAH_SCRCPY_POLL_SUMMARY session=${current.command.sessionId} polls=${current.polls} " +
+                "scrcpy_seen=${if (current.started) "yes" else "no"}",
+        )
     }
 
     private fun pollLoop(current: Session) {
@@ -91,12 +96,14 @@ class ScrcpyServerWatcher(
         while (current.active && !Thread.currentThread().isInterrupted) {
             val output = runCatching { probe() }.getOrNull()
             val observation = parse(output)
+            current.polls += 1
             if (first) {
                 first = false
                 val lines = output.orEmpty().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                val sample = lines.take(6).joinToString(" | ").take(260)
                 log(
                     "LDAH_SCRCPY_POLL session=${current.command.sessionId} ps_lines=${lines.size} " +
-                        "other_users=${if (lines.size > 1) "yes" else "no"} scrcpy=${observation?.pid ?: "none"}",
+                        "scrcpy=${observation?.pid ?: "none"} sample=$sample",
                 )
             }
             synchronized(current) {

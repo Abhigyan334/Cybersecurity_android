@@ -2,8 +2,8 @@
 """D59: read tap coordinates from a uiautomator XML dump and diff two dumps.
 
 Usage:
-  ui.py pick <dump.xml>             first known Settings row found -> {"text","x","y","bounds"}
-  ui.py diff <before.xml> <after.xml>  -> {"changed": bool, "added": [...], "removed": [...]}
+  ui.py pick <dump.xml> [label,label,...]  first matching label -> {"text","x","y","bounds"}
+  ui.py diff <before.xml> <after.xml>      -> {"changed": bool, "added": [...], "removed": [...]}
 """
 import json
 import re
@@ -34,9 +34,9 @@ def bounds(node):
     return (x1, y1, x2, y2)
 
 
-def pick(path):
+def pick(path, labels=None):
     root = ET.parse(path).getroot()
-    for label in CANDIDATES:
+    for label in (labels or CANDIDATES):
         for node in root.iter("node"):
             text = (node.get("text") or "").strip()
             if text != label:
@@ -69,7 +69,8 @@ def main():
         return 2
     command = sys.argv[1]
     if command == "pick":
-        target = pick(sys.argv[2])
+        labels = sys.argv[3].split(",") if len(sys.argv) > 3 and sys.argv[3] else None
+        target = pick(sys.argv[2], labels)
         print(json.dumps(target or {}))
         return 0 if target else 1
     if command == "diff":

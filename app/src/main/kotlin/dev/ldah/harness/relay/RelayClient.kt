@@ -38,6 +38,8 @@ class RelayClient(
     private inner class Session(val socket: SSLSocket, val ws: WebSocketClient) {
         @Volatile
         var closed = false
+        val heartbeatsSent = java.util.concurrent.atomic.AtomicInteger(0)
+        val heartbeatAcks = java.util.concurrent.atomic.AtomicInteger(0)
 
         fun close() {
             closed = true
@@ -120,7 +122,12 @@ class RelayClient(
                         "ts" to JsonValue.Str(AuditRows.nowIso()),
                     ),
                 )
-                runCatching { current.ws.sendText(Rfc8785.canonicalize(beat)) }
+                val sent = runCatching { current.ws.sendText(Rfc8785.canonicalize(beat)) }
+                if (sent.isSuccess) {
+                    current.heartbeatsSent.incrementAndGet()
+                } else {
+                    log("LDAH_HEARTBEAT_SEND_FAILED error=${sent.exceptionOrNull()?.javaClass?.simpleName}")
+                }
             }
         }, "ldah-relay-heartbeat").apply { isDaemon = true }
         heartbeat.start()
@@ -134,15 +141,18 @@ class RelayClient(
                 val message = try {
                     current.ws.readMessage()
                 } catch (t: SocketTimeoutException) {
-                    log("LDAH_RELAY_DISCONNECTED reason=heartbeat_timeout")
+                    log("LDAH_RELAY_DISCONNECTED reason=heartbeat_timeout ${heartbeatCounters(current)}")
                     return registered
                 } catch (t: IOException) {
-                    log("LDAH_RELAY_DISCONNECTED reason=${t.javaClass.simpleName}")
+                    log(
+                        "LDAH_RELAY_DISCONNECTED reason=${t.javaClass.simpleName} detail=${t.message ?: ""} " +
+                            heartbeatCounters(current),
+                    )
                     return registered
                 }
                 when (message) {
                     WebSocketClient.Message.Closed -> {
-                        log("LDAH_RELAY_DISCONNECTED reason=server_closed")
+                        log("LDAH_RELAY_DISCONNECTED reason=server_closed ${heartbeatCounters(current)}")
                         return registered
                     }
                     is WebSocketClient.Message.Binary -> tunnel.onRelayBinary(message.data)
@@ -161,6 +171,9 @@ class RelayClient(
             heartbeat.interrupt()
         }
     }
+
+    private fun heartbeatCounters(current: Session): String =
+        "heartbeats_sent=${current.heartbeatsSent.get()} heartbeat_acks=${current.heartbeatAcks.get()}"
 
     private fun registerMessage(): String {
         val register = JsonValue.Obj(
@@ -186,7 +199,10 @@ class RelayClient(
                 )
                 true
             }
-            "heartbeat_ack" -> registered
+            "heartbeat_ack" -> {
+                current.heartbeatAcks.incrementAndGet()
+                registered
+            }
             "register_rejected" -> {
                 val code = (message.fields["error_code"] as? JsonValue.Str)?.value ?: "unknown"
                 log("LDAH_RELAY_REGISTER_REJECTED error_code=$code")
