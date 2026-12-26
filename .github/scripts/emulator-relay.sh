@@ -13,6 +13,7 @@ set -uo pipefail
 
 cd "${GITHUB_WORKSPACE:-.}"
 mkdir -p artifacts
+ART="$PWD/artifacts"
 POLL=artifacts/relay-poll.txt
 : > "$POLL"
 exec > >(tee -a "$POLL") 2>&1
@@ -227,7 +228,7 @@ else
       WS_SCRCPY_CONFIG="$WSSW_DATA/config.json" WS_SCRCPY_WEB_PORT="$WSSW_HTTP" \
       WS_SCRCPY_NO_BROWSER=1 WS_SCRCPY_SKIP_BOOT_LATEST=1 \
       ANDROID_ADB_SERVER_PORT="$WSSW_ADB_SERVER_PORT" \
-      node dist/index.js > "artifacts/wssw-stdout.txt" 2>&1 ) &
+      node dist/index.js > "$ART/wssw-stdout.txt" 2>&1 ) &
   WSSW_PID=$!
   for _ in $(seq 1 60); do
     if curl -s -o /dev/null "http://127.0.0.1:$WSSW_HTTP/"; then break; fi
