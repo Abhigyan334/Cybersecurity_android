@@ -146,11 +146,15 @@ $UI dismiss || true
 ui wait seat_result "RESULT=idle" 30 || fail "Settings screen did not open"
 
 say "p2p: save the operator-editable signalling URL (validated ws://127.0.0.1 only)"
-ui set p2p_signalling_url_input "$SIGNAL_URL"
+# The CI emulator can show system ANR dialogs right after boot that steal focus from the
+# field; retry the whole set+save sequence instead of failing on the first try.
 URL_SAVED=0
 for _attempt in 1 2 3; do
-  $UI tap p2p_signalling_url_save || true
-  if $UI wait p2p_signalling_url_result "RESULT=saved" 8; then URL_SAVED=1; break; fi
+  $UI dismiss || true
+  if $UI set p2p_signalling_url_input "$SIGNAL_URL"; then
+    $UI tap p2p_signalling_url_save || true
+    if $UI wait p2p_signalling_url_result "RESULT=saved" 10; then URL_SAVED=1; break; fi
+  fi
 done
 [ "$URL_SAVED" = "1" ] || fail "signalling URL was not saved"
 

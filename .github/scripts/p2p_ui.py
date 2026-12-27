@@ -237,10 +237,24 @@ def ime_state():
         return f"ime_err={e}"
 
 
+def dismiss_anrs(max_rounds=4):
+    """Tap Wait on any system "isn't responding" dialog covering the app (slow CI emulator)."""
+    for _ in range(max_rounds):
+        try:
+            xml = dump_xml()
+        except SystemExit:
+            time.sleep(1.0)
+            continue
+        if not anr_tap(xml):
+            return
+        time.sleep(0.6)
+
+
 def set_field(desc, value):
     hide_ime()
     last = None
-    for attempt in range(4):
+    for attempt in range(6):
+        dismiss_anrs()
         n = locate(desc)
         x, y = center(n)
         b = n.get("bounds") or "?"
@@ -251,14 +265,21 @@ def set_field(desc, value):
             # Alternate between the field centre and a point near its left edge.
             x = (x1 + 60) if attempt % 2 == 0 else x
         adb("shell", "input", "tap", str(x), str(y))
-        time.sleep(1.0)
+        time.sleep(1.2)
+        dismiss_anrs()
         foc, cur = node_state(desc)
         ime1 = ime_state()
-        if foc is not True and attempt >= 1:
-            # Tap once more at the centre before giving up on this attempt.
+        if foc is not True:
+            # Tap once more; an ANR dialog or the soft keyboard may have taken the first tap.
+            dismiss_anrs()
             adb("shell", "input", "tap", str(x), str(y))
-            time.sleep(1.0)
+            time.sleep(1.2)
+            dismiss_anrs()
             foc, cur = node_state(desc)
+        if foc is not True:
+            print(f"set {desc} not focused attempt {attempt + 1} at {x},{y}; retrying")
+            time.sleep(1.5)
+            continue
         # Clear the field reliably: move to the end, then send enough DEL key events in one
         # `input keyevent` call (longest Settings field is 57 characters).
         adb("shell", "input", "keyevent", "123", check=False)
@@ -271,6 +292,7 @@ def set_field(desc, value):
         # Close the soft keyboard only when it is actually showing: BACK on a hardware-keyboard
         # AVD would otherwise leave the Settings screen.
         hide_ime()
+        dismiss_anrs()
         actual = norm(locate(desc, timeout=20.0).get("text"))
         if actual == value:
             print(f"set {desc} at {x},{y}")
