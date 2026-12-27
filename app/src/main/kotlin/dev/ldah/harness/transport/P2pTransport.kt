@@ -299,7 +299,6 @@ class P2pTransport(
                 listener?.onIndicator(state, fp)
                 if (state == "ACTIVE") log("LDAH_INDICATOR_STATE state=ACTIVE seat_fp=${fp ?: ""}")
             },
-            log = log,
             sessionRoomId = request.sessionRoomId,
             unattended = request.unattended,
             presenceDeviceId = request.presenceDeviceId.ifEmpty {
