@@ -119,6 +119,7 @@ jobs:
     name: relay regression (informational — a red run does not block a release)
     runs-on: ubuntu-latest
     needs: build
+    timeout-minutes: 45
     continue-on-error: true
     steps:
       - name: Check out
@@ -366,6 +367,7 @@ jobs:
   p2p-control:
     runs-on: ubuntu-latest
     needs: build
+    timeout-minutes: 40
     steps:
       - name: Check out
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -458,6 +460,7 @@ jobs:
   v1-gate:
     runs-on: ubuntu-latest
     needs: [p2p-control]
+    timeout-minutes: 10
     steps:
       - name: Check out
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

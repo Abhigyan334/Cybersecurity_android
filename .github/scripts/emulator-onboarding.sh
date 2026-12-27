@@ -97,8 +97,6 @@ echo "adb shell id: $(adb shell id | tr -d '\r')"
 say "poll logcat up to 120s for LDAH_ONBOARD_OK"
 FOUND=0
 for _ in $(seq 1 60); do
-  # D102: a late system ANR dialog over the onboarding screens is dismissed (tap Wait).
-  python3 .github/scripts/anr_dismiss.py 2>/dev/null | grep -q dismissed && echo "dismissed a system ANR dialog during onboarding" || true
   OUT="$(adb logcat -d -s LdahOnboarding:I 2>/dev/null || true)"
   if echo "$OUT" | grep -q "LDAH_ONBOARD_OK"; then
     FOUND=1

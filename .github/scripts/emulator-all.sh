@@ -28,6 +28,11 @@ for name in emulator-smoke emulator-a11y-probe emulator-onboarding emulator-prob
     if bash "$script"; then ok=1; break; fi
     echo "=== $script failed (attempt $attempt); dismissing system ANR dialogs and retrying once (D102) ==="
     dismiss_anr
+    if [ "$name" = "emulator-onboarding" ]; then
+      # A failed onboarding attempt left its rows in the device ledger; clear it so the
+      # retry starts at seq 1 and the D50 ledger read can verify again.
+      adb shell run-as dev.ldah.harness rm -f files/audit/ledger.jsonl >/dev/null 2>&1 || true
+    fi
     sleep 3
   done
   [ "$ok" = "1" ] || rc=1

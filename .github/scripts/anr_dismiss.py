@@ -2,9 +2,11 @@
 """D102 (Slice 20): dismiss a system "isn't responding" dialog on the CI emulator.
 
 The slow CI emulator sometimes shows a "Pixel Launcher isn't responding" dialog over the
-app. This helper dumps the UI hierarchy, and when the dialog is present taps its "Wait"
-button so the app stays on screen. It prints "dismissed" when it tapped, exits 0 either way
-(best effort: never fails the caller). Optional argument: adb serial (defaults to
+app. This helper first checks (cheap `dumpsys window`) whether an ANR dialog is on screen;
+only when one is present does it dump the UI hierarchy and tap its "Wait" button. It does
+no uiautomator dump when there is no dialog, so it never disturbs the app's Accessibility
+service while onboarding works. It prints "dismissed" when it tapped, and exits 0 either
+way (best effort: never fails the caller). Optional argument: adb serial (defaults to
 ANDROID_SERIAL).
 """
 import os
@@ -26,7 +28,14 @@ def adb(*args, timeout=20):
         return ""
 
 
+def anr_present():
+    out = adb("shell", "dumpsys window 2>/dev/null | grep -i -m1 'Application Not Responding'")
+    return bool(out.strip())
+
+
 def main():
+    if not anr_present():
+        return 0
     for _ in range(3):
         adb("shell", "rm", "-f", "/sdcard/ldah_anr.xml")
         adb("shell", "uiautomator", "dump", "/sdcard/ldah_anr.xml", timeout=15)
