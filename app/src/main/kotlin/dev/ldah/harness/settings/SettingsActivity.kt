@@ -12,6 +12,7 @@ import android.text.InputType
 import android.util.Log
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -243,6 +244,9 @@ class SettingsActivity : Activity() {
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
         }
         codeInput.requestFocus()
+        // Keep the soft keyboard hidden when the screen opens: it would cover the P2P fields
+        // and the first BACK would only close the keyboard. Tapping a field shows it.
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
     }
 
     override fun onResume() {

@@ -146,12 +146,13 @@ def locate(desc, timeout=60.0, for_tap=True):
                         continue
                     return n2
                 return n
-        # Scroll: first toward the top a few steps, then down through the page, then up.
-        if step < 4:
+        # Scroll: go to the top once, then scan down the page (the Settings page is only a
+        # little taller than one screen), then alternate.
+        if step == 0:
             swipe("down")
-        elif step < 18:
+        elif step <= 4:
             swipe("up")
-        elif step < 26:
+        elif step <= 8:
             swipe("down")
         else:
             swipe("up")
@@ -223,7 +224,14 @@ def text_of(desc):
 
 
 def wait_text(desc, prefix, timeout=45.0):
-    deadline = time.time() + timeout
+    start = time.time()
+    # Bring the element into view first; this may take a few slow swipes on the emulator.
+    try:
+        locate(desc, timeout=min(timeout, 30.0), for_tap=False)
+    except SystemExit:
+        raise SystemExit(f"{desc} not found on the Settings screen; visible: {dump_visible()}")
+    # Then poll its text (the result appears shortly after the tap).
+    deadline = start + timeout + 15.0
     last = None
     while time.time() < deadline:
         n = None
@@ -231,12 +239,6 @@ def wait_text(desc, prefix, timeout=45.0):
             n = find_desc(dump_xml(), desc)
         except SystemExit:
             n = None
-        if n is None:
-            # Not on screen: scroll it into view, then keep polling its text.
-            try:
-                n = locate(desc, timeout=min(12.0, max(2.0, deadline - time.time())), for_tap=False)
-            except SystemExit:
-                n = None
         if n is not None:
             value = norm(n.get("text"))
             last = value
@@ -257,7 +259,7 @@ def write_arm_codes(latest_file, list_file, timeout=30.0):
             n = None
         if n is None:
             try:
-                n = locate("arm_code_text", timeout=min(10.0, max(2.0, deadline - time.time())), for_tap=False)
+                n = locate("arm_code_text", timeout=min(20.0, max(3.0, deadline - time.time())), for_tap=False)
             except SystemExit:
                 n = None
         value = norm(n.get("text")) if n is not None else ""

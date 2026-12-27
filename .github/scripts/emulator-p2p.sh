@@ -212,6 +212,14 @@ else
   echo "console connect exit: $CONNECT_RC"
   if [ "$CONNECT_RC" != "0" ]; then fail "console connect phase exited $CONNECT_RC"; fi
 
+  if ui wait p2p_arm_result "RESULT=window closed" 25; then
+    T_CLOSE="$(date +%s%3N)"
+    WINDOW_CLOSE_MS=$((T_CLOSE - T_END_AFTER))
+  else
+    WINDOW_CLOSE_MS=-1
+    fail "window 2 did not close after session end"
+  fi
+
   say "p2p: consumed arm code refused on re-connect (no offer from the closed window)"
   node tools/p2p-console/console-run.mjs --phase reconnect --url "$PAGE_URL" --signal "$SIGNAL_URL" \
     --profile "$PROFILE" --arm-code-file "$ARM_CODE_FILE" --out "$CONSOLE_RECONNECT" > "$CONSOLE_RECONNECT_OUT" 2>&1
@@ -220,14 +228,6 @@ else
   echo "console reconnect exit: $RECONNECT_RC"
   if [ "$RECONNECT_RC" != "0" ]; then fail "console reconnect phase exited $RECONNECT_RC"; fi
   rm -f "$ARM_CODE_FILE"
-
-  if ui wait p2p_arm_result "RESULT=window closed" 15; then
-    T_CLOSE="$(date +%s%3N)"
-    WINDOW_CLOSE_MS=$((T_CLOSE - T_END_AFTER))
-  else
-    WINDOW_CLOSE_MS=-1
-    fail "window 2 did not close after session end"
-  fi
 fi
 fi
 
@@ -294,15 +294,18 @@ CHROMIUM_VERSION="$(python3 -c "import json;print(json.load(open('$CONSOLE_SEAT'
 CSP_HEADER="$(grep -i '^content-security-policy' "$CONSOLE_HEADERS" | tr -d '\r' | head -1)"
 PAGE_TRANSFER_BYTES="$(python3 - "$SIG_LOG" <<'PY'
 import json, sys
-total = 0; files = {}
+total = 0; seen = set()
 for line in open(sys.argv[1]):
     try:
         e = json.loads(line)
     except Exception:
         continue
     if e.get("event") == "static":
-        total += int(e.get("bytes", 0))
-        files[e.get("path", "?")] = files.get(e.get("path", "?"), 0) + int(e.get("bytes", 0))
+        path = e.get("path", "?")
+        # One page load = the first request for each file (the console page loads once per phase).
+        if path not in seen:
+            seen.add(path)
+            total += int(e.get("bytes", 0))
 print(total)
 PY
 )"
@@ -321,7 +324,9 @@ for line in open(sys.argv[1]):
     except Exception:
         continue
     if e.get("event") == "static":
-        files[e.get("path", "?")] = files.get(e.get("path", "?"), 0) + int(e.get("bytes", 0))
+        path = e.get("path", "?")
+        if path not in files:
+            files[path] = int(e.get("bytes", 0))
 print(",".join(f"{k}:{v}" for k, v in sorted(files.items())))
 PY
 )"
