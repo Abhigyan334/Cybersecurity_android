@@ -3,39 +3,36 @@ name: app build
 # LDAH harness (:app module) build gate. Root Gradle build per D39.
 # Toolchain per D35: JDK 17, AGP 9.5.0, Gradle 9.6.0 (wrapper), compileSdk/targetSdk 37.
 # D43: every third-party action is pinned to a full commit SHA, with its tag in a comment.
+#
+# Slice 21 (CI cycle time): this workflow holds only the blocking jobs (build, p2p-control,
+# v1-gate). The informational relay regression moved to relay-regression.yml. Tag pushes do
+# not start a run (branches: [main]); docs-only commits do not start a run (paths-ignore).
 
 on:
   push:
-    paths:
-      - "app/**"
-      - "gradle/**"
-      - "gradle.properties"
-      - "settings.gradle.kts"
-      - "gradlew"
-      - "gradlew.bat"
-      - "relay/**"
-      - "tools/**"
-      - "web/**"
-      - "contracts/**"
-      - "*.md"
-      - ".github/workflows/app-build.yml"
-      - ".github/scripts/**"
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "KNOWN_LIMITS.md"
+      - "THREAT_MODEL.md"
+      - "RUNBOOK.md"
+      - "ROADMAP.md"
+      - "contracts/README.md"
   pull_request:
-    paths:
-      - "app/**"
-      - "gradle/**"
-      - "gradle.properties"
-      - "settings.gradle.kts"
-      - "gradlew"
-      - "gradlew.bat"
-      - "relay/**"
-      - "tools/**"
-      - "web/**"
-      - "contracts/**"
-      - "*.md"
-      - ".github/workflows/app-build.yml"
-      - ".github/scripts/**"
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "KNOWN_LIMITS.md"
+      - "THREAT_MODEL.md"
+      - "RUNBOOK.md"
+      - "ROADMAP.md"
+      - "contracts/README.md"
   workflow_dispatch:
+
+# A newer push on the same ref cancels the stale run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -62,8 +59,12 @@ jobs:
           "$SDKMGR" --licenses < /dev/null > /dev/null 2>&1 || true
           "$SDKMGR" "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
 
+      # Slice 21: Gradle caching is enabled (the action's default) so the wrapper distribution
+      # and dependency jars are reused between runs on the same key.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          cache-disabled: false
 
       # D48: one retry on transient Maven Central errors (for example HTTP 429). Shell retry, no extra action.
       - name: Assemble debug APK
@@ -110,261 +111,9 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-  # D42 rung 2 / D102: the informational relay regression job. NOT a release gate:
-  # `continue-on-error: true` means a red run here never blocks a release. The only
-  # blocking lifecycle gate is `v1-gate` (reads the p2p-control artifacts). D102: the
-  # emulator scripts dismiss system ANR dialogs (anr_dismiss.py) and retry the ANR-prone
-  # ones once, so the launcher ANR no longer fails this job.
-  emulator-smoke:
-    name: relay regression (informational — a red run does not block a release)
-    runs-on: ubuntu-latest
-    needs: build
-    timeout-minutes: 45
-    continue-on-error: true
-    steps:
-      - name: Check out
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      # Reuse the APK built by the build job. No second Gradle run, so no Maven Central
-      # traffic and no 429 risk in the emulator job (D48).
-      - name: Download debug APK from the build job
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ldah-harness-debug
-          path: app/build/outputs/apk/debug
-
-      # D57: ws-scrcpy-web needs Node >= 24 (pinned action, tag v5.0.0).
-      - name: Set up Node 24
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: "24"
-
-      # D55: relay is Node + TypeScript with zero runtime dependencies (devDependency: tsc).
-      # Build it on the runner so the emulator step can start it next to the emulator
-      # (no Gradle, no Maven Central traffic in the emulator job).
-      - name: Build relay (Node + TypeScript)
-        run: |
-          ok=0
-          for attempt in 1 2; do
-            if (cd relay && npm ci --no-audit --no-fund && npm run build); then ok=1; break; fi
-            echo "relay build failed (attempt $attempt); retrying once"
-            sleep 10
-          done
-          [ "$ok" = "1" ]
-
-      # D57 Slice 9: ws-scrcpy-web at the pinned upstream commit (tag v0.5.13) with the
-      # LDAH reduced-profile patch (D33 fallback: mirror-only, no ADB shell, no file manager,
-      # no mDNS scan, one operator session per device, loopback bind; tools/ws-scrcpy-web).
-      # Pre-populate its documented dependencies layout (node symlink, bundled adb from Google
-      # platform-tools, vendored scrcpy-server seed) so boot needs no dependency download.
-      - name: Build ws-scrcpy-web (pinned commit + LDAH reduced-profile patch)
-        run: |
-          set -euo pipefail
-          rm -rf ws-scrcpy-web
-          git init -q ws-scrcpy-web
-          git -C ws-scrcpy-web remote add origin https://github.com/bilbospocketses/ws-scrcpy-web.git
-          git -C ws-scrcpy-web fetch -q --depth 1 origin e5eb76e10194aa6396a6b250169e3bad283a9abc
-          git -C ws-scrcpy-web checkout -q FETCH_HEAD
-          git -C ws-scrcpy-web apply --check "$GITHUB_WORKSPACE/tools/ws-scrcpy-web/ldah-reduced-profile.patch"
-          git -C ws-scrcpy-web apply "$GITHUB_WORKSPACE/tools/ws-scrcpy-web/ldah-reduced-profile.patch"
-          cd ws-scrcpy-web
-          ok=0
-          for attempt in 1 2; do
-            if npm ci --no-audit --no-fund; then ok=1; break; fi
-            echo "ws-scrcpy-web npm ci failed (attempt $attempt); retrying once"
-            sleep 10
-          done
-          [ "$ok" = "1" ]
-          node scripts/stage-seed-scrcpy-server.mjs
-          mkdir -p dependencies/node/bin dependencies/adb
-          ln -sf "$(command -v node)" dependencies/node/bin/node
-          curl -fsSL --retry 3 https://dl.google.com/android/repository/platform-tools-latest-linux.zip -o /tmp/platform-tools.zip
-          rm -rf /tmp/platform-tools && mkdir -p /tmp/platform-tools
-          unzip -q /tmp/platform-tools.zip -d /tmp/platform-tools
-          cp -r /tmp/platform-tools/platform-tools/. dependencies/adb/
-          dependencies/adb/adb --version | head -n 2
-          npm run build
-          ls -l dist/index.js dependencies/adb/adb seed/scrcpy-server/scrcpy-server
-
-      # D57 step 5: headless Chromium for the embed-page screenshot (upstream recipe: drop the
-      # preinstalled Google Chrome apt list first so --with-deps does not hit a conflicting repo).
-      - name: Install Playwright Chromium
-        run: |
-          set -euo pipefail
-          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
-          cd ws-scrcpy-web
-          npx playwright install --with-deps chromium
-
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Emulator smoke (install, launch, screenshots, crash check)
-        timeout-minutes: 22
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
-          # The runner executes each line of an inline script in its own shell.
-          # emulator-all.sh runs the smoke, the D49 probes, the D50 onboarding run
-          # (which also re-verifies the pulled audit ledger off-device, D52 B) and the
-          # D55 relay/channel/ADB tunnel run (tunnel events verified off-device).
-          script: bash .github/scripts/emulator-all.sh
-
-      - name: Upload screenshots (also on failure)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: emulator-boot
-          path: |
-            artifacts/boot.png
-            artifacts/screen.png
-          if-no-files-found: warn
-
-      - name: Upload D46 probe output (also on failure)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: wireless-probe
-          path: |
-            artifacts/probe.txt
-            artifacts/probe-ui-*.xml
-          if-no-files-found: warn
-
-      - name: Upload D49 accessibility probe output (also on failure)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: accessibility-probe
-          path: |
-            artifacts/a11y-probe.txt
-            artifacts/a11y-dumpsys.txt
-          if-no-files-found: warn
-
-      - name: Upload D49 onboarding poll output (also on failure)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: onboarding-poll
-          path: |
-            artifacts/onboarding-poll.txt
-            artifacts/onboarding-ledger.jsonl
-            artifacts/onboarding-ui-*.xml
-            artifacts/onboarding-final.png
-          if-no-files-found: warn
-
-      - name: Upload D57 ws-scrcpy-web frame and evidence (also on failure)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ws-scrcpy-web
-          path: |
-            artifacts/ws-scrcpy-frame.png
-            artifacts/wssw-devicelist.txt
-            artifacts/wssw-capture.txt
-            artifacts/wssw-log.txt
-            artifacts/wssw-stdout.txt
-            artifacts/wssw-data/logs/ws-scrcpy-web.log
-          if-no-files-found: warn
-
-      - name: Upload D55 relay/tunnel output (also on failure)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: relay-tunnel
-          path: |
-            artifacts/relay-poll.txt
-            artifacts/relay-stdout.txt
-            artifacts/relay-log.jsonl
-            artifacts/relay-ledger.jsonl
-            artifacts/relay-logcat.txt
-            artifacts/relay-cert.pem
-            artifacts/input-before.xml
-            artifacts/input-after.xml
-            artifacts/input-command.json
-            artifacts/input-shell-after.xml
-            artifacts/shell-command.json
-            artifacts/relay-heartbeat.txt
-            artifacts/relay-scrcpy-poll.txt
-            artifacts/controller-before.xml
-            artifacts/controller-after.xml
-            artifacts/controller-page.png
-            artifacts/controller-end.png
-            artifacts/controller-driver.txt
-            artifacts/state-command.json
-            artifacts/state-summary.txt
-            artifacts/apps-command.json
-            artifacts/apps-summary.txt
-            artifacts/tool-force-stop.json
-            artifacts/tool-clear-data.json
-            artifacts/tool-grant.json
-            artifacts/tool-revoke.json
-            artifacts/disconnect-session.json
-            artifacts/relay-background.txt
-            artifacts/seats.json
-            artifacts/approvals-pending.json
-            artifacts/approval-self.json
-            artifacts/approval-b.json
-            artifacts/approval-c.json
-            artifacts/controller-driver.json
-            artifacts/tool-uninstall.json
-            artifacts/tool-unapproved-uninstall.json
-            artifacts/seat-b-revoked.json
-            artifacts/campaign-hold.json
-            artifacts/campaign-resume.json
-            artifacts/release-request.json
-            artifacts/release-approval-b.json
-            artifacts/release-approval-c.json
-            artifacts/approvals-after-release.json
-            artifacts/approvals-approver-view.json
-            artifacts/release-settings.xml
-            artifacts/release-settings-wrong.xml
-            artifacts/release-state.txt
-            artifacts/post-release-denied.json
-            artifacts/apk-upload.json
-            artifacts/apk-install.json
-            artifacts/apk-install-code.txt
-            artifacts/apk-install-state.txt
-            artifacts/apk-install-sha-mismatch.json
-            artifacts/queue-command.json
-            artifacts/queue-status-queued.json
-            artifacts/queue-status-result.json
-            artifacts/d71-state.txt
-            artifacts/d71-admin-removal.txt
-            artifacts/d71-admin-screen.xml
-            artifacts/d71-admin-start.txt
-            artifacts/d71-display-dumpsys-hidden.txt
-            artifacts/d71-privileges.json
-            artifacts/d71-device-policy.txt
-            artifacts/d71-keepalive.json
-            artifacts/d71-fgs.txt
-            artifacts/d71-deviceidle.txt
-            artifacts/d71-guard-config.json
-            artifacts/d71-display-hidden.json
-            artifacts/d71-display-visible.json
-            artifacts/d71-display-dumpsys.txt
-            artifacts/d71-disarm-request.json
-            artifacts/d71-disarm-approval-b.json
-            artifacts/d71-disarm-approval-c.json
-            artifacts/d71-fgs-after-disarm.txt
-            artifacts/d71-ledger-check.txt
-            artifacts/ends-stdout.txt
-            artifacts/ends-log.jsonl
-            artifacts/ends-denied.json
-            artifacts/ends-cert.pem
-            artifacts/wssw11-stdout.txt
-            artifacts/wssw11-cookies.txt
-            artifacts/wssw-data/logs/ws-scrcpy-web.log
-          if-no-files-found: warn
-
-  # D82 Slice 17: P2P transport control plane (WebRTC data channel only). New job; the relay
-  # jobs above are unchanged. Runner: loopback signal stub + enrolled peer (@roamhq/wrtc);
-  # emulator: debug harness with files/p2p/config.json and a 15 s armed window.
+  # D82 Slice 17: P2P transport control plane (WebRTC data channel only). Runner: loopback
+  # signal stub + enrolled peer (@roamhq/wrtc); emulator: debug harness with a 150 s armed
+  # window driven through the normal Settings screen and the static console page.
   p2p-control:
     runs-on: ubuntu-latest
     needs: build
@@ -379,10 +128,24 @@ jobs:
           name: ldah-harness-debug
           path: app/build/outputs/apk/debug
 
+      # Slice 21: npm cache on every lockfile this job installs from.
       - name: Set up Node 24
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            tools/p2p-peer/package-lock.json
+            tools/p2p-console/package-lock.json
+
+      # Slice 21: keep the pinned Chromium build between runs (key = Playwright version +
+      # console lockfile). On a hit, `playwright install` only installs system packages.
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-1.66.1-${{ hashFiles('tools/p2p-console/package-lock.json') }}
 
       # D82: the peer uses @roamhq/wrtc 0.10.0 (BSD-2-Clause); the signal stub has no dependencies.
       - name: Install p2p peer dependencies
@@ -398,6 +161,7 @@ jobs:
       # D88/D89 (Slice 18): pinned Playwright 1.66.1 + Chromium for the static console page.
       - name: Install console browser driver (Playwright pinned)
         run: |
+          echo "playwright cache hit: ${{ steps.pw-cache.outputs.cache-hit }}"
           ok=0
           for attempt in 1 2; do
             if (cd tools/p2p-console && npm ci --no-audit --no-fund); then ok=1; break; fi
