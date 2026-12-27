@@ -79,7 +79,7 @@ if [ ! -f "$APK" ]; then
 fi
 
 timeout 120 adb wait-for-device || { echo "RESULT: FAIL emulator did not come online"; exit 1; }
-PRIMARY="$(adb devices | awk '/^emulator-[0-9]+[[:space:]]+device/{print $1; exit}')"
+PRIMARY="$(timeout 30 adb devices | awk '/^emulator-[0-9]+[[:space:]]+device/{print $1; exit}')"
 if [ -z "$PRIMARY" ]; then
   echo "RESULT: FAIL no emulator serial in adb devices"
   exit 1
@@ -108,7 +108,7 @@ say "p2p: start the loopback signalling stub + static console server (CSP defaul
 node tools/signal-stub/server.mjs --port "$PORT" --log "$SIG_LOG" --static web > "$SIG_OUT" 2>&1 &
 STUB_PID=$!
 sleep 1
-curl -sSI "$PAGE_URL" -o "$CONSOLE_HEADERS" || true
+timeout 10 curl -sSI "$PAGE_URL" -o "$CONSOLE_HEADERS" || true
 grep -i '^content-security-policy' "$CONSOLE_HEADERS" || fail "no CSP header on the static page"
 grep -qi "^content-security-policy: default-src 'self'" "$CONSOLE_HEADERS" || fail "CSP header is not default-src 'self'"
 
@@ -127,18 +127,19 @@ else
 fi
 
 say "p2p: install the debug APK, grant overlay + notifications, seed enrollment record, reverse loopback port"
-$ADB install -r "$APK" || fail "adb install"
+# Every device call is bounded: a wedged emulator must fail the phase, not hang the job.
+timeout 180 $ADB install -r "$APK" || fail "adb install"
 sleep 2
-$ADB shell am force-stop dev.ldah.harness
-$ADB shell appops set dev.ldah.harness SYSTEM_ALERT_WINDOW allow
-$ADB shell pm grant dev.ldah.harness android.permission.POST_NOTIFICATIONS || true
-$ADB reverse "tcp:$PORT" "tcp:$PORT" || fail "adb reverse $PORT"
+timeout 30 $ADB shell am force-stop dev.ldah.harness
+timeout 30 $ADB shell appops set dev.ldah.harness SYSTEM_ALERT_WINDOW allow
+timeout 30 $ADB shell pm grant dev.ldah.harness android.permission.POST_NOTIFICATIONS || true
+timeout 30 $ADB reverse "tcp:$PORT" "tcp:$PORT" || fail "adb reverse $PORT"
 RECORD='{"enrollment_id":"11111111-1111-4111-8111-111111111111","device_id":"emulator-5554","asset_tag":"LAB-01","device_class":"TEST_TARGET","campaign_id":"campaign-ci","lab_networks":[{"ssid":"LabNet"}],"enrolled_at":"2026-01-01T00:00:00Z"}'
-printf '%s' "$RECORD" | $ADB shell "run-as dev.ldah.harness sh -c 'mkdir -p files/enrollment; cat > files/enrollment/record.json'"
-$ADB logcat -c
+printf '%s' "$RECORD" | timeout 30 $ADB shell "run-as dev.ldah.harness sh -c 'mkdir -p files/enrollment; cat > files/enrollment/record.json'"
+timeout 30 $ADB logcat -c
 
 say "p2p: open the harness Settings screen (normal path, P2P section)"
-$ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es section p2p
+timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es section p2p
 sleep 2
 # A slow CI emulator can put a "Pixel Launcher isn't responding" dialog over the app.
 $UI dismiss || true
@@ -270,12 +271,12 @@ fi
 
 say "p2p: collect the ledger and logcat"
 sleep 2
-$ADB logcat -d -s LdahP2p:I LdahRelease:I scrcpy:I > "$LOGCAT" 2>/dev/null || true
+timeout 60 $ADB logcat -d -s LdahP2p:I LdahRelease:I scrcpy:I > "$LOGCAT" 2>/dev/null || true
 # D92/D96: no scrcpy app_process may be left running after the windows closed.
-LEFTOVER_APP_PROCESS="$($ADB shell 'P=com.genymobile.scrcpy; ps -A -o PID,ARGS 2>/dev/null | grep "$P.Server" | grep -v grep' 2>/dev/null | grep -c . || true)"
+LEFTOVER_APP_PROCESS="$(timeout 30 $ADB shell 'P=com.genymobile.scrcpy; ps -A -o PID,ARGS 2>/dev/null | grep "$P.Server" | grep -v grep' 2>/dev/null | grep -c . || true)"
 LEFTOVER_APP_PROCESS="${LEFTOVER_APP_PROCESS:-0}"
 echo "leftover scrcpy app_process: $LEFTOVER_APP_PROCESS"
-$ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > "$LEDGER" 2>/dev/null || true
+timeout 30 $ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > "$LEDGER" 2>/dev/null || true
 echo "ledger rows on device: $(grep -c . "$LEDGER" 2>/dev/null || echo 0)"
 echo "--- harness P2P logcat (selected) ---"
 grep -E "LDAH_P2P_" "$LOGCAT" | tail -40 || true
