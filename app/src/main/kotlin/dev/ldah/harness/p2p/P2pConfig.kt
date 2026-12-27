@@ -1,9 +1,9 @@
 package dev.ldah.harness.p2p
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
 import dev.ldah.harness.audit.JsonParser
 import dev.ldah.harness.audit.JsonValue
+import dev.ldah.harness.devoptions.DeveloperOptions
 import dev.ldah.harness.relay.RelayBase64
 import java.io.File
 
@@ -15,10 +15,12 @@ data class P2pIceServer(
 )
 
 /**
- * D76 / D75: runtime P2P configuration. Nothing in this class or the APK names a signalling
- * provider, endpoint, key or token: every value comes from the app-private debug file
- * `files/p2p/config.json` (CI writes it with `run-as`), and release builds never load it, so
- * the P2P transport is off by default and fail-closed.
+ * D76 / D75 / D86: debug P2P configuration. In Slice 18 this store is demoted to the
+ * developer-options gate: it loads only in a debuggable build where developer options are
+ * enabled (`files/devoptions/options.json`). The normal path uses the real harness settings
+ * (signalling URL), the local seat store and the generated arm code. Nothing here names a
+ * signalling provider, endpoint, key or token. The `arm_code` value is optional; when absent
+ * the harness generates a fresh arm code at window open.
  */
 data class P2pConfig(
     /** Signalling WebSocket base URL, for example `ws://10.0.2.2:8787/signal`. */
@@ -26,8 +28,6 @@ data class P2pConfig(
     /** Optional bearer token for the signalling socket (sent in the Authorization header). */
     val signallingToken: String? = null,
     val seatId: String,
-    /** 32-byte seat secret; only base32(HKDF(secret, "ldah/p2p/room/v1")) leaves the device. */
-    val seatSecret: ByteArray,
     /** Enrolled Ed25519 public key of the seat (the controller): verifies knock and answer. */
     val seatPublicKey: ByteArray,
     /** Harness Ed25519 identity seed (32 bytes) for the D77 session binding signature. */
@@ -40,12 +40,13 @@ data class P2pConfig(
     val campaignId: String,
     /** Requested armed window length; ArmedWindow clamps it to 5 minutes (D80). */
     val armWindowMs: Long = 30_000L,
+    /** D84: optional fixed per-arm code (debug/CI only); null means generate at arm time. */
+    val armCode: String? = null,
 ) {
     fun isProvisioned(): Boolean =
         (signallingUrl.startsWith("ws://") || signallingUrl.startsWith("wss://")) &&
             signallingUrl.length > 6 &&
             seatId.isNotEmpty() &&
-            seatSecret.size == SECRET_BYTES &&
             seatPublicKey.size == KEY_BYTES &&
             harnessIdentitySeed.size == KEY_BYTES &&
             harnessPublicKey.size == KEY_BYTES &&
@@ -53,7 +54,6 @@ data class P2pConfig(
             campaignId.isNotEmpty()
 
     companion object {
-        const val SECRET_BYTES = 32
         const val KEY_BYTES = 32
     }
 }
@@ -65,15 +65,16 @@ object P2pConfigStore {
     fun file(context: Context): File = File(File(context.filesDir, DIR), NAME)
 
     fun isDebuggable(context: Context): Boolean =
-        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     /**
-     * D76: off by default. Release builds always return null (the P2P transport is not
-     * provisioned in release in this slice). Debug builds read `files/p2p/config.json`;
-     * missing, unreadable or invalid config returns null and the transport never starts.
+     * D86: the debug config store is behind the developer-options gate (same off-by-default
+     * pattern as the relay's --test-hooks). Release builds and debug builds without
+     * `files/devoptions/options.json` {"enabled":true} always return null.
      */
     fun load(context: Context): P2pConfig? {
         if (!isDebuggable(context)) return null
+        if (!DeveloperOptions.isEnabled(context)) return null
         val file = file(context)
         if (!file.isFile) return null
         return runCatching { fromJson(file.readText()) }.getOrNull()?.takeIf { it.isProvisioned() }
@@ -98,7 +99,6 @@ object P2pConfigStore {
             signallingUrl = str("signalling_url") ?: return null,
             signallingToken = str("signalling_token"),
             seatId = str("seat_id") ?: return null,
-            seatSecret = bytes("seat_secret") ?: return null,
             seatPublicKey = bytes("seat_public_key") ?: return null,
             harnessIdentitySeed = bytes("harness_identity_seed") ?: return null,
             harnessPublicKey = bytes("harness_public_key") ?: return null,
@@ -106,6 +106,7 @@ object P2pConfigStore {
             deviceId = str("device_id") ?: return null,
             campaignId = str("campaign_id") ?: return null,
             armWindowMs = armMs,
+            armCode = str("arm_code"),
         )
     }
 }

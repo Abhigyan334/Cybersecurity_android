@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+<title>LDAH console</title>
+<link rel="stylesheet" href="console.css">
+</head>
+<body>
+<header class="top">
+  <h1>LDAH console</h1>
+  <span id="pageState" class="muted" data-testid="page-state">idle</span>
+</header>
+
+<!-- Panel 1: seat -->
+<section id="seatPanel" class="card" data-testid="seat-panel">
+  <h2>Seat</h2>
+  <p class="muted">My key. Generated in this browser and kept in IndexedDB. The private seed never leaves this device.</p>
+  <div class="row">
+    <button id="seatGenerateBtn" type="button" data-testid="seat-generate">Generate seat key</button>
+    <button id="seatExportBtn" type="button" data-testid="seat-export">Export seed (show once)</button>
+    <button id="seatHideExportBtn" type="button" data-testid="seat-hide-export">Hide export</button>
+  </div>
+  <div class="kv"><span class="k">Public key (base32)</span><code id="seatKey" data-testid="seat-key">none</code></div>
+  <div class="kv"><span class="k">Checksum</span><code id="seatChecksum" data-testid="seat-checksum">none</code></div>
+  <div class="kv"><span class="k">Enroll string (paste on harness)</span><code id="seatDisplay" data-testid="seat-display">none</code></div>
+  <div class="kv"><span class="k">Seat id</span><code id="seatId" data-testid="seat-id">none</code></div>
+  <div class="row">
+    <input id="seatExportOut" type="text" readonly data-testid="seat-export-out" aria-label="Exported seed (base32)" autocomplete="off" spellcheck="false">
+  </div>
+  <div class="row">
+    <input id="seatImportIn" type="text" data-testid="seat-import-in" aria-label="Import seat seed (base32)" placeholder="seat seed base32" autocomplete="off" spellcheck="false">
+    <button id="seatImportBtn" type="button" data-testid="seat-import">Import seed</button>
+  </div>
+  <div id="seatMsg" class="muted" data-testid="seat-msg"></div>
+</section>
+
+<!-- Panel 2: connect -->
+<section id="connectPanel" class="card" data-testid="connect-panel">
+  <h2>Connect</h2>
+  <div class="row">
+    <label for="signalUrl">Signalling URL</label>
+    <input id="signalUrl" type="text" data-testid="signal-url" autocomplete="off" spellcheck="false" placeholder="wss://host/signal">
+  </div>
+  <div class="row">
+    <label for="armCode">Arm code</label>
+    <input id="armCode" type="text" data-testid="arm-code" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="14">
+    <button id="connectBtn" type="button" data-testid="connect">Connect</button>
+  </div>
+  <div id="connectMsg" class="muted" data-testid="connect-msg"></div>
+</section>
+
+<!-- Panel 3: session -->
+<section id="sessionPanel" class="card" data-testid="session-panel">
+  <h2>Session</h2>
+  <div id="channelStatus" data-testid="channel-status">channel: closed</div>
+  <div id="mirrorPlaceholder" class="mirror" data-testid="mirror-placeholder">mirror not wired yet (Slice 19)</div>
+  <div class="row">
+    <button id="stateBtn" type="button" data-testid="state-get" disabled>Read device state</button>
+    <button id="deniedBtn" type="button" data-testid="denied-command" disabled>Run denied command (app.uninstall without approvals)</button>
+    <button id="endSessionBtn" type="button" data-testid="end-session" disabled>End session</button>
+  </div>
+  <div class="kv"><span class="k">Device state</span><pre id="stateBlock" data-testid="state-block">not loaded</pre></div>
+  <div class="kv"><span class="k">Last result</span><pre id="resultBlock" data-testid="result-block">none</pre></div>
+  <div class="kv"><span class="k">Audit tail (observed on this page)</span><ol id="auditTail" data-testid="audit-tail"></ol></div>
+</section>
+
+<script src="vendor/tweetnacl.min.js"></script>
+<script src="console-core.js"></script>
+<script src="console.js"></script>
+</body>
+</html>

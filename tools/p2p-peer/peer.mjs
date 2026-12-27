@@ -1,17 +1,14 @@
 #!/usr/bin/env node
-// D82 (Slice 17): enrolled controller peer for the p2p-control CI job.
+// D82/D89 (Slice 17/18): negative-case driver for the p2p-control CI job.
 //
-// Uses @roamhq/wrtc (BSD-2-Clause) for a WebRTC data channel and a minimal built-in
-// WebSocket client for the signalling socket (the stub's frames are knock/offer/answer/
-// candidate/bye only). Flow:
-//   1. knock with a rogue key -> expect bye unknown_knocker and NO offer (negative case);
-//   2. knock with the enrolled seat key -> offer -> answer signed with the seat key over
-//      protocol || own_dtls_fingerprint || harness_dtls_fingerprint || nonce;
-//   3. data channel opens; verify the harness binding signature with the harness key;
-//   4. send one read-only envelope (state.get) -> command_result ok;
-//   5. send one command that must be denied (app.uninstall without approvals) -> denied;
-//   6. close the data channel and wait for the signalling stub's `bye harness_left`,
-//      which proves the harness closed its signalling socket at session end.
+// Uses @roamhq/wrtc (BSD-2-Clause) and a minimal built-in WebSocket client. In one armed
+// window (arm code from --arm-code-file, never from the repository or an artifact) it drives:
+//   1. knock with an unenrolled key            -> bye unknown_knocker, no offer, arm NOT consumed;
+//   2. enrolled knock + answer signed with the wrong key -> bye signature_invalid;
+//   3. replay of the same answer (used nonce)  -> bye replayed_nonce;
+//   4. enrolled knock, no answer for 30 s      -> harness rejects expired_nonce (bye expired_nonce);
+//   5. four more unenrolled knocks (5 failed knocks total) -> window closes early:
+//      bye knock_flood, p2p_arm_closed reason knock_flood, harness leaves the room (stub bye harness_left).
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -28,6 +25,7 @@ function arg(name, fallback = null) {
 }
 const CONFIG_FILE = arg("--config", "artifacts/p2p-peer-config.json");
 const LOG_FILE = arg("--log", "artifacts/p2p-peer-log.jsonl");
+const ARM_CODE_FILE = arg("--arm-code-file", "");
 const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
 
 function log(event, extra = {}) {
@@ -43,10 +41,11 @@ function assert(cond, message) {
   if (!cond) fail(message);
 }
 
-// ---------------------------------------------------------------- crypto
+// ---------------------------------------------------------------- crypto / encodings
 
 const PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+const B32_LOWER = "abcdefghijklmnopqrstuvwxyz234567";
 
 function privateKey(seedB64) {
   const der = Buffer.concat([PKCS8_PREFIX, Buffer.from(seedB64, "base64")]);
@@ -78,9 +77,6 @@ function canonical(v) {
     "}"
   );
 }
-function sha256Hex(s) {
-  return crypto.createHash("sha256").update(s).digest("hex");
-}
 function fingerprint(sdp) {
   const m = /a=fingerprint:sha-256 ([0-9A-Fa-f:]+)/.exec(sdp || "");
   return m ? m[1].replace(/:/g, "").toLowerCase() : null;
@@ -92,6 +88,54 @@ function transcript(protocol, ownFp, peerFp, nonce) {
     Buffer.from(peerFp, "ascii"),
     nonce,
   ]);
+}
+
+// D84 arm code: 12 base32 chars = 60 bits = 7 bytes + 4 trailing bits (high nibble of byte 8).
+function armCodeParse(input) {
+  const normalized = String(input || "").trim().toLowerCase().replace(/-/g, "").replace(/\s/g, "");
+  if (!/^[a-z2-7]{12}$/.test(normalized)) return null;
+  let buffer = 0;
+  let bits = 0;
+  const bytes = [];
+  for (const ch of normalized) {
+    const v = B32_LOWER.indexOf(ch);
+    if (v < 0) return null;
+    buffer = (buffer << 5) | v;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((buffer >> bits) & 0xff);
+    }
+  }
+  if (bytes.length !== 7 || bits !== 4) return null;
+  const trailing = buffer & ((1 << bits) - 1);
+  const raw = Buffer.alloc(8);
+  Buffer.from(bytes).copy(raw, 0);
+  raw[7] = (trailing & 0x0f) << 4;
+  return raw;
+}
+
+function base32Lower(buf) {
+  let out = "";
+  let bits = 0;
+  let value = 0;
+  for (const b of buf) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += B32_LOWER[(value >>> bits) & 31];
+    }
+  }
+  if (bits > 0) out += B32_LOWER[(value << (5 - bits)) & 31];
+  return out;
+}
+
+// D84 room id v2: base32(HKDF-SHA256(arm_code_bytes || seat_pubkey, "ldah/p2p/room/v2", 16)).
+function roomIdV2(armCodeBytes, seatPubKeyB64) {
+  const ikm = Buffer.concat([armCodeBytes, Buffer.from(seatPubKeyB64, "base64")]);
+  const okm = Buffer.from(crypto.hkdfSync("sha256", ikm, Buffer.alloc(32), Buffer.from("ldah/p2p/room/v2"), 16));
+  return base32Lower(okm);
 }
 
 // ---------------------------------------------------------------- minimal WS client
@@ -207,7 +251,6 @@ function connectWs(url, token, onText, onClose) {
     });
     sock.on("close", () => {
       if (upgraded) onClose();
-      else reject(new Error("ws closed before upgrade"));
     });
     sock.on("error", (e) => {
       if (!upgraded) reject(e);
@@ -240,83 +283,6 @@ function sendFrame(sock, op, payload) {
   sock.write(Buffer.concat([head, mask, masked]));
 }
 
-// ---------------------------------------------------------------- framing (D78)
-
-function frame(kind, id, payload) {
-  const out = Buffer.alloc(7 + payload.length);
-  out[0] = kind;
-  out.writeUInt32BE(payload.length, 1);
-  out.writeUInt16BE(id, 5);
-  payload.copy(out, 7);
-  return out;
-}
-
-class Framed {
-  constructor(sendBytes) {
-    this.sendBytes = sendBytes;
-    this.nextId = 1;
-    this.reasm = null;
-    this.lastId = -1;
-    this.onJson = () => {};
-    this.onReject = (reason) => log("frame_rejected", { reason });
-  }
-  sendJson(text) {
-    const payload = Buffer.from(text, "utf8");
-    const id = this.nextId;
-    this.nextId = this.nextId >= 0xffff ? 1 : this.nextId + 1;
-    if (payload.length <= 16384) {
-      this.sendBytes(frame(0x01, id, payload));
-      return;
-    }
-    for (let o = 0; o < payload.length; o += 16384) {
-      this.sendBytes(frame(0x02, id, payload.subarray(o, Math.min(o + 16384, payload.length))));
-    }
-    this.sendBytes(frame(0x02, id, Buffer.alloc(0)));
-  }
-  onFrame(data) {
-    if (data.length < 7) return this.onReject("malformed_frame");
-    const kind = data[0] & 0xff;
-    const len = data.readUInt32BE(1);
-    const id = data.readUInt16BE(5);
-    if (len > 16384) return this.onReject("oversized_chunk");
-    if (data.length !== 7 + len) return this.onReject("malformed_frame");
-    const payload = Buffer.from(data.subarray(7));
-    if (kind === 0x03) return;
-    if (kind === 0x01) {
-      if (this.reasm) return this.onReject("out_of_order_id");
-      if (id === this.lastId) return this.onReject("duplicate_id");
-      this.lastId = id;
-      this.onJson(payload.toString("utf8"));
-      return;
-    }
-    if (kind === 0x02) {
-      if (!this.reasm) {
-        if (id === this.lastId) return this.onReject("duplicate_id");
-        if (payload.length === 0) return this.onReject("out_of_order_id");
-        if (payload.length > 1048576) return this.onReject("over_cap");
-        this.reasm = { id, chunks: [payload], size: payload.length };
-        return;
-      }
-      if (id !== this.reasm.id) return this.onReject("out_of_order_id");
-      if (payload.length === 0) {
-        const text = Buffer.concat(this.reasm.chunks).toString("utf8");
-        this.lastId = this.reasm.id;
-        this.reasm = null;
-        this.onJson(text);
-        return;
-      }
-      this.reasm.chunks.push(payload);
-      this.reasm.size += payload.length;
-      if (this.reasm.size > 1048576) {
-        this.reasm = null;
-        return this.onReject("over_cap");
-      }
-      return;
-    }
-    this.onReject("malformed_frame");
-  }
-}
-
 // ---------------------------------------------------------------- helpers
 
 function waiter() {
@@ -336,14 +302,9 @@ function waiter() {
       }
     },
     wait(pred, timeoutMs, label, from = 0) {
-      let found = -1;
       for (let i = from; i < items.length; i++) {
-        if (pred(items[i])) {
-          found = i;
-          break;
-        }
+        if (pred(items[i])) return Promise.resolve({ index: i, value: items[i] });
       }
-      if (found >= 0) return Promise.resolve({ index: found, value: items[found] });
       return new Promise((resolve, reject) => {
         const p = { pred, from, resolve, reject };
         p.timer = setTimeout(() => {
@@ -376,40 +337,7 @@ function waitIce(pc, timeoutMs = 3000) {
         finish();
       }
     });
-    pc.addEventListener("icecandidate", (e) => {
-      if (!e.candidate) {
-        clearTimeout(timer);
-        finish();
-      }
-    });
   });
-}
-
-function makeEnvelope(cfg, command, family, params, sessionId, approvalRefs = []) {
-  const now = Date.now();
-  const env = {
-    envelope_version: 1,
-    command_id: crypto.randomUUID(),
-    command,
-    command_family: family,
-    device_id: cfg.device_id,
-    campaign_id: cfg.campaign_id,
-    session_id: sessionId,
-    params,
-    options_hash: sha256Hex(canonical(params)),
-    issued_at: new Date(now).toISOString(),
-    expires_at: new Date(now + 60000).toISOString(),
-    operator_id: null,
-    seat_id: cfg.seat_id,
-    approval_refs: approvalRefs,
-    signing_key_id: "seat-ci-1",
-    transport: "p2p",
-  };
-  const sig = sign(cfg.seat_seed, Buffer.from(canonical(env), "utf8"));
-  return {
-    commandId: env.command_id,
-    message: canonical({ type: "command", envelope: env, signature: sig.toString("base64") }),
-  };
 }
 
 function b64(buf) {
@@ -419,13 +347,17 @@ function b64(buf) {
 // ---------------------------------------------------------------- main
 
 async function main() {
-  const room = cfg.room;
+  assert(ARM_CODE_FILE, "--arm-code-file is required");
+  const armText = fs.readFileSync(ARM_CODE_FILE, "utf8").trim();
+  const armBytes = armCodeParse(armText);
+  assert(armBytes, "arm code file does not contain a 12-character base32 code");
+  const room = roomIdV2(armBytes, cfg.seat_public_key);
   const signal = waiter();
   let signalClosed = false;
   const signalUrl = `${cfg.signalling_url.replace(/\/$/, "")}/room/${room}`;
   const ws = await connectWs(
     signalUrl,
-    cfg.signalling_token,
+    null,
     (text) => {
       try {
         signal.push(JSON.parse(text));
@@ -434,8 +366,8 @@ async function main() {
       }
     },
     () => {
+      if (!signalClosed) log("signalling_ws_closed");
       signalClosed = true;
-      log("signalling_ws_closed");
     },
   );
   log("signalling_connected", { room_prefix: room.slice(0, 8) });
@@ -454,170 +386,101 @@ async function main() {
       sig: b64(sign(seedB64, data)),
     };
   }
+  let cursor = 0;
+  async function waitBye(reason, timeoutMs = 6000) {
+    const w = await signal.wait((f) => f.type === "bye" && f.reason === reason, timeoutMs, `bye ${reason}`, cursor);
+    cursor = w.index + 1;
+    return w.value;
+  }
+  async function waitOffer(timeoutMs = 8000) {
+    const w = await signal.wait((f) => f.type === "offer" && f.room === room, timeoutMs, "offer", cursor);
+    cursor = w.index + 1;
+    return w.value;
+  }
+  async function answerFor(offer, signerSeed) {
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    await pc.setRemoteDescription({ type: "offer", sdp: offer.sdp });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await waitIce(pc);
+    const answerSdp = pc.localDescription.sdp;
+    const peerFp = fingerprint(answerSdp);
+    assert(peerFp, "answer SDP has no fingerprint");
+    const harnessFp = fingerprint(offer.sdp);
+    const nonce = Buffer.from(offer.nonce, "base64");
+    const sig = sign(signerSeed, transcript("ldah/p2p/1", peerFp, harnessFp, nonce));
+    const frame = { type: "answer", room, nonce: offer.nonce, sdp: answerSdp, sig: b64(sig) };
+    return { pc, frame, peerFp, harnessFp, nonce };
+  }
 
-  // 1. Negative case: unknown/unenrolled knocker must be refused before any SDP.
+  const summary = {};
+
+  // 1. Unenrolled knocker: refused before any SDP; the arm is NOT consumed.
+  cursor = signal.all().length;
   sendSignal(signedKnock(cfg.rogue_seed, "seat-unknown"));
-  const refusal = await signal.wait((f) => f.type === "bye" || f.type === "offer", 6000, "knock refusal");
-  const offerAfterRogue = signal.all().some((f) => f.type === "offer");
-  assert(
-    refusal.value.type === "bye" && refusal.value.reason === "unknown_knocker" && !offerAfterRogue,
-    `unknown knocker was not refused before SDP: ${JSON.stringify(refusal.value)}`,
-  );
-  log("negative_unknown_knocker", { refused: true, reason: refusal.value.reason, offer_generated: offerAfterRogue });
+  const bye1 = await waitBye("unknown_knocker");
+  assert(!signal.all().some((f) => f.type === "offer"), "an offer was generated for an unknown knocker");
+  summary.unknown_knocker_refused = bye1.reason;
+  log("negative_unknown_knocker", { refused: true, reason: bye1.reason, offer_generated: false });
 
-  // 2. Enrolled seat knock.
-  const tKnock = Date.now();
+  // 2. Enrolled knock + answer signed with the wrong key -> signature_invalid.
+  cursor = signal.all().length;
   sendSignal(signedKnock(cfg.seat_seed, cfg.seat_id));
-  const offerFrame = await signal.wait((f) => f.type === "offer" && f.room === room, 6000, "offer");
-  const offer = offerFrame.value;
-  const harnessFp = fingerprint(offer.sdp);
-  const offerNonce = Buffer.from(offer.nonce, "base64");
-  assert(harnessFp && offerNonce.length === 32, "offer has no fingerprint or nonce");
-  log("offer_received", { sdp_bytes: offer.sdp.length, nonce_bytes: offerNonce.length });
+  const offer1 = await waitOffer();
+  assert(typeof offer1.harness_pub === "string" && typeof offer1.harness_proof === "string", "offer has no harness arm proof");
+  const attempt1 = await answerFor(offer1, cfg.seat_seed);
+  const badAnswer = await answerFor(offer1, cfg.rogue_seed);
+  sendSignal(badAnswer.frame);
+  const bye2 = await waitBye("signature_invalid");
+  summary.wrong_key_rejected = bye2.reason;
+  log("negative_wrong_key", { rejected: true, reason: bye2.reason });
+  badAnswer.pc.close();
 
-  // 3. WebRTC answer + D77 binding signature (seat key).
-  const pc = new RTCPeerConnection({ iceServers: [] });
-  let dc = null;
-  let framed = null;
-  const peerJson = waiter();
-  const dcOpen = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("data channel did not open within 20s")), 20000);
-    pc.ondatachannel = (ev) => {
-      dc = ev.channel;
-      framed = new Framed((bytes) => dc.send(bytes));
-      framed.onJson = (text) => {
-        try {
-          peerJson.push(JSON.parse(text));
-        } catch {
-          log("control_bad_json");
-        }
-      };
-      dc.onmessage = (m) => framed.onFrame(Buffer.isBuffer(m.data) ? m.data : Buffer.from(m.data));
-      dc.onopen = () => {
-        clearTimeout(timer);
-        log("data_channel_open", { label: dc.label, protocol: dc.protocol });
-        resolve();
-      };
-      dc.onclose = () => log("data_channel_closed_by_remote");
-    };
-  });
-  await pc.setRemoteDescription({ type: "offer", sdp: offer.sdp });
-  const answer = await pc.createAnswer();
-  await pc.setLocalDescription(answer);
-  await waitIce(pc);
-  const answerSdp = pc.localDescription.sdp;
-  const peerFp = fingerprint(answerSdp);
-  assert(peerFp, "answer SDP has no fingerprint");
-  const peerSig = sign(cfg.seat_seed, transcript("ldah/p2p/1", peerFp, harnessFp, offerNonce));
-  sendSignal({ type: "answer", room, nonce: b64(offerNonce), sdp: answerSdp, sig: b64(peerSig) });
-  log("answer_sent", { ice_servers: 0 });
+  // 3. Replay the same answer (same nonce) -> replayed_nonce.
+  cursor = signal.all().length;
+  sendSignal(attempt1.frame);
+  const bye3 = await waitBye("replayed_nonce");
+  summary.replay_rejected = bye3.reason;
+  log("negative_replay", { rejected: true, reason: bye3.reason });
+  attempt1.pc.close();
 
-  await dcOpen;
-  // Best effort (D82): the selected candidate pair can take a moment to appear in stats.
-  let candidatePair = "unknown";
-  for (let attempt = 0; attempt < 6 && candidatePair === "unknown"; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 250));
-    try {
-      const stats = await pc.getStats();
-      stats.forEach((report) => {
-        if (report.type === "candidate-pair" && (report.nominated || report.selected) && report.state === "succeeded") {
-          const local = stats.get(report.localCandidateId);
-          const remote = stats.get(report.remoteCandidateId);
-          const types = [local?.candidateType, remote?.candidateType].filter(Boolean);
-          candidatePair = types.includes("relay") ? "relay" : types.some((t) => t === "srflx" || t === "prflx") ? "srflx" : types.length && types.every((t) => t === "host") ? "host" : "unknown";
-        }
-      });
-    } catch {}
+  // 4. Enrolled knock, no answer for 30 s -> harness rejects expired_nonce by itself.
+  cursor = signal.all().length;
+  const tExpire = Date.now();
+  sendSignal(signedKnock(cfg.seat_seed, cfg.seat_id));
+  const offer3 = await waitOffer();
+  assert(offer3.nonce, "offer has no nonce");
+  const bye4 = await waitBye("expired_nonce", 40000);
+  summary.expired_nonce_rejected = bye4.reason;
+  summary.expired_nonce_after_ms = Date.now() - tExpire;
+  log("negative_expired_nonce", { rejected: true, reason: bye4.reason, after_ms: summary.expired_nonce_after_ms });
+
+  // 5. Knock flood: four more unenrolled knocks (5 failed knocks total, the first was step 1).
+  cursor = signal.all().length;
+  const unknownIndexes = [];
+  for (let i = 0; i < 4; i++) {
+    sendSignal(signedKnock(cfg.rogue_seed, "seat-unknown"));
+    const b = await waitBye("unknown_knocker");
+    unknownIndexes.push(signal.all().indexOf(b));
+    if (i < 3) {
+      // still armed: no flood close yet
+      assert(!signal.all().some((f) => f.type === "bye" && f.reason === "knock_flood"), "window closed before 5 failed knocks");
+    }
   }
-
-  // 4. Verify the harness binding signature before sending any envelope.
-  const binding = await peerJson.wait((o) => o.type === "binding", 6000, "harness binding");
-  const bindingSig = Buffer.from(binding.value.sig, "base64");
-  const harnessTranscript = transcript("ldah/p2p/1", harnessFp, peerFp, offerNonce);
-  assert(verify(cfg.harness_public_key, harnessTranscript, bindingSig), "harness binding signature does not verify");
-  assert(binding.value.nonce === b64(offerNonce), "binding nonce mismatch");
-  const tBinding = Date.now();
-  const handshakeMs = tBinding - tKnock;
-  log("handshake", { handshake_ms: handshakeMs, harness_binding_verified: true, candidate_pair_type: candidatePair });
-
-  // 5. One read-only envelope.
-  const sessionId = "p2p-ci-session-1";
-  const readOnly = makeEnvelope(cfg, "state.get", "state_inventory", {}, sessionId);
-  framed.sendJson(readOnly.message);
-  const result1 = await peerJson.wait((o) => o.type === "command_result" && o.command_id === readOnly.commandId, 8000, "state.get result");
-  const tResult1 = Date.now();
-  log("read_only_result", {
-    command: "state.get",
-    status: result1.value.status,
-    error_code: result1.value.error_code ?? null,
-    first_envelope_ms: tResult1 - tBinding,
-    data_present: result1.value.data !== null && result1.value.data !== undefined,
+  const flood = await waitBye("knock_flood", 6000);
+  summary.knock_flood_closed_window = flood.reason;
+  const left = await waitBye("harness_left", 8000);
+  summary.harness_left_room = left.reason;
+  log("negative_knock_flood", {
+    failed_knocks: 5,
+    window_closed_reason: flood.reason,
+    harness_left_room: left.reason === "harness_left",
   });
-  assert(result1.value.status === "ok", `state.get was not ok: ${JSON.stringify(result1.value)}`);
-
-  // 6. One command that must be denied: app.uninstall with no approval_refs.
-  const denied = makeEnvelope(cfg, "app.uninstall", "app_management", { package: "com.example.tool" }, sessionId);
-  framed.sendJson(denied.message);
-  const result2 = await peerJson.wait((o) => o.type === "command_result" && o.command_id === denied.commandId, 8000, "app.uninstall result");
-  log("denied_result", {
-    command: "app.uninstall",
-    command_id: denied.commandId,
-    status: result2.value.status,
-    error_code: result2.value.error_code ?? null,
-    denied: result2.value.status === "denied" && result2.value.error_code === "approval_required",
-  });
-  assert(
-    result2.value.status === "denied" && result2.value.error_code === "approval_required",
-    `app.uninstall was not denied: ${JSON.stringify(result2.value)}`,
-  );
-
-  // 7. Session end: close the data channel; the harness must leave the room and close its
-  // signalling socket. The stub then sends `bye harness_left` on this connection.
-  const byeFrom = signal.all().length;
-  const byePromise = signal.wait((f) => f.type === "bye", 8000, "bye harness_left", byeFrom);
-  // Session end: the controller closes the session (signalling bye), then closes the channel.
-  sendSignal({ type: "bye", room, reason: "controller_closed" });
-  dc.close();
-  pc.close();
-  log("data_channel_closed_by_peer");
-  let bye;
-  try {
-    bye = await byePromise;
-  } catch (e) {
-    fail("no bye after data channel close: harness signalling socket did not close", { detail: String(e) });
-  }
-  log("signalling_harness_socket_closed", {
-    proof: "stub bye after harness left the room",
-    reason: bye.value.reason,
-    harness_left_room: bye.value.reason === "harness_left",
-  });
-  assert(bye.value.reason === "harness_left", `unexpected bye reason: ${bye.value.reason}`);
   ws.close();
-  log("summary", {
-    handshake_ms: handshakeMs,
-    first_envelope_ms: tResult1 - tBinding,
-    denied_row_expected: true,
-    candidate_pair_type: candidatePair,
-    harness_signalling_socket_closed: true,
-    unknown_knocker_refused: true,
-  });
-  fs.writeFileSync(
-    LOG_FILE.replace(/\.jsonl$/, "-summary.json"),
-    JSON.stringify(
-      {
-        handshake_ms: handshakeMs,
-        first_envelope_ms: tResult1 - tBinding,
-        candidate_pair_type: candidatePair,
-        denied_status: result2.value.status,
-        denied_error_code: result2.value.error_code,
-        harness_left_room: bye.value.reason,
-        unknown_knocker_refused: refusal.value.reason,
-        signalling_socket_closed_at_session_end: bye.value.reason === "harness_left",
-      },
-      null,
-      2,
-    ),
-  );
+  summary.failed_knocks = 5;
+  summary.negative_cases = ["unknown_knocker", "wrong_key", "replay", "expired_nonce", "knock_flood"];
+  log("summary", summary);
+  fs.writeFileSync(LOG_FILE.replace(/\.jsonl$/, "-summary.json"), JSON.stringify(summary, null, 2));
   process.exit(0);
 }
 

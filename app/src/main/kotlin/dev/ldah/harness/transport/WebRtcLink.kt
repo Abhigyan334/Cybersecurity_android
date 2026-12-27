@@ -258,7 +258,10 @@ class WebRtcLink(
         val local = stats[pair.members["localCandidateId"] as? String]?.members?.get("candidateType") as? String
         val remote = stats[pair.members["remoteCandidateId"] as? String]?.members?.get("candidateType") as? String
         val derived = pairType(local, remote)
-        if (derived != "unknown") selectedPair = derived
+        if (derived != "unknown") {
+            selectedPair = derived
+            log("LDAH_P2P_CANDIDATE_PAIR type=$derived local_type=${local ?: "unknown"} remote_type=${remote ?: "unknown"}")
+        }
     }
 
     override fun close() {
@@ -285,12 +288,20 @@ class WebRtcLink(
         private const val GATHER_TIMEOUT_MS = 3_000L
         private const val STATS_TIMEOUT_MS = 1_500L
 
-        /** D82: selected candidate-pair type host / srflx / relay, best effort (unknown when unparsed). */
+        /**
+         * D82/D90 (Slice 18): selected candidate-pair type host / prflx / srflx / relay, best
+         * effort (unknown when unparsed). A peer-reflexive candidate (`prflx`) is reported as
+         * `prflx`: it means no STUN server was involved (the peer's NAT mapped an address that
+         * the peer then learned through connectivity checks). With `iceServers: []` a
+         * successful pair is `host` or `prflx`; `srflx` only appears when a STUN server is
+         * configured and reachable.
+         */
         fun pairType(local: String?, remote: String?): String {
             val types = listOfNotNull(local, remote)
             if (types.isEmpty()) return "unknown"
             if (types.any { it == "relay" }) return "relay"
-            if (types.any { it == "srflx" || it == "prflx" }) return "srflx"
+            if (types.any { it == "srflx" }) return "srflx"
+            if (types.any { it == "prflx" }) return "prflx"
             if (types.all { it == "host" }) return "host"
             return "unknown"
         }

@@ -3,11 +3,14 @@ package dev.ldah.harness.p2p
 import dev.ldah.harness.audit.JsonParser
 import dev.ldah.harness.audit.JsonValue
 import dev.ldah.harness.audit.Rfc8785
+import dev.ldah.harness.relay.Ed25519Pure
 import dev.ldah.harness.relay.EnvelopeCommands
 import dev.ldah.harness.relay.RelayAudit
 import dev.ldah.harness.relay.RelayBase64
+import dev.ldah.harness.seats.SeatKey
 import dev.ldah.harness.transport.FramedChannel
 import dev.ldah.harness.transport.MessagePort
+import dev.ldah.harness.transport.P2pArmProof
 import dev.ldah.harness.transport.RoomId
 import dev.ldah.harness.transport.SessionBinding
 import java.util.concurrent.atomic.AtomicBoolean
@@ -24,7 +27,7 @@ interface P2pLink {
     /** Applies the remote answer and blocks until the data channel is open (or throws [P2pLinkException]). */
     fun acceptAnswer(sdp: String, timeoutMs: Long): MessagePort
 
-    /** Selected candidate-pair type: host | srflx | relay | unknown (best effort). */
+    /** Selected candidate-pair type: host | prflx | srflx | relay | unknown (best effort). */
     fun candidatePairType(): String
 
     fun close()
@@ -33,29 +36,38 @@ interface P2pLink {
 class P2pLinkException(val code: String, message: String) : Exception(message)
 
 /**
- * D75-D80: one P2P session attempt over a signalling socket while the armed window is open.
+ * D75-D85 (Slice 17/18): one P2P session attempt over a signalling socket while the armed
+ * window is open.
  *
- * Ordering (D75/D77):
+ * Ordering:
  *  1. Controller knocks with a signature by the enrolled seat key over
  *     `ldah/p2p/1 | knock | room | nonce_c`. The harness verifies the knock BEFORE it generates
  *     any SDP; an unknown or unenrolled knocker is refused (`p2p_handshake_rejected`,
- *     `bye unkown_knocker`).
+ *     `bye unkown_knocker`). D85: a failed knock does NOT consume the arm; max 5 failed
+ *     knocks per window close the window early (`p2p_arm_closed` reason `knock_flood`).
  *  2. The harness generates a 32-byte single-use nonce (30 s TTL), creates the offer and
- *     sends `offer` {sdp, nonce}.
+ *     sends `offer` {sdp, nonce, harness_pub, harness_proof}. D84/D87: the room id comes from
+ *     the per-arm code and the seat public key (`ldah/p2p/room/v2`); `harness_proof` is an
+ *     HMAC over the harness identity key keyed by the arm code, so a party that only knows
+ *     the room id (the signalling service) cannot impersonate the harness.
  *  3. The controller answers and signs, with the seat key,
  *     `Ed25519(protocol_id || peer_dtls_fingerprint || harness_dtls_fingerprint || nonce)`.
  *     The harness verifies it against the enrolled seat key BEFORE any envelope. A mismatch,
  *     a replay, an expired nonce or a stale fingerprint rejects the handshake, closes the
  *     channel and writes `p2p_handshake_rejected`.
- *  4. The harness signs `Ed25519(protocol_id || harness_fp || peer_fp || nonce)` and sends it
- *     as the first control frame (`kind 0x01`, `{"type":"binding",...}`) on the data channel;
- *     the controller verifies it before sending envelopes.
+ *  4. A successful bind consumes the arm (D85). The harness signs
+ *     `Ed25519(protocol_id || harness_fp || peer_fp || nonce)` and sends it as the first
+ *     control frame (`kind 0x01`, `{"type":"binding",...,"device_id":...,"campaign_id":...,
+ *     "seat_id":...}`) on the data channel; the controller verifies it before sending envelopes.
  *  5. Framed envelopes go to the shared [EnvelopeCommands] handler (seat/approval checks, scope
  *     gate, ledger) with transport `p2p`.
+ *  6. D83: session end leaves the room, closes the signalling socket, takes the indicator
+ *     down and closes the armed window (`p2p_arm_closed` reason `session_ended`). No rejoin;
+ *     a new session needs a new window and a new arm code.
  */
 class P2pSession(
     private val seatId: String,
-    private val seatSecret: ByteArray,
+    private val armCodeBytes: ByteArray,
     private val seatPublicKey: ByteArray,
     private val harnessIdentitySeed: ByteArray,
     private val newLink: () -> P2pLink,
@@ -63,12 +75,15 @@ class P2pSession(
     private val window: ArmedWindow,
     private val handler: EnvelopeCommands,
     private val audit: RelayAudit,
+    private val deviceId: String = "",
+    private val campaignId: String = "",
     private val iceTimeoutMs: Long = DEFAULT_ICE_TIMEOUT_MS,
     private val nonceGenerator: () -> ByteArray = {
         ByteArray(SessionBinding.NONCE_BYTES).also { java.security.SecureRandom().nextBytes(it) }
     },
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val onSink: (dev.ldah.harness.transport.EnvelopeSink?) -> Unit = {},
+    private val onIndicatorState: (String, String?) -> Unit = { _, _ -> },
     private val log: (String) -> Unit = {},
 ) {
     private enum class State { WAITING, OFFERED, ACTIVE }
@@ -82,6 +97,13 @@ class P2pSession(
     @Volatile
     private var left = false
 
+    /** True once this side started closing (session end / knock flood): later Closed events are ours. */
+    @Volatile
+    private var closingLocally = false
+
+    @Volatile
+    private var failedKnocks = 0
+
     private var link: P2pLink? = null
     private var port: MessagePort? = null
     private var framed: FramedChannel? = null
@@ -90,8 +112,9 @@ class P2pSession(
     private var localFp: String? = null
     private var lastNonceB64: String = ""
 
-    val roomId: String = RoomId.derive(seatSecret)
+    val roomId: String = RoomId.derive(armCodeBytes, seatPublicKey)
     val sessionOpen: Boolean get() = state == State.ACTIVE
+    val harnessPublicKey: ByteArray = Ed25519Pure.publicKeyFromSeed(harnessIdentitySeed)
 
     /** Requests the loop to stop (used by an explicit disarm). The armed window is not closed here. */
     fun stop(reason: String) {
@@ -99,15 +122,15 @@ class P2pSession(
     }
 
     /**
-     * Runs until the peer ends the session (data channel closed or signalling bye) or the armed
-     * window closes/expires. At session end the harness leaves the room and closes the socket (D79).
+     * Runs until the peer ends the session, the armed window closes/expires, or the knock
+     * flood cap is hit. At session end the harness leaves the room and closes the socket (D79).
      */
     fun run() {
         try {
             while (!stopped.get() && !left) {
                 if (window.checkExpiry(sessionWasOpen = state == State.ACTIVE)) {
-                    log("LDAH_P2P_ARM_CLOSED reason=${ArmedWindow.REASON_WINDOW_EXPIRED}")
-                    if (state == State.ACTIVE) endSession("window_closed", peerInitiated = true)
+                    if (state == State.ACTIVE) endSession("window_closed", peerInitiated = true, armAlreadyClosed = true)
+                    onIndicatorState("DOWN", null)
                     left = true
                     break
                 }
@@ -118,12 +141,25 @@ class P2pSession(
                         }
                     }
                     is SignallingEvent.Closed -> {
+                        if (closingLocally) {
+                            // Our own close (session end / knock flood) was already handled.
+                            left = true
+                            break
+                        }
                         log("LDAH_P2P_SIGNAL_CLOSED by=signalling")
-                        if (state == State.ACTIVE) endSession("device_disconnected", peerInitiated = true)
+                        if (state == State.ACTIVE) {
+                            endSession("device_disconnected", peerInitiated = true)
+                        } else {
+                            window.close(REASON_SIGNALLING_CLOSED, sessionWasOpen = false)
+                            onIndicatorState("DOWN", null)
+                        }
                         left = true
                         break
                     }
-                    is SignallingEvent.Text -> handleFrame(event.text)
+                    is SignallingEvent.Text -> {
+                        handleFrame(event.text)
+                        if (left) break
+                    }
                 }
             }
         } finally {
@@ -166,14 +202,26 @@ class P2pSession(
         val verified = seat == seatId && transcript != null && sig != null &&
             SessionBinding.verify(seatPublicKey, transcript, sig)
         if (!verified) {
-            // D75: unknown or unenrolled knocker -> refused before any SDP is generated.
+            // D75/D85: a knock that fails identity verification is refused and does not consume the arm.
+            failedKnocks += 1
             audit.p2pHandshakeRejected(
                 reason = "unknown_knocker",
                 detail = "knock signature does not verify against the enrolled seat key",
                 seatId = seat,
             )
-            log("LDAH_P2P_HANDSHAKE_REJECTED reason=unknown_knocker seat_known=${seat == seatId}")
+            log(
+                "LDAH_P2P_HANDSHAKE_REJECTED reason=unknown_knocker seat_known=${seat == seatId} " +
+                    "failed_knocks=$failedKnocks max=${ArmedWindow.MAX_FAILED_KNOCKS}",
+            )
             sendBye("unknown_knocker")
+            if (failedKnocks >= ArmedWindow.MAX_FAILED_KNOCKS) closeForKnockFlood()
+            return
+        }
+        if (state == State.ACTIVE || window.isConsumed) {
+            // D85: a successful bind consumes the arm; any further knock is refused.
+            audit.p2pHandshakeRejected("arm_consumed", "the arm code was already consumed by a session", seatId = seat)
+            log("LDAH_P2P_HANDSHAKE_REJECTED reason=arm_consumed")
+            sendBye("arm_consumed")
             return
         }
         if (state != State.WAITING) {
@@ -203,6 +251,7 @@ class P2pSession(
         nonceIssuedAt = clock()
         localFp = fp
         state = State.OFFERED
+        val proof = P2pArmProof.compute(armCodeBytes, harnessPublicKey, roomId)
         sendJson(
             linkedMapOf(
                 "type" to JsonValue.Str("offer"),
@@ -210,9 +259,26 @@ class P2pSession(
                 "sdp" to JsonValue.Str(sdp),
                 "nonce" to JsonValue.Str(RelayBase64.encode(n)),
                 "protocol" to JsonValue.Str(SessionBinding.PROTOCOL_ID),
+                "harness_pub" to JsonValue.Str(RelayBase64.encode(harnessPublicKey)),
+                "harness_proof" to JsonValue.Str(RelayBase64.encode(proof)),
             ),
         )
         log("LDAH_P2P_OFFER_SENT local_fp=${fp.take(12)} nonce_ttl_ms=${SessionBinding.NONCE_TTL_MS}")
+    }
+
+    /** D85: max failed knocks reached; close the window early and leave the room. */
+    private fun closeForKnockFlood() {
+        closingLocally = true
+        sendBye(ArmedWindow.REASON_KNOCK_FLOOD)
+        if (window.close(ArmedWindow.REASON_KNOCK_FLOOD, sessionWasOpen = false)) {
+            log("LDAH_P2P_KNOCK_FLOOD failed_knocks=$failedKnocks window_closed=true")
+        }
+        onIndicatorState("DOWN", null)
+        closeLink()
+        resetOffer()
+        signalling.close(ArmedWindow.REASON_KNOCK_FLOOD)
+        log("LDAH_P2P_SIGNAL_CLOSED reason=${ArmedWindow.REASON_KNOCK_FLOOD}")
+        left = true
     }
 
     private fun onAnswer(obj: JsonValue.Obj) {
@@ -226,7 +292,7 @@ class P2pSession(
             return
         }
         if (current != State.OFFERED) {
-            rejectHandshake("session_active", "a session is already active", closeActive = false)
+            rejectHandshake("arm_consumed", "the arm code was already consumed by a session", closeActive = false)
             return
         }
         val n = nonce ?: run {
@@ -271,6 +337,12 @@ class P2pSession(
             rejectOffer(if (t is P2pLinkException) t.code else "ice_failed", t.message ?: t.javaClass.simpleName)
             return
         }
+        // D85: a successful bind consumes the arm. Any further knock is refused (arm_consumed).
+        if (!window.consume()) {
+            runCatching { l.close() }
+            rejectOffer("arm_consumed", "the arm code was already consumed")
+            return
+        }
         lastNonceB64 = expected
         val ch = FramedChannel(
             port = opened,
@@ -286,6 +358,7 @@ class P2pSession(
         val pairType = runCatching { l.candidatePairType() }.getOrDefault("unknown")
         audit.p2pSessionEstablished(pairType, seatId)
         log("LDAH_P2P_SESSION_ESTABLISHED candidate_pair=$pairType")
+        onIndicatorState("ACTIVE", SeatKey.fingerprint(seatPublicKey))
         val harnessSig = SessionBinding.sign(
             harnessIdentitySeed,
             SessionBinding.transcript(SessionBinding.PROTOCOL_ID, ownFp, peerFp, n),
@@ -298,6 +371,9 @@ class P2pSession(
                         "sig" to JsonValue.Str(RelayBase64.encode(harnessSig)),
                         "nonce" to JsonValue.Str(expected),
                         "transport" to JsonValue.Str("p2p"),
+                        "device_id" to JsonValue.Str(deviceId),
+                        "campaign_id" to JsonValue.Str(campaignId),
+                        "seat_id" to JsonValue.Str(seatId),
                     ),
                 ),
             ),
@@ -375,23 +451,31 @@ class P2pSession(
         runCatching { l?.close() }
     }
 
-    private fun endSession(reason: String, peerInitiated: Boolean) {
+    /** D83: session end -> leave the room, close the socket, take the indicator down, close the window. */
+    private fun endSession(reason: String, peerInitiated: Boolean, armAlreadyClosed: Boolean = false) {
         if (state != State.ACTIVE) return
+        closingLocally = true
         state = State.WAITING
         val ch = framed
         framed = null
         val p = port
         port = null
         runCatching { onSink(null) }
-        runCatching { ch }
         runCatching { p?.close() }
         handler.endActiveSessionsLocally(reason)
         runCatching { audit.p2pSessionEnded(reason) }
         log("LDAH_P2P_SESSION_ENDED reason=$reason")
         if (!peerInitiated) sendBye(reason)
+        closeLink()
+        // D83: close the armed window before the signalling socket so a concurrent signal
+        // Closed event cannot close it with another reason.
+        if (!armAlreadyClosed) {
+            if (window.close(ArmedWindow.REASON_SESSION_ENDED, sessionWasOpen = true)) {
+                onIndicatorState("DOWN", null)
+            }
+        }
         signalling.close(reason)
         log("LDAH_P2P_SIGNAL_CLOSED reason=$reason")
-        closeLink()
     }
 
     private fun sendBye(reason: String) {
@@ -413,5 +497,6 @@ class P2pSession(
     companion object {
         const val DEFAULT_ICE_TIMEOUT_MS = 15_000L
         private const val POLL_MS = 200L
+        private const val REASON_SIGNALLING_CLOSED = "signalling_closed"
     }
 }

@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputFilter
 import android.text.InputType
 import android.util.Log
@@ -13,16 +15,29 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import dev.ldah.harness.HarnessGuardrails
 import dev.ldah.harness.campaign.ReleaseRuntime
 import dev.ldah.harness.campaign.ReleaseVerdict
+import dev.ldah.harness.p2p.P2pArmResult
+import dev.ldah.harness.p2p.P2pRuntime
+import dev.ldah.harness.relay.RelayAudit
+import dev.ldah.harness.seats.SeatEnrollment
+import dev.ldah.harness.seats.SeatStore
 
 /**
  * Harness Settings screen (D22: reachable in every state). Shows the current enrollment and
- * campaign state. D68 B: "Enter release code" - a person at the phone types the 6-digit code
- * shown to the approvers; the harness verifies it against the signed release challenge
- * (hash + expiry) and, on success, runs the release effect set.
+ * campaign state.
+ *
+ * - D68 B: "Enter release code" - a person at the phone types the 6-digit code; the harness
+ *   verifies it against the signed release challenge. Stays reachable while a P2P window is
+ *   armed (the indicator overlay is not touchable and not focusable, D83).
+ * - D86 (Slice 18): P2P signalling URL (operator-editable, validated, no default) and the P2P
+ *   armed window (arm / disarm, shows the per-arm code once while ARMED).
+ * - D87 (Slice 18): local seat enrollment without a relay. The operator pastes the browser
+ *   public key (base32 + checksum); add/remove go through the existing two-approval mechanism
+ *   (two distinct approver ids, the requester cannot approve).
  */
 class SettingsActivity : Activity() {
     private lateinit var status: TextView
@@ -30,9 +45,38 @@ class SettingsActivity : Activity() {
     private lateinit var submit: Button
     private lateinit var result: TextView
 
+    private lateinit var urlInput: EditText
+    private lateinit var urlSave: Button
+    private lateinit var urlResult: TextView
+
+    private lateinit var armSecondsInput: EditText
+    private lateinit var armSeatInput: EditText
+    private lateinit var armButton: Button
+    private lateinit var disarmButton: Button
+    private lateinit var armResult: TextView
+    private lateinit var armCodeView: TextView
+
+    private lateinit var seatKeyInput: EditText
+    private lateinit var seatAddButton: Button
+    private lateinit var seatRemoveInput: EditText
+    private lateinit var seatRemoveButton: Button
+    private lateinit var approverInput: EditText
+    private lateinit var approveButton: Button
+    private lateinit var denyButton: Button
+    private lateinit var pendingView: TextView
+    private lateinit var seatResult: TextView
+    private lateinit var seatList: TextView
+
+    private val main = Handler(Looper.getMainLooper())
+    private val ticker = object : Runnable {
+        override fun run() {
+            refreshArmState()
+            main.postDelayed(this, 500L)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // D37: request POST_NOTIFICATIONS at runtime. The FGS notification is the session indicator.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -49,6 +93,27 @@ class SettingsActivity : Activity() {
             gravity = Gravity.TOP or Gravity.START
             setPadding(dp(20), dp(24), dp(20), dp(20))
         }
+        fun label(text: String, size: Float = 16f): TextView = TextView(this).apply {
+            this.text = text
+            textSize = size
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        fun field(desc: String, hint: String, inputType: Int = InputType.TYPE_CLASS_TEXT): EditText =
+            EditText(this).apply {
+                this.hint = hint
+                this.inputType = inputType
+                contentDescription = desc
+                textSize = 15f
+                isFocusable = true
+                isFocusableInTouchMode = true
+            }
+        fun button(desc: String, text: String, onClick: () -> Unit): Button = Button(this).apply {
+            this.text = text
+            contentDescription = desc
+            textSize = 14f
+            setOnClickListener { onClick() }
+        }
+
         val title = TextView(this).apply {
             text = "LDAH Settings"
             textSize = 20f
@@ -56,48 +121,276 @@ class SettingsActivity : Activity() {
         status = TextView(this).apply {
             text = "enrollment: ${guard.deviceClass.name} · campaign: ${controller.phase.wire}"
             textSize = 14f
-            setPadding(0, dp(10), 0, dp(14))
+            setPadding(0, dp(6), 0, dp(8))
         }
-        val releaseLabel = TextView(this).apply {
-            text = "Enter release code"
-            textSize = 16f
-            setPadding(0, dp(4), 0, dp(6))
-        }
-        codeInput = EditText(this).apply {
-            hint = "6-digit release code"
-            inputType = InputType.TYPE_CLASS_NUMBER
+
+        // ---- D68 B: release code (top of the screen, unchanged) ----
+        val releaseLabel = label("Enter release code")
+        codeInput = field("release_code_input", "6-digit release code", InputType.TYPE_CLASS_NUMBER).apply {
             filters = arrayOf(InputFilter.LengthFilter(6))
-            contentDescription = "release_code_input"
             textSize = 18f
-            isFocusable = true
-            isFocusableInTouchMode = true
         }
-        submit = Button(this).apply {
-            text = "Submit code"
-            contentDescription = "release_code_submit"
-            textSize = 16f
-            setOnClickListener { onSubmit() }
-        }
+        submit = button("release_code_submit", "Submit code") { onSubmit() }
         result = TextView(this).apply {
             text = "RESULT=idle"
             contentDescription = "release_result"
             textSize = 14f
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(6), 0, 0)
         }
+
+        // ---- D86: P2P signalling URL ----
+        val p2pLabel = label("P2P signalling (Slice 18)", 18f)
+        val urlLabel = label("Signalling URL (wss://host[:port][/path], or ws://127.0.0.1 for local tests)", 13f)
+        urlInput = field("p2p_signalling_url_input", "wss://signal.example/signal")
+        urlSave = button("p2p_signalling_url_save", "Save signalling URL") { onSaveUrl() }
+        urlResult = TextView(this).apply {
+            text = "RESULT=idle"
+            contentDescription = "p2p_signalling_url_result"
+            textSize = 13f
+        }
+
+        // ---- D83/D84: armed window ----
+        val armLabel = label("P2P armed window (ends with the session; max 5 minutes)", 13f)
+        armSecondsInput = field("p2p_arm_seconds_input", "window seconds (default 60)", InputType.TYPE_CLASS_NUMBER).apply {
+            filters = arrayOf(InputFilter.LengthFilter(3))
+            setText("60")
+        }
+        armSeatInput = field("p2p_arm_seat_input", "seat id (only when several seats are enrolled)")
+        armButton = button("p2p_arm_button", "Arm P2P window") { onArm() }
+        disarmButton = button("p2p_disarm_button", "Disarm") { P2pRuntime.disarm(applicationContext); refreshArmState() }
+        armResult = TextView(this).apply {
+            text = "RESULT=idle"
+            contentDescription = "p2p_arm_result"
+            textSize = 13f
+        }
+        armCodeView = TextView(this).apply {
+            text = ""
+            contentDescription = "arm_code_text"
+            textSize = 18f
+            setPadding(0, dp(4), 0, 0)
+        }
+
+        // ---- D87: local seat enrollment (two approvals) ----
+        val seatsLabel = label("Seats (P2P, enrolled locally with two approvals)", 18f)
+        val seatKeyLabel = label("Browser seat public key (base32 + 4-character checksum)", 13f)
+        seatKeyInput = field("seat_key_input", "52 base32 chars + 4-char checksum")
+        seatAddButton = button("seat_add_request", "Request seat enrollment") { onRequestAdd() }
+        val seatRemoveLabel = label("Remove a seat (same two approvals)", 13f)
+        seatRemoveInput = field("seat_remove_input", "seat id")
+        seatRemoveButton = button("seat_remove_request", "Request seat removal") { onRequestRemove() }
+        val approverLabel = label("Pending approval: enter an approver id and decide (two distinct approvers)", 13f)
+        approverInput = field("approver_id_input", "approver id")
+        approveButton = button("seat_approve_button", "Approve") { onDecide(grant = true) }
+        denyButton = button("seat_deny_button", "Deny") { onDecide(grant = false) }
+        pendingView = TextView(this).apply {
+            text = "PENDING=none"
+            contentDescription = "seat_pending"
+            textSize = 13f
+        }
+        seatResult = TextView(this).apply {
+            text = "RESULT=idle"
+            contentDescription = "seat_result"
+            textSize = 13f
+        }
+        seatList = TextView(this).apply {
+            text = "SEATS=none"
+            contentDescription = "seat_list"
+            textSize = 13f
+        }
+
         layout.addView(title)
         layout.addView(status)
         layout.addView(releaseLabel)
-        layout.addView(
-            codeInput,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ),
-        )
+        layout.addView(codeInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         layout.addView(submit)
         layout.addView(result)
-        setContentView(layout)
+        layout.addView(p2pLabel)
+        layout.addView(urlLabel)
+        layout.addView(urlInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        layout.addView(urlSave)
+        layout.addView(urlResult)
+        layout.addView(armLabel)
+        layout.addView(armSecondsInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        layout.addView(armSeatInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        layout.addView(armButton)
+        layout.addView(disarmButton)
+        layout.addView(armResult)
+        layout.addView(armCodeView)
+        layout.addView(seatsLabel)
+        layout.addView(seatKeyLabel)
+        layout.addView(seatKeyInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        layout.addView(seatAddButton)
+        layout.addView(seatRemoveLabel)
+        layout.addView(seatRemoveInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        layout.addView(seatRemoveButton)
+        layout.addView(approverLabel)
+        layout.addView(approverInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        layout.addView(approveButton)
+        layout.addView(denyButton)
+        layout.addView(pendingView)
+        layout.addView(seatResult)
+        layout.addView(seatList)
+
+        val scroll = ScrollView(this).apply {
+            addView(layout)
+            isFillViewport = true
+        }
+        setContentView(scroll)
+
+        urlInput.setText(HarnessSettingsStore.load(applicationContext).signallingUrl.orEmpty())
+        refreshSeats()
+        if (intent?.getStringExtra("section") == "p2p") {
+            scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+        }
         codeInput.requestFocus()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        main.post(ticker)
+    }
+
+    override fun onPause() {
+        main.removeCallbacks(ticker)
+        super.onPause()
+    }
+
+    private fun refreshArmState() {
+        val state = P2pRuntime.state
+        val code = P2pRuntime.armCodeDisplay
+        armCodeView.text = when {
+            state == "ARMED" && code != null -> code
+            state == "ACTIVE" -> "ARMED WINDOW ACTIVE: seat ${P2pRuntime.seatId ?: ""}"
+            else -> ""
+        }
+        if (state == "OFF" && armResult.text.startsWith("RESULT=armed")) {
+            armResult.text = "RESULT=window closed"
+            refreshSeats()
+        }
+    }
+
+    private fun refreshSeats() {
+        val seats = SeatStore(SeatStore.file(applicationContext)).load()
+        seatList.text = if (seats.isEmpty()) "SEATS=none" else
+            "SEATS=" + seats.joinToString("; ") { "${it.seatId}:${it.status}:${it.checksum}" }
+        val enrollment = SeatEnrollment(
+            store = SeatStore(SeatStore.file(applicationContext)),
+            pendingFile = SeatStore.pendingFile(applicationContext),
+            audit = androidxAudit(),
+        )
+        val pending = enrollment.loadPending()
+        pendingView.text = if (pending == null) "PENDING=none" else
+            "PENDING=${pending.action} seat=${pending.seatId} approvals=${pending.approvers.size}/2 id=${pending.approvalId}"
+    }
+
+    private fun androidxAudit(): RelayAudit {
+        val guard = HarnessGuardrails.init(applicationContext)
+        return RelayAudit(guard.ledger, null, guard.campaignId, guard.hostName)
+    }
+
+    private fun enrollment(): SeatEnrollment = SeatEnrollment(
+        store = SeatStore(SeatStore.file(applicationContext)),
+        pendingFile = SeatStore.pendingFile(applicationContext),
+        audit = androidxAudit(),
+    )
+
+    private fun onSaveUrl() {
+        val raw = urlInput.text.toString()
+        when (val check = SignallingUrl.validate(raw)) {
+            is SignallingUrlCheck.Empty -> {
+                HarnessSettingsStore(HarnessSettingsStore.file(applicationContext)).save(HarnessSettings(null))
+                urlInput.setText("")
+                urlResult.text = "RESULT=cleared"
+            }
+            is SignallingUrlCheck.Invalid -> {
+                urlResult.text = "RESULT=refused:${check.code}"
+                Log.i(TAG, "LDAH_P2P_URL_REJECTED reason=${check.code}")
+            }
+            is SignallingUrlCheck.Valid -> {
+                HarnessSettingsStore(HarnessSettingsStore.file(applicationContext)).save(HarnessSettings(check.url))
+                urlInput.setText(check.url)
+                urlResult.text = "RESULT=saved"
+                Log.i(TAG, "LDAH_P2P_URL_SAVED scheme=${check.url.substringBefore("://")}")
+            }
+        }
+    }
+
+    private fun onArm() {
+        val seconds = armSecondsInput.text.toString().trim().toIntOrNull()
+        val ms = when {
+            seconds == null -> P2pRuntime.DEFAULT_ARM_MS
+            seconds < 5 -> 5_000L
+            seconds > 300 -> 300_000L
+            else -> seconds * 1000L
+        }
+        val seatId = armSeatInput.text.toString().trim().takeIf { it.isNotEmpty() }
+        armResult.text = "RESULT=arming"
+        Thread({
+            val outcome = runCatching { P2pRuntime.arm(applicationContext, ms, seatId) }.getOrNull()
+            runOnUiThread {
+                armResult.text = when (outcome) {
+                    is P2pArmResult.Armed -> "RESULT=armed seat=${outcome.seatId}"
+                    is P2pArmResult.Refused -> "RESULT=refused:${outcome.code} ${outcome.message}"
+                    null -> "RESULT=refused:arm_failed"
+                }
+                refreshArmState()
+            }
+        }, "ldah-p2p-arm").start()
+    }
+
+    private fun onRequestAdd() {
+        val key = seatKeyInput.text.toString()
+        seatResult.text = "RESULT=pending"
+        Thread({
+            val outcome = runCatching { enrollment().requestAdd(key) }.getOrNull()
+            runOnUiThread {
+                seatResult.text = when (outcome) {
+                    is SeatEnrollment.RequestResult.Pending ->
+                        "RESULT=approval_requested id=${outcome.pending.approvalId} seat=${outcome.pending.seatId} checksum=${outcome.pending.keyChecksum}"
+                    is SeatEnrollment.RequestResult.Rejected ->
+                        "RESULT=refused:${outcome.code} ${outcome.message}"
+                    null -> "RESULT=refused:request_failed"
+                }
+                refreshSeats()
+            }
+        }, "ldah-seat-request").start()
+    }
+
+    private fun onRequestRemove() {
+        val seatId = seatRemoveInput.text.toString()
+        seatResult.text = "RESULT=pending"
+        Thread({
+            val outcome = runCatching { enrollment().requestRemove(seatId) }.getOrNull()
+            runOnUiThread {
+                seatResult.text = when (outcome) {
+                    is SeatEnrollment.RequestResult.Pending ->
+                        "RESULT=approval_requested id=${outcome.pending.approvalId} seat=${outcome.pending.seatId}"
+                    is SeatEnrollment.RequestResult.Rejected ->
+                        "RESULT=refused:${outcome.code} ${outcome.message}"
+                    null -> "RESULT=refused:request_failed"
+                }
+                refreshSeats()
+            }
+        }, "ldah-seat-remove").start()
+    }
+
+    private fun onDecide(grant: Boolean) {
+        val approver = approverInput.text.toString()
+        seatResult.text = "RESULT=pending"
+        Thread({
+            val outcome = runCatching { enrollment().decide(approver, grant) }.getOrNull()
+            runOnUiThread {
+                seatResult.text = when (outcome) {
+                    is SeatEnrollment.DecideResult.AwaitingSecond -> "RESULT=approved_1_of_2 by=${outcome.approverId}"
+                    is SeatEnrollment.DecideResult.Enrolled -> "RESULT=seat_enrolled seat=${outcome.seatId}"
+                    is SeatEnrollment.DecideResult.Revoked -> "RESULT=seat_revoked seat=${outcome.seatId}"
+                    is SeatEnrollment.DecideResult.Denied -> "RESULT=denied by=${outcome.approverId}"
+                    is SeatEnrollment.DecideResult.Rejected -> "RESULT=refused:${outcome.code} ${outcome.message}"
+                    null -> "RESULT=refused:decision_failed"
+                }
+                refreshSeats()
+            }
+        }, "ldah-seat-decide").start()
     }
 
     private fun onSubmit() {

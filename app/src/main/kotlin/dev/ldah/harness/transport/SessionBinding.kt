@@ -6,22 +6,53 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * D75: room id = base32(HKDF-SHA256(seat_secret, "ldah/p2p/room/v1", 16 bytes)).
+ * D84 (Slice 18): room id = base32(HKDF-SHA256(arm_code_bytes || seat_pubkey, "ldah/p2p/room/v2", 16)).
+ * The per-arm code replaces the long-lived seat secret (Slice 17 used `ldah/p2p/room/v1`).
  * The room id carries no seat id, device name, lab name or site identifier.
  */
 object RoomId {
-    const val INFO = "ldah/p2p/room/v1"
+    const val INFO = "ldah/p2p/room/v2"
     const val BYTES = 16
+    const val ARM_BYTES = 8
+    const val SEAT_KEY_BYTES = 32
 
-    fun derive(seatSecret: ByteArray): String {
-        require(seatSecret.isNotEmpty()) { "seat secret must not be empty" }
+    fun derive(armCodeBytes: ByteArray, seatPublicKey: ByteArray): String {
+        require(armCodeBytes.size == ARM_BYTES) { "arm code must be $ARM_BYTES bytes" }
+        require(seatPublicKey.size == SEAT_KEY_BYTES) { "seat public key must be $SEAT_KEY_BYTES bytes" }
         val okm = HkdfSha256.derive(
-            ikm = seatSecret,
+            ikm = armCodeBytes + seatPublicKey,
             salt = ByteArray(0),
             info = INFO.toByteArray(Charsets.UTF_8),
             length = BYTES,
         )
         return Base32Lower.encode(okm)
+    }
+}
+
+/**
+ * D87/D84 (Slice 18): proof that the party that answered in a room knows the arm code.
+ * The signalling service only sees the room id; a party that joins the room without the
+ * arm code (for example a hostile signalling service) cannot compute this HMAC. The
+ * controller verifies it on the `offer` frame before it trusts the harness identity key
+ * that signs the D77 session binding.
+ *
+ *     proof = HMAC-SHA256(key = arm_code_bytes, "ldah/p2p/harness/v1" || harness_pubkey || room_id)
+ */
+object P2pArmProof {
+    const val PREFIX = "ldah/p2p/harness/v1"
+
+    fun compute(armCodeBytes: ByteArray, harnessPublicKey: ByteArray, roomId: String): ByteArray {
+        require(armCodeBytes.size == RoomId.ARM_BYTES) { "arm code must be ${RoomId.ARM_BYTES} bytes" }
+        require(harnessPublicKey.size == RoomId.SEAT_KEY_BYTES) { "harness public key must be 32 bytes" }
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(armCodeBytes, "HmacSHA256"))
+        val data = PREFIX.toByteArray(Charsets.UTF_8) + harnessPublicKey + roomId.toByteArray(Charsets.US_ASCII)
+        return mac.doFinal(data)
+    }
+
+    fun verify(armCodeBytes: ByteArray, harnessPublicKey: ByteArray, roomId: String, proof: ByteArray): Boolean {
+        if (proof.isEmpty()) return false
+        return java.security.MessageDigest.isEqual(compute(armCodeBytes, harnessPublicKey, roomId), proof)
     }
 }
 

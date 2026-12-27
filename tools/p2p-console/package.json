@@ -1,0 +1,11 @@
+{
+  "name": "ldah-p2p-console",
+  "version": "1.0.0",
+  "private": true,
+  "description": "D89 (Slice 18): Playwright driver for the static LDAH console page (CI only).",
+  "type": "module",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

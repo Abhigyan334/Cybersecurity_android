@@ -910,6 +910,144 @@ draft 14 add the `transport` field and four event types, and are tagged `v0.14-c
   the refusal `bye` as the session-end `bye`); no harness logic changed after the first
   on-device run.
 
+## Slice 18 contracts (D83-D90), tag `v0.15-contracts`
+
+### D83 armed window ends with the session
+
+- A session end leaves the room, closes the signalling socket, takes the indicator down and
+  closes the armed window: `p2p_arm_closed` with `after_state.reason = "session_ended"`
+  (previously the window outlived the session until `window_expired`). A new session needs
+  a new window and a new arm code: there is no re-arm, no rejoin and no renewal.
+- Indicator states: `ARMED` (no controller bound; shows the arm code) and `ACTIVE` (bound
+  to the controller seat; shows the seat fingerprint `fp`). Up for the whole window, bound
+  to the initiator (`indicator_location = controller`), non-touchable and non-focusable so
+  the release-code field stays reachable while armed.
+
+### D84 per-arm code
+
+- 60 bits from `SecureRandom`, base32 lowercase, 12 characters shown `XXXX-XXXX-XXXX`.
+  Raw bytes: 8 bytes, top 60 bits, low nibble of byte 7 zero. Every 12-character base32
+  string is a canonical code (12 x 5 = 60 bits).
+- Life of the window, single use (D85 consumes it on a successful bind). Never logged,
+  never in an audit row, never written to disk and never in an artifact; the CI redaction
+  check scans artifacts, ledger, logcat, signal log, repo sources and the APK.
+- Room id v2: `base32(HKDF-SHA256(arm_code_bytes || seat_pubkey, "ldah/p2p/room/v2", 16))`.
+  Room id v1 (`ldah/p2p/room/v1`, seat secret) is removed.
+- Offer frame adds `harness_pub` and `harness_proof = HMAC-SHA256(arm_code_bytes,
+  "ldah/p2p/harness/v1" || harness_pub || room_id)`; the controller verifies the proof
+  before it trusts the harness identity key that signs the session binding.
+- Fixed vector: arm bytes `123456789abcdef0` + seat pubkey `00..1f` -> arm code
+  `ci2fm6e2xtpp` (`CI2F-M6E2-XTPP`), room `v6zibekypqsb3qq4lo24fgyj7a`, harness proof
+  (harness pub 32 x `0xaa`) `d57536d2504c4f90cbe5e6b799234ee091969b3409cac2e9dada76a9f3f976c6`.
+
+### D85 failed knocks, arm consumption, knock flood
+
+- A knock that fails identity verification is refused and audited
+  `p2p_handshake_rejected` (`unknown_knocker`), generates no SDP, and does not consume the
+  arm.
+- Max 5 failed knocks per window: the 5th closes the window early, audits `p2p_arm_closed`
+  with `reason = "knock_flood"` (`session_was_open = false`), sends `bye knock_flood`, takes
+  the indicator down and closes the signalling socket.
+- A successful bind consumes the arm (`ArmedWindow.consume()`); any further knockdown is
+  refused and audited `p2p_handshake_rejected` (`arm_consumed`) without disturbing the
+  active session.
+
+### D86 normal path, developer-options gate, signalling URL
+
+- P2P leaves debug-only. The normal path is Settings -> `P2pRuntime.arm`: real
+  `HarnessSessionService` specialUse foreground service, real system-overlay indicator
+  (`P2pIndicatorOverlay`, `TYPE_APPLICATION_OVERLAY`, not touchable, not focusable).
+- `P2pDebugActivity` and the debug config store are demoted to a developer-options gate
+  (`files/devoptions/options.json` `{"enabled":true}`, debuggable builds only), the same
+  pattern as `--test-hooks`. The p2p-control job uses the normal path only.
+- Signalling URL: operator-editable in Settings (`files/settings/settings.json`,
+  `signalling_url`), validated (`wss://host[:port][/path]`, or `ws://127.0.0.1[:port][/path]`
+  only; no userinfo, query or fragment), no default. Empty or invalid URL refuses arming
+  with an on-device message (fail closed). Signalling token is not part of the normal path.
+
+### D87 browser seat key, local seat enrollment
+
+- The static console page generates an Ed25519 keypair, stores the seed in IndexedDB, shows
+  the public key as 52 base32 characters + `-` + 4-character checksum (first 20 bits of
+  SHA-256(`"ldah/seat-key/v1" || keyBase32`), base32). Seat id = `"seat-"` + first 16 hex of
+  SHA-256(`"ldah/seat-id/v1" || public_key`); fingerprint = first 8 hex of
+  SHA-256(public_key). Fixed vector (pubkey `00..1f`): key
+  `AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYPQ`, checksum `P3A3`, seat id
+  `seat-07c44cfc9b9cfdcf`, fingerprint `630dcd29`.
+- Operator pastes the public key on the harness; the checksum is validated, a wrong
+  checksum is rejected (`checksum_mismatch`) with no row and no pending request.
+- Add and remove go through the existing approval mechanism: `approval_requested`
+  (actor operator `device-operator`, `command_family = approval`, `transport = p2p`), then
+  two `approval_granted` rows from two distinct approver ids (`actor_type = approver`); the
+  requester cannot approve (`self_approval`), a duplicate approver is rejected
+  (`approval_duplicate`), a denial writes `approval_denied` and cancels the request.
+- The change is audited after the second distinct grant: new event types
+  `p2p_seat_enrolled` / `p2p_seat_revoked` (`command_family = enrollment`, `transport =
+  p2p`, `actor_type = operator`, `operator_id = device-operator`, `approval_refs` = the
+  approval id, `after_state`: `seat_id`, `approval_id`, `approvers` [both ids],
+  `key_checksum`, `key_fingerprint`). Seat registry: `files/seats/seats.json` (public key
+  only: `seat_id`, `public_key`, `key_base32`, `key_checksum`, `status`,
+  `enrolled_at`, `approval_refs`); pending request: `files/seats/pending.json`.
+- The page exports and imports the seed as 64 base32 characters, shown once and cleared;
+  the seed is never logged.
+
+### D88 static console page (`web/`)
+
+- Static files only: `index.html`, `console.css`, `console-core.js`, `console.js`,
+  `vendor/tweetnacl.min.js` (TweetNaCl.js 1.0.3, public domain / Unlicense, pinned SHA-256
+  in `web/THIRD_PARTY.md`), `vendor/tweetnacl.LICENSE`. No server code, no secrets, no
+  runtime CDN, no inline script/style/handlers; CSP `default-src 'self'` as header and meta.
+- Three panels only: seat (generate, public key + checksum, export once, import), connect
+  (signalling URL, arm code `XXXX-XXXX-XXXX`), session (state, one read-only command
+  `state.get`, one denied command `app.uninstall`, audit tail) plus the placeholder text
+  "mirror not wired yet (Slice 19)".
+- Browser support target: Chrome for Android and desktop Chromium. The page uses same-origin
+  WebSocket + WebRTC from the page; the room id and arm proof are computed with the same
+  vectors as Kotlin (`tools/p2p-console/core-check.mjs`).
+
+### D89 `p2p-control` CI (Node peer negative driver + headless Chromium)
+
+- `tools/signal-stub/server.mjs --static web`: loopback static server on the same origin as
+  the signalling WebSocket, CSP header `default-src 'self'`.
+- `tools/p2p-console/`: Playwright 1.66.1 pinned (`package.json` + `package-lock.json`),
+  `console-run.mjs` phases `seat`, `connect`, `reconnect` on one persistent browser profile
+  (IndexedDB); `core-check.mjs` cross-checks the JS core against the Kotlin vectors.
+- `tools/p2p-peer/peer.mjs` stays the negative-case driver for the Node peer: unenrolled
+  knock, wrong-key answer, replay of the used nonce, no answer for 30 s (`expired_nonce`),
+  four more unenrolled knocks -> knock flood closes the window.
+- CI flow (`.github/scripts/emulator-p2p.sh`): normal path via Settings UI (URL, seat
+  enrollment with two approvers, arm) for two windows; `adb reverse tcp:8787 tcp:8787` so
+  the harness reaches `ws://127.0.0.1:8787` (the only non-wss value the validator accepts).
+  Window 1 negative peer; window 2 console: arm code read into a host temp file mode 600,
+  typed into the page, channel established, `state.get` ok, `app.uninstall` denied, session
+  end closes the window, reconnect with the consumed code refused. Relay jobs unchanged.
+- `verify_ledger.py --expect-p2p`: chain OK; every row `transport = p2p`; at least 2
+  `p2p_arm_opened` (controller, indicator controller); `p2p_handshake_rejected` with
+  `unknown_knocker` (>= 5), `signature_invalid`, `replayed_nonce`, `expired_nonce`;
+  at least 2 `p2p_seat_enrolled` each with two distinct approvers; `approval_requested` +
+  4 `approval_granted`; `p2p_session_established` with `candidate_pair_type` in
+  host/prflx/srflx/relay/unknown; `state.get` success; `app.uninstall` denied
+  `approval_required`; `session_ended` `controller_closed`; `p2p_arm_closed` reasons
+  include `knock_flood` and `session_ended`.
+
+### D90 campaign hooks over P2P, srflx answer, per-ABI split APK
+
+- `campaign.hold`, `campaign.resume`, `campaign.ended`, `release.challenge` over P2P are
+  wired to the same `CampaignController` and `CampaignHooks` as the relay path.
+  Unit test `P2pSessionTest.campaignCommandsWorkOverP2p`: hold -> `hold_campaign` row with
+  `transport = p2p`, phase HOLD; resume -> `resume_campaign` row, phase ACTIVE;
+  `release.challenge` without two approval refs -> denied `approval_required`;
+  with two distinct refs -> accepted, challenge stored, `release_requested` row with
+  `transport = p2p`.
+- `srflx` question answered: the Slice 17 CI "srflx" was a peer-reflexive candidate
+  (`prflx`) mislabelled by `WebRtcLink.pairType` (it mapped `prflx` to `srflx`). No STUN or
+  TURN server is configured anywhere (`iceServers: []`; no default baked in). `pairType` now
+  reports `prflx` separately; a successful pair with `iceServers: []` is `host` or `prflx`,
+  and `srflx` only appears with a configured, reachable STUN server. The harness logs
+  `LDAH_P2P_CANDIDATE_PAIR type=... local_type=... remote_type=...`.
+- Per-ABI split APK measured (arm64-v8a only, debug) without changing release packaging:
+  see KNOWN_LIMITS.md section 2 and the Slice 18 report.
+
 ## CI traps (D44)
 
 Three runner facts learned on the way to the green CI gate:

@@ -382,6 +382,19 @@ jobs:
           done
           [ "$ok" = "1" ]
 
+      # D88/D89 (Slice 18): pinned Playwright 1.66.1 + Chromium for the static console page.
+      - name: Install console browser driver (Playwright pinned)
+        run: |
+          ok=0
+          for attempt in 1 2; do
+            if (cd tools/p2p-console && npm ci --no-audit --no-fund); then ok=1; break; fi
+            echo "console npm ci failed (attempt $attempt); retrying once"
+            sleep 10
+          done
+          [ "$ok" = "1" ]
+          (cd tools/p2p-console && npx playwright install --with-deps chromium)
+          node tools/p2p-console/core-check.mjs
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -405,6 +418,7 @@ jobs:
           name: p2p-control
           path: |
             artifacts/p2p-poll.txt
+            artifacts/p2p-peer-gen.txt
             artifacts/p2p-peer-log.jsonl
             artifacts/p2p-peer-log-summary.json
             artifacts/p2p-peer-stdout.txt
@@ -413,5 +427,12 @@ jobs:
             artifacts/p2p-ledger.jsonl
             artifacts/p2p-ledger-check.txt
             artifacts/p2p-logcat.txt
-            artifacts/p2p-peer-config.json
+            artifacts/p2p-console-seat.json
+            artifacts/p2p-console-seat-stdout.txt
+            artifacts/p2p-console-connect.json
+            artifacts/p2p-console-connect-stdout.txt
+            artifacts/p2p-console-reconnect.json
+            artifacts/p2p-console-reconnect-stdout.txt
+            artifacts/p2p-console-headers.txt
+            artifacts/p2p-console-transfer.txt
           if-no-files-found: warn

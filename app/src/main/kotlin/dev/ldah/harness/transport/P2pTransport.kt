@@ -4,6 +4,10 @@ import android.content.Context
 import android.util.Log
 import dev.ldah.harness.HarnessGuardrails
 import dev.ldah.harness.audit.JsonValue
+import dev.ldah.harness.campaign.CampaignController
+import dev.ldah.harness.campaign.CampaignStore
+import dev.ldah.harness.campaign.ReleaseChallengeStore
+import dev.ldah.harness.campaign.ReleaseRuntime
 import dev.ldah.harness.commands.AccessibilityInput
 import dev.ldah.harness.commands.AppInstaller
 import dev.ldah.harness.commands.ArchiveInfo
@@ -18,40 +22,44 @@ import dev.ldah.harness.commands.PendingInstallStore
 import dev.ldah.harness.enrollment.EnrollmentLoad
 import dev.ldah.harness.p2p.ArmedWindow
 import dev.ldah.harness.p2p.ArmedWindowAudit
-import dev.ldah.harness.p2p.P2pConfig
-import dev.ldah.harness.p2p.P2pConfigStore
+import dev.ldah.harness.p2p.P2pArmRequest
 import dev.ldah.harness.p2p.P2pSession
+import dev.ldah.harness.p2p.P2pTransportListener
 import dev.ldah.harness.p2p.SignallingClient
 import dev.ldah.harness.persistence.HarnessAccessibilityService
 import dev.ldah.harness.persistence.PersistenceController
+import dev.ldah.harness.persistence.PersistenceRuntime
+import dev.ldah.harness.relay.CampaignHooks
+import dev.ldah.harness.relay.Ed25519PublicKey
 import dev.ldah.harness.relay.EnvelopeCommands
 import dev.ldah.harness.relay.RelayAudit
 import dev.ldah.harness.relay.RelayClient
 import dev.ldah.harness.relay.RelayConfigStore
 import dev.ldah.harness.relay.RelayTunnel
+import dev.ldah.harness.relay.VerifiedCommand
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * D74/D80/D81: P2P transport. Bounded reachability: it starts only when a debug arm request
- * opens an armed window (max 5 minutes, D22 block budget) with the indicator bound to the
- * controller. While the window is open the harness joins the room (hashed room id only),
+ * D74/D80/D81/D83/D85/D86/D90 (Slice 17/18): P2P transport. Bounded reachability: it starts
+ * only when an armed window opens (max 5 minutes, D22 block budget) with the on-device
+ * indicator bound to the initiator (controller). While the window is open the harness joins
+ * the room derived from the per-arm code and the seat public key (D84: `ldah/p2p/room/v2`),
  * verifies the knock and the session binding, and hands verified envelopes to the shared
- * [EnvelopeCommands] handler with transport `p2p`. At session end the harness leaves the room
- * and closes the signalling socket; the window auto-closes at its deadline.
- *
- * Off by default: no runtime config (release builds never load one) means the transport never
- * starts and no socket is opened.
+ * [EnvelopeCommands] handler with transport `p2p`. D90: campaign hooks are wired to the same
+ * [CampaignController] the relay path uses. D83: the window ends with the session.
  */
 class P2pTransport(
     context: Context,
-    private val config: P2pConfig,
+    private val request: P2pArmRequest,
+    private val listener: P2pTransportListener? = null,
     private val log: (String) -> Unit = { line -> Log.i(TAG, line) },
 ) : Transport {
     override val id: String = Transport.P2P
 
     private val app: Context = context.applicationContext ?: context
-    private val stopRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val stopRequested = AtomicBoolean(false)
 
     @Volatile
     private var worker: Thread? = null
@@ -77,13 +85,14 @@ class P2pTransport(
         stopRequested.set(true)
         session?.stop("disarmed")
         signalling?.close("disarmed")
+        window?.close(ArmedWindow.REASON_DISARMED, session?.sessionOpen == true)
     }
 
     private fun runWorker() {
         val guard = HarnessGuardrails.init(app)
         val record = (guard.enrollment as? EnrollmentLoad.Enrolled)?.record
-        val deviceId = record?.deviceId ?: config.deviceId.ifEmpty { guard.asset }
-        val campaignId = guard.campaignId.ifEmpty { config.campaignId }
+        val deviceId = request.deviceId.ifEmpty { record?.deviceId ?: guard.asset }
+        val campaignId = request.campaignId.ifEmpty { guard.campaignId }
         val audit = RelayAudit(guard.ledger, deviceId, campaignId, guard.hostName)
         val sinkRef = AtomicReference<EnvelopeSink?>(null)
         val tunnel = RelayTunnel(
@@ -132,7 +141,30 @@ class P2pTransport(
                 },
             ) + persistenceController.persistenceContextHandlers() + persistenceController.deviceContextHandlers(),
         )
-        val seatKey = dev.ldah.harness.relay.Ed25519PublicKey(config.seatPublicKey)
+        // D90: campaign commands over P2P use the same CampaignController and hooks as the relay path.
+        val commandsRef = AtomicReference<EnvelopeCommands?>()
+        val campaignController = CampaignController(
+            context = app,
+            audit = audit,
+            gate = guard.scopeGate,
+            store = CampaignStore(CampaignStore.file(app)),
+            challengeStore = ReleaseChallengeStore(ReleaseChallengeStore.file(app)),
+            shell = shell,
+            deviceId = deviceId,
+            closeTunnel = { reason -> tunnel.closeAll(reason) },
+            endSessions = { reason -> commandsRef.get()?.endSessionsLocally(reason) },
+            disarmPersistence = { reason -> PersistenceRuntime.disarm(app, reason) },
+            log = log,
+        )
+        ReleaseRuntime.attach(campaignController)
+        val campaignHooks = object : CampaignHooks {
+            override fun hold(command: VerifiedCommand) = campaignController.hold(command)
+            override fun resume(command: VerifiedCommand) = campaignController.resume(command)
+            override fun ended(command: VerifiedCommand) = campaignController.ended(command, "campaign_ends_at")
+            override fun releaseChallenge(command: VerifiedCommand) = campaignController.releaseChallenge(command)
+            override fun scheduleEndsAt(endsAtMs: Long) = campaignController.scheduleEndsAt(endsAtMs)
+        }
+        val seatKey = Ed25519PublicKey(request.seatPublicKey)
         val commands = EnvelopeCommands(
             devicePort = DEVICE_PORT,
             info = RelayClient.RegisterInfo(
@@ -146,50 +178,60 @@ class P2pTransport(
             dispatcher = dispatcher,
             sessionGate = { guard.scopeGate.relayTunnelDenial() },
             log = log,
-            campaignHooks = null,
+            campaignHooks = campaignHooks,
             transportId = Transport.P2P,
             publicKey = { seatKey },
         )
+        commandsRef.set(commands)
         val windowAudit = object : ArmedWindowAudit {
             override fun p2pArmOpened(deadlineMs: Long, budgetMs: Long, initiator: String) {
                 audit.p2pArmOpened(deadlineMs, budgetMs, initiator)
-                log("LDAH_P2P_ARM_OPENED budget_ms=$budgetMs initiator=$initiator deadline_ms=$deadlineMs")
-                log("LDAH_INDICATOR_UP bound_to=$initiator indicator_location=controller")
+                log("LDAH_P2P_ARM_OPENED budget_ms=$budgetMs initiator=$initiator deadline_ms=$deadlineMs code_len=12")
+                log("LDAH_INDICATOR_UP bound_to=$initiator state=ARMED")
             }
 
             override fun p2pArmClosed(reason: String, initiator: String, sessionWasOpen: Boolean) {
                 audit.p2pArmClosed(reason, initiator, sessionWasOpen)
                 log("LDAH_P2P_ARM_CLOSED reason=$reason initiator=$initiator session_was_open=$sessionWasOpen")
                 log("LDAH_INDICATOR_DOWN bound_to=$initiator")
+                listener?.onArmClosed(reason)
             }
         }
         val armed = ArmedWindow({ System.currentTimeMillis() }, windowAudit)
         window = armed
-        armed.open("controller", config.armWindowMs)
+        armed.open("controller", request.armWindowMs)
+        listener?.onIndicator("ARMED", null)
+        val roomId = RoomId.derive(request.armCode.bytes, request.seatPublicKey)
         val socket = SignallingClient.connect(
-            signallingUrl = config.signallingUrl,
-            roomId = dev.ldah.harness.transport.RoomId.derive(config.seatSecret),
-            token = config.signallingToken,
+            signallingUrl = request.signallingUrl,
+            roomId = roomId,
+            token = request.signallingToken,
             log = log,
         )
         if (socket == null) {
             log("LDAH_P2P_DISABLED reason=signalling_unreachable")
-            waitForWindowExpiry(armed)
+            armed.close("signalling_unreachable", sessionWasOpen = false)
             return
         }
         signalling = socket
         val p2pSession = P2pSession(
-            seatId = config.seatId,
-            seatSecret = config.seatSecret,
-            seatPublicKey = config.seatPublicKey,
-            harnessIdentitySeed = config.harnessIdentitySeed,
-            newLink = { WebRtcLink(app, config.iceServers, log) },
+            seatId = request.seatId,
+            armCodeBytes = request.armCode.bytes,
+            seatPublicKey = request.seatPublicKey,
+            harnessIdentitySeed = request.harnessIdentitySeed,
+            newLink = { WebRtcLink(app, request.iceServers, log) },
             signalling = socket,
             window = armed,
             handler = commands,
             audit = audit,
+            deviceId = deviceId,
+            campaignId = campaignId,
             log = log,
             onSink = { sink -> sinkRef.set(sink) },
+            onIndicatorState = { state, fp ->
+                listener?.onIndicator(state, fp)
+                if (state == "ACTIVE") log("LDAH_INDICATOR_STATE state=ACTIVE seat_fp=${fp ?: ""}")
+            },
         )
         session = p2pSession
         try {
@@ -199,22 +241,17 @@ class P2pTransport(
         } finally {
             runCatching { socket.close("session_end") }
         }
-        // D79/D80: the socket is closed at session end. The armed window stays up until its
-        // deadline (indicator up, no room membership) and auto-closes there.
-        waitForWindowExpiry(armed)
+        if (armed.isOpen) waitForWindowExpiry(armed)
         log("LDAH_P2P_DONE")
     }
 
     private fun waitForWindowExpiry(armed: ArmedWindow) {
         while (armed.isOpen && !stopRequested.get()) {
             if (armed.checkExpiry(sessionWasOpen = false)) break
-            if (stopRequested.get()) {
-                armed.close("disarmed")
-                break
-            }
+            if (stopRequested.get()) break
             runCatching { Thread.sleep(200L) }
         }
-        if (armed.isOpen) armed.close("disarmed")
+        if (armed.isOpen) armed.close(ArmedWindow.REASON_DISARMED, sessionWasOpen = false)
     }
 
     private fun archiveInfo(context: Context, file: File): ArchiveInfo? {
@@ -228,49 +265,5 @@ class P2pTransport(
     companion object {
         const val TAG = "LdahP2p"
         private const val DEVICE_PORT = 5555
-    }
-}
-
-/**
- * D80/D82: debug entry used by the CI `p2p-control` job (and any debug build with a
- * `files/p2p/config.json`). No release path calls it.
- */
-object P2pRuntime {
-    const val TAG = "LdahP2p"
-
-    @Volatile
-    private var transport: P2pTransport? = null
-
-    @Volatile
-    var armed: Boolean = false
-        private set
-
-    @Volatile
-    var indicatorUp: Boolean = false
-        private set
-
-    /** Opens an armed window (bounded to 5 minutes) and starts the P2P transport. */
-    fun arm(context: Context, requestedMs: Long): Boolean {
-        val app = context.applicationContext ?: context
-        val config = P2pConfigStore.load(app)
-        if (config == null) {
-            Log.i(TAG, "LDAH_P2P_DISABLED reason=not_provisioned")
-            return false
-        }
-        val cfg = if (requestedMs > 0) config.copy(armWindowMs = requestedMs) else config
-        val t = P2pTransport(app, cfg)
-        transport = t
-        armed = true
-        indicatorUp = true
-        t.start()
-        return true
-    }
-
-    fun disarm(context: Context, reason: String = "disarmed") {
-        transport?.stop()
-        transport = null
-        armed = false
-        indicatorUp = false
-        Log.i(TAG, "LDAH_P2P_DISARM reason=$reason")
     }
 }

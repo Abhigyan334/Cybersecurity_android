@@ -12,6 +12,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
+import * as path from "node:path";
 
 const args = process.argv.slice(2);
 function arg(name, fallback = null) {
@@ -21,6 +22,18 @@ function arg(name, fallback = null) {
 const PORT = Number(arg("--port", "8787"));
 const LOG_FILE = arg("--log", "signal-stub-log.jsonl");
 const TOKEN = arg("--token", "");
+// D88/D89 (Slice 18): optionally serve the static console page from `web/` on the same
+// loopback origin (no inline script, no runtime CDN, CSP default-src 'self'). The page then
+// reaches the signalling WebSocket on the same origin under that CSP.
+const STATIC_DIR = arg("--static", "");
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/plain; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+};
 const ROOM_RE = /\/room\/([a-z2-7]{26})$/;
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -184,6 +197,30 @@ function onClose(conn) {
 }
 
 const server = http.createServer((req, res) => {
+  const urlPath = (req.url || "/").split("?")[0];
+  if (STATIC_DIR && (req.method === "GET" || req.method === "HEAD")) {
+    let rel = urlPath === "/" ? "/index.html" : urlPath;
+    const safe = path.posix.normalize(rel).replace(/^\/+/, "");
+    if (!safe.startsWith("..") && !safe.includes("\0")) {
+      const full = path.join(STATIC_DIR, safe);
+      if (full.startsWith(path.resolve(STATIC_DIR)) && fs.existsSync(full) && fs.statSync(full).isFile()) {
+        const body = fs.readFileSync(full);
+        const type = MIME[path.extname(full).toLowerCase()] || "application/octet-stream";
+        res.writeHead(200, {
+          "content-type": type,
+          "content-length": body.length,
+          "content-security-policy": "default-src 'self'",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-store",
+        });
+        if (req.method === "HEAD") res.end();
+        else res.end(body);
+        // Static log line: file path and size only (no query strings, no headers).
+        log({ event: "static", path: "/" + safe, bytes: body.length });
+        return;
+      }
+    }
+  }
   res.writeHead(404, { "content-type": "text/plain" });
   res.end("ldah signal stub: websocket only\n");
 });

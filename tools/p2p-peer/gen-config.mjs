@@ -1,18 +1,20 @@
 #!/usr/bin/env node
-// D82 (Slice 17): generates the per-run P2P identities and config files for the p2p-control
-// job. Outputs:
-//   <harnessOut>  files/p2p/config.json content for the debug harness (keys are per-run only)
-//   <peerOut>     peer identities and room id for tools/p2p-peer/peer.mjs
-// Nothing printed here is used by release builds; no provider URL, key or token is in the repo.
+// D82/D87/D89 (Slice 17/18): generates the per-run identities for the p2p-control job.
+//   <peerOut>          peer identities for tools/p2p-peer/peer.mjs (negative-case driver)
+//   <peerSignallingUrl> ws://127.0.0.1:<port>/signal (runner side)
+// The peer seat key pair is enrolled on the harness through the Settings paste field (the
+// CI script types the printed base32 display string and two approver ids). The browser seat
+// key is generated in the page; no seed or key ever comes from the repository.
+// The room id v2 is derived per arm window from the arm code (shown on the harness) and the
+// seat public key; the arm code is never written to an artifact.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 
-const [, , harnessOut, peerOut, harnessSignallingUrl, peerSignallingUrl, armMsArg] = process.argv;
-if (!harnessOut || !peerOut || !harnessSignallingUrl || !peerSignallingUrl) {
-  console.error("usage: gen-config.mjs <harness-config-out> <peer-config-out> <harness-signalling-url> <peer-signalling-url> [arm-ms]");
+const [, , peerOut, peerSignallingUrl] = process.argv;
+if (!peerOut || !peerSignallingUrl) {
+  console.error("usage: gen-config.mjs <peer-config-out> <peer-signalling-url>");
   process.exit(2);
 }
-const armMs = Number(armMsArg || 15000);
 
 function ed25519() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
@@ -21,8 +23,8 @@ function ed25519() {
   return { seed, pub };
 }
 
-function base32Lower(buf) {
-  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+const U = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+function base32Upper(buf) {
   let out = "";
   let bits = 0;
   let value = 0;
@@ -31,49 +33,39 @@ function base32Lower(buf) {
     bits += 8;
     while (bits >= 5) {
       bits -= 5;
-      out += alphabet[(value >>> bits) & 31];
+      out += U[(value >>> bits) & 31];
     }
   }
-  if (bits > 0) out += alphabet[(value << (5 - bits)) & 31];
+  if (bits > 0) out += U[(value << (5 - bits)) & 31];
   return out;
 }
 
-const seat = ed25519(); // enrolled controller seat key (signs knock, answer binding, envelopes)
-const harness = ed25519(); // harness identity key (signs the binding on the data channel)
-const rogue = ed25519(); // unenrolled key used only for the unknown-knocker negative case
-const seatSecret = crypto.randomBytes(32);
-const okm = Buffer.from(crypto.hkdfSync("sha256", seatSecret, Buffer.alloc(32), Buffer.from("ldah/p2p/room/v1"), 16));
-const room = base32Lower(okm);
-const token = "ci-" + crypto.randomBytes(12).toString("hex");
+function seatDisplay(pub) {
+  const key = base32Upper(pub);
+  const digest = crypto.createHash("sha256").update("ldah/seat-key/v1" + key, "utf8").digest();
+  const value = ((digest[0] & 0xff) << 12) | ((digest[1] & 0xff) << 4) | ((digest[2] & 0xff) >> 4);
+  let chk = "";
+  for (let i = 3; i >= 0; i--) chk += U[(value >>> (i * 5)) & 31];
+  return key + "-" + chk;
+}
 
-const harnessConfig = {
-  signalling_url: harnessSignallingUrl,
-  signalling_token: token,
-  seat_id: "seat-ci",
-  seat_secret: seatSecret.toString("base64"),
-  seat_public_key: seat.pub.toString("base64"),
-  harness_identity_seed: harness.seed.toString("base64"),
-  harness_public_key: harness.pub.toString("base64"),
-  ice_servers: [],
-  device_id: "emulator-5554",
-  campaign_id: "campaign-ci",
-  arm_window_ms: armMs,
-};
+function seatId(pub) {
+  return "seat-" + crypto.createHash("sha256").update(Buffer.concat([Buffer.from("ldah/seat-id/v1", "utf8"), pub])).digest("hex").slice(0, 16);
+}
+
+const seat = ed25519(); // enrolled peer seat (negative-case driver): signs knock and answers
+const rogue = ed25519(); // unenrolled key used for the wrong-key and knock-flood cases
 const peerConfig = {
   signalling_url: peerSignallingUrl,
-  signalling_token: token,
-  room,
-  seat_id: "seat-ci",
-  seat_secret: seatSecret.toString("base64"),
+  seat_id: seatId(seat.pub),
+  seat_display: seatDisplay(seat.pub),
   seat_seed: seat.seed.toString("base64"),
   seat_public_key: seat.pub.toString("base64"),
-  harness_public_key: harness.pub.toString("base64"),
   rogue_seed: rogue.seed.toString("base64"),
   device_id: "emulator-5554",
   campaign_id: "campaign-ci",
 };
-if (room.length !== 26) { console.error("room id length is not 26"); process.exit(1); }
-fs.writeFileSync(harnessOut, JSON.stringify(harnessConfig));
 fs.writeFileSync(peerOut, JSON.stringify(peerConfig));
 fs.chmodSync(peerOut, 0o600);
-console.log(`room_id=${room} harness_config=${harnessOut} peer_config=${peerOut}`);
+console.log(`PEER_SEAT_ID=${peerConfig.seat_id}`);
+console.log(`PEER_SEAT_DISPLAY=${peerConfig.seat_display}`);

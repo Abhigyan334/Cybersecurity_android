@@ -1,100 +1,141 @@
 # Known limits and open gaps (LDAH)
 
-Current state: Slice 17 (attachment20, D72, D74-D82) — P2P transport seam and authenticated
-WebRTC data channel, control plane only. Relay behaviour is unchanged and stays the
-default. This file lists what the P2P slice does not do, what it costs, and what was not
-verified.
+Current state: Slice 18 (attachment21, D83-D90) — P2P is the real path (normal Settings
+flow, foreground service, system-overlay indicator, per-arm code, local seat enrollment),
+a static browser console (`web/`), campaign hooks over P2P, and the `p2p-control` CI job
+with the Node peer (negative cases) plus headless Chromium (console). Relay behaviour is
+unchanged and stays the default. This file lists what the slice does not do, what it
+costs, and what was not verified.
 
-## 1. New third-party code (D81)
+## 1. New third-party code
 
 | Component | Version | Licence | Where | Notes |
 | --- | --- | --- | --- | --- |
 | `io.getstream:stream-webrtc-android` | 1.3.10 | Apache-2.0 | In the Android app (`app/build.gradle.kts`) | WebRTC data channels only; no media, camera or microphone is used or requested. |
 | `androidx.annotation:annotation` / `annotation-jvm` | 1.9.1 | Apache-2.0 | Transitive of the WebRTC AAR | Pulled in by the AAR; SHA-256 pinned. |
+| TweetNaCl.js (`tweetnacl.min.js`) | 1.0.3 | Public domain / Unlicense | Vendored in `web/vendor/` (page only) | Ed25519 in the browser; pinned SHA-256 and licence in `web/THIRD_PARTY.md`. |
 | `@roamhq/wrtc` | 0.10.0 | BSD-2-Clause | CI test tool `tools/p2p-peer/` only | Not shipped in the APK. |
-| `tools/signal-stub/server.mjs` | n/a | in-repo | CI test tool | Zero npm dependencies (hand-rolled WebSocket framing), loopback only. |
+| Playwright | 1.66.1 | Apache-2.0 | CI test tool `tools/p2p-console/` only | Pinned in `package-lock.json`; Chromium downloaded by the CI job; not shipped. |
+| `tools/signal-stub/server.mjs` | n/a | in-repo | CI test tool | Zero npm dependencies (hand-rolled WebSocket framing + static server), loopback only. |
 
 - ABIs shipped: `arm64-v8a` and `x86_64` only (`ndk.abiFilters` in `app/build.gradle.kts`);
   `armeabi-v7a` and `x86` native WebRTC libraries are excluded from the APK.
 - Every new artifact (AAR, `.module`, `.pom`, the two `androidx.annotation` artifacts) has
   a SHA-256 pin in `gradle/verification-metadata.xml`; the build keeps dependency
-  verification on. The pins were added from the artifacts resolved from `google()` and Maven
-  Central on 2026-12-26. When the dependency is upgraded, the pins must be regenerated.
+  verification on.
 
-## 2. APK size delta against v0.13 (debug APK, same toolchain, local builds)
+## 2. APK size (debug APK, same toolchain, local builds)
 
-| Build | Bytes | MiB | MB |
+| Build | Bytes | MiB | Delta vs v0.13 |
 | --- | --- | --- | --- |
-| v0.13 baseline (`HEAD` 87089c5, tag `v0.13-contracts`), `:app:assembleDebug` | 14,715,886 | 14.03 | 14.72 |
-| Slice 17 (this tree), `:app:assembleDebug` | 35,863,640 | 34.20 | 35.86 |
-| Delta | +21,147,754 | +20.17 | +21.15 |
+| v0.13 baseline (`HEAD` 87089c5, tag `v0.13-contracts`), `:app:assembleDebug` | 14,715,886 | 14.03 | - |
+| Slice 17 (`v0.14-contracts`), `:app:assembleDebug` (both ABIs) | 35,863,640 | 34.20 | +21,147,754 (+20.17 MiB) |
+| Slice 18 (this tree), `:app:assembleDebug` (both ABIs, local) | 35,911,330 | 34.25 | +21,195,444 (+20.21 MiB) |
+| Slice 18, measured arm64-v8a-only debug build | 20,548,394 | 19.60 | +5,832,508 (+5.56 MiB) |
 
-The delta is the two WebRTC native libraries (`libjingle_peerconnection_so.so`: about
-11.5 MB for `arm64-v8a` and 12.8 MB uncompressed for `x86_64`) plus the WebRTC Java
-classes (about 0.5 MB) and their `androidx.annotation` dependency. This is a debug APK;
-no release or per-ABI split APK was built in this slice. If size matters later, a per-ABI
-split (or dropping `x86_64` from release) would recover roughly half of the delta.
+- The arm64-v8a-only number is a measurement only (D90: do not change release
+  packaging): `app/build.gradle.kts` was temporarily changed to
+  `abiFilters += listOf("arm64-v8a")`, `:app:assembleDebug` was run, the APK size was
+  recorded, and the file was restored unchanged. No split APK configuration was added.
+- The arm64-only APK contains `lib/arm64-v8a/libjingle_peerconnection_so.so` (11,541,096
+  bytes uncompressed) and `lib/arm64-v8a/libconscrypt_jni.so` (2,099,504 bytes). The delta
+  against v0.13 is mostly that WebRTC native library plus the WebRTC Java classes (about
+  0.5 MB). A per-ABI split would recover about 15.4 MB per device compared with the
+  two-ABI debug APK; `x86_64` is only needed for the CI emulator.
 
 ## 3. P2P scope limits (by design in this slice)
 
 - **Control plane only.** The data channel carries framed control JSON (envelopes,
   results, binding). `tunnel.open` / `tunnel.close` envelopes are routed to the same
   `EnvelopeCommands` handler, but binary tunnel piping over P2P has not been exercised.
+  The mirror is a placeholder in the console ("mirror not wired yet (Slice 19)").
 - **No media.** No audio/video tracks, camera or microphone permission. WebRTC is used
   only for an ordered, reliable data channel labelled `ldah/ctrl` with no compression.
-- **P2P is off by default and debug-only.** `P2pConfigStore.load` returns null unless the
-  build is debuggable and `files/p2p/config.json` exists. There is no release
-  provisioning path for P2P yet, so release builds never open a P2P socket.
-- **Campaign hooks are not wired on the P2P handler.** `campaign.hold`, `campaign.resume`,
-  `campaign.ended` and `release.challenge` over P2P are rejected with `unknown_command`
-  (`campaignHooks = null` in `P2pTransport`). Everything else (`state.get`, `app.*`,
-  `perm.action`, `input.*`, `session.*`, persistence, approvals) uses the same executors
-  and gates as the relay path.
-- **Opening the armed window** is an explicit operator action. In this slice the only
-  entry is the debug-only `P2pDebugActivity` (`am start -n
-  dev.ldah.harness/.p2p.P2pDebugActivity --el arm_ms N`); the on-device indicator is that
-  activity's banner plus the `LDAH_P2P_INDICATOR` text and the audit rows
-  (`p2p_arm_opened` / `p2p_arm_closed`, `initiator` and `indicator_location` fields). No
-  system overlay or notification indicator exists for P2P yet. The window is clamped to
-  5 minutes and cannot be renewed while open.
-- **One session at a time, signalling socket per session.** The harness joins the room
-  when the window opens and leaves the room (closes its WebSocket) at session end. After
-  a session ends the window stays open until its deadline, but the harness does not rejoin
-  the room; a new arm is needed for a new session.
-- **Non-trickle ICE.** The peer sends its full answer SDP after gathering (or a 3 s
-  timeout); `candidate` frames received by the harness are logged and ignored. ICE servers
-  come from runtime config; CI uses `iceServers: []` (host candidates only, loopback
-  stub on the runner).
-- **Signalling transport security.** `ws://` is supported for the loopback CI stub and
-  for local tests. `wss://` uses the Android platform TLS trust store (no certificate
-  pinning). The signalling service is treated as untrusted infrastructure (D79): it sees
-  SDP, ICE candidates and the hashed room id, and can deny service, but it cannot read
-  command envelopes or forge a binding without the enrolled seat key.
-- **No revocation list check on the seat key beyond enrolment.** The harness checks the
-  knock and the answer binding against the enrolled seat public key provided in runtime
-  config; key rotation is not part of this slice.
-- **Verified in CI vs unit-tested only.** The happy path (knock, offer/answer, real
-  WebRTC ICE, data channel, binding, `state.get`, denied `app.uninstall`, session end,
-  socket close, armed-window expiry) runs on-device in the `p2p-control` CI job (run
-  52011376002, commit 55e7ce4: `RESULT: P2P OK`, candidate-pair type `srflx`). The
-  negative matrices — framing (over-cap, out-of-order id, duplicate id, timeout) and
-  binding (malformed, wrong signer, mismatched fingerprint, replayed nonce, expired
-  nonce) plus the armed-window 5-minute clamp — are covered by JVM unit tests only
-  (`P2pSessionTest`, `ArmedWindowTest`, `TransportCoreTest`), not on device.
+- **Normal path needs three preconditions.** Arming is refused (fail closed, on-device
+  message, `LDAH_P2P_ARM_REFUSED reason=...`) when: no signalling URL is configured (no
+  default exists; `wss://host[:port][/path]`, or `ws://127.0.0.1[:port][/path]` only),
+  no active enrolled seat exists (or several exist and no seat id was entered), or the
+  overlay permission (`SYSTEM_ALERT_WINDOW`) is missing. The debug activity and debug
+  config store are gated by developer options (`files/devoptions/options.json`, debuggable
+  builds only) and are not used by the normal flow or by CI.
+- **Signalling transport security.** The normal path has no token: the signalling stub
+  sees SDP, ICE candidates and the hashed room id (never envelopes or commands). `wss://`
+  uses the Android platform TLS trust store (no certificate pinning). The arm-keyed
+  `harness_proof` on the offer stops a party that only knows the room id (the signalling
+  service) from impersonating the harness identity key. A hostile signalling service can
+  still deny service (drop or delay frames, close sockets).
+- **Seat enrollment is local and trust-on-paste.** The browser generates the keypair; the
+  operator copies the 52-character base32 public key + 4-character checksum onto the
+  harness. The checksum catches typos, not a malicious substitution: the operator must
+  compare the key fingerprint/short checksum out of band. Enrollment and removal need two
+  distinct approver ids on the harness; the requester (`device-operator`) cannot approve.
+  There is no key rotation, expiry or remote revocation list.
+- **Seat seed lives in the browser profile.** IndexedDB in the Chromium profile holds the
+  seed; export is shown once (64 base32 characters) and never logged. Anyone with access
+  to that browser profile can act as the seat. The CSP `default-src 'self'` and the
+  absence of inline script or CDN code limit injection risk in the page, but a
+  compromised browser profile or extension is outside the threat model.
+- **No Chrome for Android run yet.** D88 targets Chrome for Android and desktop Chromium;
+  the `p2p-control` CI job runs pinned desktop Chromium (headless) on the runner. Chrome
+  for Android on a real phone has not been tried (GAP).
+- **Arm code visibility.** While ARMED the per-arm code is shown on the system-overlay
+  indicator and on the Settings screen (needed for entry); it is 60 bits, single use, lives
+  with the window only, and is never logged, audited, written to disk or put in an
+  artifact. A shoulder-surfer who reads it during the window and is an enrolled seat can
+  bind first; the operator sees ACTIVE with the seat fingerprint. Five failed knocks close
+  the window early (`knock_flood`); the failed-knock counter resets with each new window.
+- **One session per arm code, no rejoin.** D83: the window ends with the session
+  (`session_ended`), the signalling socket closes and the indicator goes down. A new
+  session needs a new window and a new arm code. A consumed arm code is refused
+  (`arm_consumed` on the harness path; no offer after the window closed).
+- **Non-trickle ICE, no STUN/TURN configured.** Ice servers are empty
+  (`iceServers: []`) everywhere; no STUN or TURN URL is baked into the app, the page, the
+  tools or the APK (CI checks). A successful pair with empty ice servers is `host` or
+  `prflx` (peer-reflexive). The Slice 17 CI "srflx" was a `prflx` mislabelled by
+  `WebRtcLink.pairType`; it now reports `prflx` separately and logs local/remote types
+  (`LDAH_P2P_CANDIDATE_PAIR`). `srflx` only appears when a STUN server is configured and
+  reachable. There is no relay (TURN) path in CI.
+- **Verified in CI vs unit-tested only.** CI (`p2p-control`) drives the normal path on the
+  API 35 emulator: Node peer negative cases (unknown knocker, wrong key, replay, expired
+  nonce, knock flood) and the static console in headless Chromium (seat generation in
+  IndexedDB, enrollment with two approvers, arm code entry, channel, `state.get`, denied
+  `app.uninstall`, session end closing the window, consumed-code reconnect refused).
+  Covered by JVM unit tests only (`P2pSessionTest`, `SeatEnrollmentTest`,
+  `ArmedWindowTest`, `TransportCoreTest`, `ArmCodeTest`): campaign hooks over P2P
+  (`campaign.hold` / `campaign.resume` / `release.challenge`), seat removal/revocation
+  rows, denial path, checksum-mismatch rejection, malformed framing and binding matrices,
+  the 5-minute clamp, and replay of an answer carrying another nonce.
 - **Emulator/CI limits.** The CI job uses the API 35 `google_apis` x86_64 emulator with
-  `-gpu swiftshader_indirect`; WebRTC ICE runs between the emulator and a Node peer on
-  the runner over `10.0.2.2`. The observed candidate pair was `srflx` (emulator virtual
-  NAT); no `host`-only, `relay` (TURN) or real-LAN path was tested. The candidate-pair
-  type is recorded best effort from `getStats` and can be `unknown`; the job does not
-  require a specific type. If the emulator cannot complete ICE in CI, the job fails and
-  the result is reported as a GAP; a loopback-only run is not evidence that real P2P works
-  on a device.
-- **Test tool deviations.** The signalling stub and the peer's WebSocket client are
-  hand-rolled (zero runtime dependencies) instead of reusing the relay's `ws` dev
-  dependency; they implement only RFC 6455 text frames, masking, ping/pong and close for
-  the loopback stub, not a general WebSocket stack.
-- **Private keys in CI.** `gen-config.mjs` writes per-run Ed25519 seeds, the seat secret
-  and the signalling token into `artifacts/` (`p2p-peer-config.json`, mode 0600) and the
-  harness config into the emulator's app-private `files/p2p/config.json`. They are per-run
-  test values, never committed, and the artifacts are CI-only. The job checks that the run
-  token and ICE provider URL patterns do not appear in the APK or repo sources.
+  `-gpu swiftshader_indirect`; WebRTC ICE runs between the emulator and the Node peer /
+  Chromium on the runner. The emulator reaches the host stub through
+  `adb reverse tcp:8787 tcp:8787` at `ws://127.0.0.1:8787` (the only non-wss URL the
+  validator accepts); the console page is served from the same loopback origin
+  (`http://127.0.0.1:8787/`). No real-LAN, NAT, mobile-network or TURN path was tested;
+  no real phone was used. If the emulator cannot complete ICE in CI, the job fails and the
+  result is reported as a GAP.
+- **Test tool deviations.** The signalling stub and the Node peer's WebSocket client are
+  hand-rolled (zero runtime dependencies); they implement only RFC 6455 text frames,
+  masking, ping/pong and close for the loopback stub, not a general WebSocket stack.
+- **Private keys in CI.** `gen-config.mjs` writes per-run Ed25519 seeds (peer seat and a
+  rogue key) into `artifacts/p2p-peer-config.json` (mode 0600); that file is not uploaded
+  as an artifact and is not committed. The browser seat seed stays in the ephemeral CI
+  Chromium profile (`/tmp/ldah-console-profile`). The arm code is read from the Settings
+  screen into `/tmp/ldah-arm-code` (mode 600), removed after use, and scanned for across
+  artifacts, ledger, logcat, signal log, repo sources and the APK (`RESULT: 0 arm codes
+  across artifacts`). There is no run token in the normal path.
+
+## 4. Investigations (report only, no code change in this slice)
+
+- **Kadb 2.1.4 public APIs** beyond `shell`/`sync`: `Kadb(host, port, ...)`, `open(String)`
+  (any adb service string, e.g. `localabstract:...`), `supportsFeature`, `openShell`,
+  `openPtyShellSession`, `push`/`pull`/`openSync`, `install`/`uninstall`, `execCmd`/
+  `abbExec`, `root`/`unroot`, `tcpForward(localPort, remotePort)` (TCP port mapping only;
+  no tcp-to-localabstract helper). `AdbProtocol` constants are public; `AdbConnection`,
+  `AdbReader` and `AdbWriter` exist, but there is no host adb-server protocol (it connects
+  directly to adbd). A tcp->localabstract forward would need the adb server protocol or
+  `adb forward` itself, not Kadb.
+- **API 35 `appops set <pkg> PROJECT_MEDIA allow`**: not verified on the emulator in this
+  slice (no CI probe was added). It is expected to gate the MediaProjection consent
+  dialog/app-op, but the status-bar cast/recording chip is a SystemUI indicator that this
+  app-op does not remove; verify on the API 35 image before relying on it. Recorded as an
+  open GAP; no capture code was added.

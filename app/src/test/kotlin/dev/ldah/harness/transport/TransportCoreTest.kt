@@ -1,17 +1,17 @@
 package dev.ldah.harness.transport
 
 import dev.ldah.harness.relay.Ed25519Pure
-import dev.ldah.harness.relay.RelayBase64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.MessageDigest
 
-/** D75/D77/D78 (Slice 17): room id, session binding, Ed25519 signing and framing. */
+/** D75/D77/D78/D84 (Slice 17/18): room id v2, arm proof, session binding, Ed25519 and framing. */
 class TransportCoreTest {
 
     private fun hex(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -24,6 +24,9 @@ class TransportCoreTest {
     private val otherSeed = ByteArray(32) { 0x33 }
     private val harnessPub = Ed25519Pure.publicKeyFromSeed(harnessSeed)
     private val seatPub = Ed25519Pure.publicKeyFromSeed(seatSeed)
+    private val armBytes = hex("123456789abcdef0")
+    private val otherArmBytes = hex("fffffffffffffff0")
+    private val room = RoomId.derive(armBytes, seatPub)
     private val nonce = ByteArray(32) { 0x44 }
     private val harnessFp = sha256Hex("harness-dtls-cert")
     private val peerFp = sha256Hex("peer-dtls-cert")
@@ -75,14 +78,36 @@ class TransportCoreTest {
     }
 
     @Test
-    fun roomIdIsBase32OfHkdfWithFixedVector() {
-        assertEquals("gcs6j4zmpkv4kbwpkggd4bufmy", RoomId.derive(ByteArray(32) { it.toByte() }))
-        assertEquals("djavu4bjlioshhvvngdhnxea3q", RoomId.derive(ByteArray(22) { 0x0b }))
-        val room = RoomId.derive(seatSeed)
+    fun roomIdIsBase32OfHkdfOverArmCodeAndSeatKeyWithFixedVectors() {
+        assertEquals("ldah/p2p/room/v2", RoomId.INFO)
+        // D84: room = base32(HKDF-SHA256(arm_code_bytes || seat_pubkey, "ldah/p2p/room/v2", 16)).
+        val zeroSeat = ByteArray(32) { it.toByte() }
+        assertEquals("v6zibekypqsb3qq4lo24fgyj7a", RoomId.derive(armBytes, zeroSeat))
+        assertEquals("fl7tmdzuexnrc4xaypmolj5mbe", RoomId.derive(ByteArray(8), ByteArray(32)))
         assertEquals(26, room.length)
         assertTrue(Regex("^[a-z2-7]{26}$").matches(room))
         assertFalse(room.contains("seat"))
         assertFalse(room.contains("emulator"))
+        // Depends on both inputs.
+        assertFalse(RoomId.derive(otherArmBytes, seatPub) == room)
+        assertFalse(RoomId.derive(armBytes, otherSeed) == room)
+    }
+
+    @Test
+    fun armProofMatchesFixedVectorAndBindsArmKeyAndRoom() {
+        val harnessKey = ByteArray(32) { 0xaa.toByte() }
+        // Fixed vector uses the 0..31 seat key (room v6zibekypqsb3qq4lo24fgyj7a).
+        val zeroSeat = ByteArray(32) { it.toByte() }
+        val vectorRoom = RoomId.derive(armBytes, zeroSeat)
+        assertEquals("d57536d2504c4f90cbe5e6b799234ee091969b3409cac2e9dada76a9f3f976c6", hexOf(P2pArmProof.compute(armBytes, harnessKey, vectorRoom)))
+        val proof = P2pArmProof.compute(armBytes, harnessKey, room)
+        assertNotEquals("d57536d2504c4f90cbe5e6b799234ee091969b3409cac2e9dada76a9f3f976c6", hexOf(proof))
+        assertTrue(P2pArmProof.verify(armBytes, harnessKey, room, proof))
+        assertFalse(P2pArmProof.verify(otherArmBytes, harnessKey, room, proof))
+        assertFalse(P2pArmProof.verify(armBytes, harnessPub, room, proof))
+        assertFalse(P2pArmProof.verify(armBytes, harnessKey, RoomId.derive(ByteArray(8), ByteArray(32)), proof))
+        assertFalse(P2pArmProof.verify(armBytes, harnessKey, room, ByteArray(0)))
+        assertFalse(P2pArmProof.verify(armBytes, harnessKey, room, P2pArmProof.compute(armBytes, harnessKey, vectorRoom)))
     }
 
     @Test
@@ -142,14 +167,13 @@ class TransportCoreTest {
 
     @Test
     fun knockTranscriptBindsRoomAndNonce() {
-        val room = RoomId.derive(seatSeed)
         val knockNonce = ByteArray(16) { 0x01 }
         val t = SessionBinding.knockTranscript(room, knockNonce)
         assertArrayEquals("ldah/p2p/1|knock|$room".toByteArray() + knockNonce, t)
         val sig = SessionBinding.sign(seatSeed, t)
         assertTrue(SessionBinding.verify(seatPub, t, sig))
         // A knock for another room or with another nonce does not verify.
-        assertFalse(SessionBinding.verify(seatPub, SessionBinding.knockTranscript(RoomId.derive(otherSeed), knockNonce), sig))
+        assertFalse(SessionBinding.verify(seatPub, SessionBinding.knockTranscript(RoomId.derive(otherArmBytes, seatPub), knockNonce), sig))
         assertFalse(SessionBinding.verify(seatPub, SessionBinding.knockTranscript(room, ByteArray(16) { 0x02 }), sig))
     }
 

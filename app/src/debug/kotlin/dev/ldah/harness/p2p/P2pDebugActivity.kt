@@ -6,17 +6,14 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
-import dev.ldah.harness.transport.P2pRuntime
+import dev.ldah.harness.devoptions.DeveloperOptions
 
 /**
- * D80 (Slice 17): debug-only entry for the P2P armed window. exported=false, not present in
- * release builds. Started by the CI `p2p-control` job under `adb root`:
- *
- *     am start -n dev.ldah.harness/.p2p.P2pDebugActivity --el arm_ms 15000
- *
- * The screen is the on-device indicator for the armed window: it stays in the foreground and
- * shows that the window is up and bound to the initiator (the controller). The transport is
- * debug-only and reads `files/p2p/config.json`; without that file nothing starts.
+ * D80/D86 (Slice 17/18): debug-only entry for the P2P armed window. exported=false, not
+ * present in release builds. Demoted in Slice 18 to the developer-options gate: it arms only
+ * when `files/devoptions/options.json` contains `{"enabled": true}` (debug builds only) and a
+ * debug `files/p2p/config.json` exists. The normal path is the harness Settings screen, the
+ * real session foreground service and the system-overlay indicator.
  */
 class P2pDebugActivity : Activity() {
     private lateinit var indicator: TextView
@@ -25,7 +22,8 @@ class P2pDebugActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val armMs = intent?.getLongExtra("arm_ms", 0L) ?: 0L
-        val armed = P2pRuntime.arm(applicationContext, armMs)
+        val enabled = DeveloperOptions.isEnabled(applicationContext)
+        val result = if (enabled) P2pRuntime.armDebug(applicationContext, armMs) else null
 
         val density = resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).toInt()
@@ -35,13 +33,17 @@ class P2pDebugActivity : Activity() {
             setPadding(dp(24), dp(24), dp(24), dp(24))
         }
         val title = TextView(this).apply {
-            text = "LDAH P2P debug"
-            textSize = 20f
+            text = "LDAH P2P debug (developer options)"
+            textSize = 18f
         }
         indicator = TextView(this).apply {
-            text = if (armed) "LDAH_P2P_INDICATOR state=ARMED bound_to=controller" else "LDAH_P2P_INDICATOR state=OFF"
+            text = when (result) {
+                is P2pArmResult.Armed -> "LDAH_P2P_INDICATOR state=ARMED bound_to=controller"
+                is P2pArmResult.Refused -> "LDAH_P2P_INDICATOR state=OFF reason=${result.code}"
+                null -> "LDAH_P2P_INDICATOR state=OFF reason=developer_options_off"
+            }
             contentDescription = "p2p_indicator"
-            textSize = 18f
+            textSize = 16f
             setPadding(0, dp(16), 0, dp(16))
         }
         layout.addView(title)

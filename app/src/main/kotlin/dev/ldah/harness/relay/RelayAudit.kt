@@ -8,6 +8,7 @@ import dev.ldah.harness.audit.JsonValue
 import dev.ldah.harness.audit.Rfc8785
 import java.security.MessageDigest
 import java.util.UUID
+import dev.ldah.harness.seats.SeatEnrollment
 
 /**
  * D55 B/C: audit rows for the relay channel and the ADB tunnel.
@@ -878,6 +879,136 @@ class RelayAudit(
                 "reason" to JsonValue.Str(reason),
                 "closed_by" to JsonValue.Str("harness"),
             ),
+        ),
+    )
+
+    // ---------------------------------------------------------------------------------
+    // D87 (Slice 18): local seat enrollment without a relay (existing two-approval rows)
+    // and the harness seat rows. All carry transport = p2p.
+    // ---------------------------------------------------------------------------------
+
+    /** D87: operator opened a seat enrollment / removal request on the harness (approval family). */
+    fun localApprovalRequested(
+        approvalId: String,
+        action: String,
+        seatId: String,
+        keyChecksum: String?,
+        keyFingerprint: String?,
+        requestedBy: String,
+    ): JsonValue.Obj {
+        val after = linkedMapOf<String, JsonValue>(
+            "approval_id" to JsonValue.Str(approvalId),
+            "action" to JsonValue.Str(action),
+            "seat_id" to JsonValue.Str(seatId),
+        )
+        keyChecksum?.takeIf { it.isNotEmpty() }?.let { after["key_checksum"] = JsonValue.Str(it) }
+        keyFingerprint?.takeIf { it.isNotEmpty() }?.let { after["key_fingerprint"] = JsonValue.Str(it) }
+        return ledger.append(
+            AuditRows.build(
+                commandId = UUID.randomUUID().toString(),
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "approval_requested",
+                action = action,
+                commandFamily = "approval",
+                actorId = requestedBy,
+                actorType = "operator",
+                operatorId = requestedBy,
+                status = "success",
+                approvalRefs = listOf(approvalId),
+                transport = Transport.P2P,
+                after = after,
+            ),
+        )
+    }
+
+    /** D87: one approver decision on a local seat enrollment / removal (same rows as D66). */
+    fun localApprovalDecided(
+        approvalId: String,
+        approverId: String,
+        granted: Boolean,
+        action: String,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = if (granted) "approval_granted" else "approval_denied",
+            action = action,
+            commandFamily = "approval",
+            actorId = approverId,
+            actorType = "approver",
+            operatorId = approverId,
+            status = "success",
+            approvalRefs = listOf(approvalId),
+            transport = Transport.P2P,
+            after = linkedMapOf(
+                "approval_id" to JsonValue.Str(approvalId),
+                "approver_id" to JsonValue.Str(approverId),
+                "decision" to JsonValue.Str(if (granted) "granted" else "denied"),
+            ),
+        ),
+    )
+
+    /** D87: seat enrolled locally after two distinct approvals. Public key fingerprint only (no key material). */
+    fun p2pSeatEnrolled(
+        seatId: String,
+        keyChecksum: String?,
+        keyFingerprint: String?,
+        approvalId: String,
+        approvers: List<String>,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "p2p_seat_enrolled",
+            action = "seat.enroll",
+            commandFamily = "enrollment",
+            actorId = actorId,
+            actorType = "operator",
+            operatorId = SeatEnrollment.OPERATOR_ID,
+            status = "success",
+            approvalRefs = listOf(approvalId),
+            transport = Transport.P2P,
+            after = linkedMapOf<String, JsonValue>(
+                "seat_id" to JsonValue.Str(seatId),
+                "approval_id" to JsonValue.Str(approvalId),
+                "approvers" to JsonValue.Arr(approvers.map { JsonValue.Str(it) }),
+            ).also { m ->
+                keyChecksum?.takeIf { it.isNotEmpty() }?.let { m["key_checksum"] = JsonValue.Str(it) }
+                keyFingerprint?.takeIf { it.isNotEmpty() }?.let { m["key_fingerprint"] = JsonValue.Str(it) }
+            },
+        ),
+    )
+
+    /** D87: seat removed locally after two distinct approvals (symmetric with enrollment). */
+    fun p2pSeatRevoked(
+        seatId: String,
+        keyChecksum: String?,
+        approvalId: String,
+        approvers: List<String>,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "p2p_seat_revoked",
+            action = "seat.revoke",
+            commandFamily = "enrollment",
+            actorId = actorId,
+            actorType = "operator",
+            operatorId = SeatEnrollment.OPERATOR_ID,
+            status = "success",
+            approvalRefs = listOf(approvalId),
+            transport = Transport.P2P,
+            after = linkedMapOf<String, JsonValue>(
+                "seat_id" to JsonValue.Str(seatId),
+                "approval_id" to JsonValue.Str(approvalId),
+                "approvers" to JsonValue.Arr(approvers.map { JsonValue.Str(it) }),
+            ).also { m ->
+                keyChecksum?.takeIf { it.isNotEmpty() }?.let { m["key_checksum"] = JsonValue.Str(it) }
+            },
         ),
     )
 

@@ -71,6 +71,40 @@ class ArmedWindowTest {
     }
 
     @Test
+    fun consumeIsSingleUseAndResetsOnlyWithANewWindow() {
+        var now = 0L
+        val window = ArmedWindow({ now }, Recorder())
+        window.open("controller", 10_000L)
+        assertFalse(window.isConsumed)
+        assertTrue(window.consume())
+        assertTrue(window.isConsumed)
+        // D85: a successful bind consumes the arm; a second consume fails.
+        assertFalse(window.consume())
+        // A fresh window starts unconsumed.
+        window.close(ArmedWindow.REASON_SESSION_ENDED, sessionWasOpen = true)
+        window.open("controller", 10_000L)
+        assertFalse(window.isConsumed)
+        assertTrue(window.consume())
+        // A closed window cannot be consumed.
+        window.close(ArmedWindow.REASON_SESSION_ENDED, sessionWasOpen = true)
+        assertFalse(window.consume())
+    }
+
+    @Test
+    fun sessionEndedAndKnockFloodReasonsAreRecorded() {
+        var now = 0L
+        val audit = Recorder()
+        val window = ArmedWindow({ now }, audit)
+        window.open("controller", 10_000L)
+        assertTrue(window.close(ArmedWindow.REASON_SESSION_ENDED, sessionWasOpen = true))
+        assertEquals("closed:session_ended:controller:true", audit.events.last())
+        now = 100L
+        window.open("controller", 10_000L)
+        assertTrue(window.close(ArmedWindow.REASON_KNOCK_FLOOD, sessionWasOpen = false))
+        assertEquals("closed:knock_flood:controller:false", audit.events.last())
+    }
+
+    @Test
     fun windowAutoClosesAtTheDeadline() {
         var now = 0L
         val audit = Recorder()

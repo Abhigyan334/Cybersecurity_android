@@ -995,33 +995,60 @@ def check_campaign_end(rows):
 
 
 def check_p2p(rows):
-    """D82 (Slice 17): P2P transport rows, negative case, denied row, session end."""
+    """D82/D83/D84/D85/D87/D89 (Slice 17/18): P2P rows over two armed windows.
+
+    Window 1 (Node peer, negative driver): unknown knocker, wrong key, replay, expired
+    nonce and five failed knocks -> p2p_arm_closed reason knock_flood.
+    Window 2 (browser console): browser seat enrolled through two approvals, arm code typed
+    in the page, state.get ok, app.uninstall denied, session end -> p2p_arm_closed reason
+    session_ended.
+    """
     problems = []
     transports = [r.get("transport") for r in rows]
     bad = [t for t in transports if t not in ("relay", "p2p")]
     if bad:
         problems.append(f"{len(bad)} rows carry an invalid or missing transport: {sorted(set(map(str, bad)))}")
+    non_p2p = [r.get("event_type") for r in rows if r.get("transport") != "p2p"]
+    if non_p2p:
+        problems.append(f"{len(non_p2p)} rows are not transport=p2p: {sorted(set(map(str, non_p2p)))}")
 
     def after(r):
         return r.get("after_state") or {}
 
     arm = [r for r in rows if r.get("event_type") == "p2p_arm_opened" and r.get("transport") == "p2p"]
-    if not arm:
-        problems.append("no p2p_arm_opened row with transport=p2p")
-    else:
-        a = arm[0]
+    if len(arm) < 2:
+        problems.append(f"expected at least 2 p2p_arm_opened rows (negative window + console window), got {len(arm)}")
+    for a in arm:
         if after(a).get("initiator") != "controller":
             problems.append(f"p2p_arm_opened initiator is {after(a).get('initiator')!r}")
         if a.get("indicator_location") != "controller":
             problems.append(f"p2p_arm_opened indicator_location is {a.get('indicator_location')!r}")
 
     rejected = [r for r in rows if r.get("event_type") == "p2p_handshake_rejected" and r.get("transport") == "p2p"]
+    codes = [(r.get("result") or {}).get("error_code") for r in rejected]
     if not rejected:
-        problems.append("no p2p_handshake_rejected row (negative case missing)")
+        problems.append("no p2p_handshake_rejected row (negative cases missing)")
     else:
-        codes = [(r.get("result") or {}).get("error_code") for r in rejected]
-        if "unknown_knocker" not in codes:
-            problems.append(f"p2p_handshake_rejected has no unknown_knocker case: {codes}")
+        for need in ("unknown_knocker", "signature_invalid", "replayed_nonce", "expired_nonce"):
+            if need not in codes:
+                problems.append(f"p2p_handshake_rejected has no {need} case: {codes}")
+        if codes.count("unknown_knocker") < 5:
+            problems.append(f"expected at least 5 unknown_knocker rows (knock flood), got {codes.count('unknown_knocker')}")
+
+    # D87: two local seat enrollments, each with two distinct approvers.
+    enrolled = [r for r in rows if r.get("event_type") == "p2p_seat_enrolled" and r.get("transport") == "p2p"]
+    if len(enrolled) < 2:
+        problems.append(f"expected at least 2 p2p_seat_enrolled rows (peer seat + browser seat), got {len(enrolled)}")
+    for e in enrolled:
+        approvers = after(e).get("approvers") or []
+        if len(set(approvers)) < 2:
+            problems.append(f"p2p_seat_enrolled approvers are not two distinct ids: {approvers}")
+        if e.get("command_family") != "enrollment":
+            problems.append(f"p2p_seat_enrolled command_family is {e.get('command_family')!r}")
+    if not [r for r in rows if r.get("event_type") == "approval_requested" and r.get("transport") == "p2p"]:
+        problems.append("no approval_requested row with transport=p2p")
+    if len([r for r in rows if r.get("event_type") == "approval_granted" and r.get("transport") == "p2p"]) < 4:
+        problems.append("expected at least 4 approval_granted rows with transport=p2p (2 per seat)")
 
     established = [r for r in rows if r.get("event_type") == "p2p_session_established" and r.get("transport") == "p2p"]
     pair_type = None
@@ -1029,7 +1056,7 @@ def check_p2p(rows):
         problems.append("no p2p_session_established row with transport=p2p")
     else:
         pair_type = after(established[0]).get("candidate_pair_type")
-        if pair_type not in ("host", "srflx", "relay", "unknown"):
+        if pair_type not in ("host", "prflx", "srflx", "relay", "unknown"):
             problems.append(f"candidate_pair_type is {pair_type!r}")
 
     recv = [r for r in rows if r.get("event_type") == "command_received" and r.get("action") == "state.get" and r.get("transport") == "p2p"]
@@ -1058,17 +1085,22 @@ def check_p2p(rows):
         problems.append(f"session_ended reasons: {[r.get('reason') for r in ended]}")
 
     closed = [r for r in rows if r.get("event_type") == "p2p_arm_closed" and r.get("transport") == "p2p"]
+    reasons = [after(r).get("reason") for r in closed]
     if not closed:
         problems.append("no p2p_arm_closed row with transport=p2p")
-    elif not any(after(r).get("reason") == "window_expired" for r in closed):
-        problems.append(f"p2p_arm_closed reasons: {[after(r).get('reason') for r in closed]}")
+    else:
+        if "session_ended" not in reasons:
+            problems.append(f"no p2p_arm_closed reason session_ended (D83): {reasons}")
+        if "knock_flood" not in reasons:
+            problems.append(f"no p2p_arm_closed reason knock_flood (D85): {reasons}")
 
     if problems:
         return False, "; ".join(problems)
     return True, (
-        f"transport field on all {len(rows)} rows; p2p_arm_opened + p2p_arm_closed(window_expired); "
-        f"p2p_handshake_rejected unknown_knocker; p2p_session_established candidate_pair_type={pair_type}; "
-        f"state.get success + app.uninstall denied approval_required (transport=p2p); session_ended controller_closed"
+        f"transport=p2p on all {len(rows)} rows; p2p_arm_opened x{len(arm)}; p2p_arm_closed reasons={sorted(set(reasons))}; "
+        f"p2p_handshake_rejected {sorted(set(codes))} (unknown_knocker x{codes.count('unknown_knocker')}); "
+        f"p2p_seat_enrolled x{len(enrolled)}; p2p_session_established candidate_pair_type={pair_type}; "
+        f"state.get success + app.uninstall denied approval_required; session_ended controller_closed"
     )
 
 
