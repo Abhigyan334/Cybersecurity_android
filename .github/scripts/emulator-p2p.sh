@@ -60,7 +60,9 @@ ARM_CODE_FILE=/tmp/ldah-arm-code
 ARM_CODES_FILE=/tmp/ldah-arm-codes
 STUB_PID=""
 RESULT_FAIL=0
-UI="timeout 200 python3 .github/scripts/p2p_ui.py"
+# Slice 21 (CI cycle time): short bounds on every wait; the emulator step cap (22 min)
+# stays as the backstop.
+UI="timeout 90 python3 .github/scripts/p2p_ui.py"
 
 cleanup() {
   if [ -n "$STUB_PID" ] && kill -0 "$STUB_PID" 2>/dev/null; then
@@ -78,7 +80,7 @@ if [ ! -f "$APK" ]; then
   exit 1
 fi
 
-timeout 120 adb wait-for-device || { echo "RESULT: FAIL emulator did not come online"; exit 1; }
+timeout 60 adb wait-for-device || { echo "RESULT: FAIL emulator did not come online"; exit 1; }
 PRIMARY="$(timeout 30 adb devices | awk '/^emulator-[0-9]+[[:space:]]+device/{print $1; exit}')"
 if [ -z "$PRIMARY" ]; then
   echo "RESULT: FAIL no emulator serial in adb devices"
@@ -113,7 +115,7 @@ grep -i '^content-security-policy' "$CONSOLE_HEADERS" || fail "no CSP header on 
 grep -qi "^content-security-policy: default-src 'self'" "$CONSOLE_HEADERS" || fail "CSP header is not default-src 'self'"
 
 say "p2p: browser seat key page (headless Chromium, Playwright pinned): generate key in IndexedDB, CSP, export once"
-if ! timeout 120 node tools/p2p-console/console-run.mjs --phase seat --url "$PAGE_URL" --profile "$PROFILE" --out "$CONSOLE_SEAT" > "$CONSOLE_SEAT_OUT" 2>&1; then
+if ! timeout 60 node tools/p2p-console/console-run.mjs --phase seat --url "$PAGE_URL" --profile "$PROFILE" --out "$CONSOLE_SEAT" > "$CONSOLE_SEAT_OUT" 2>&1; then
   cat "$CONSOLE_SEAT_OUT"
   fail "console seat phase"
   CONSOLE_SEAT_DISPLAY=""
@@ -128,7 +130,7 @@ fi
 
 say "p2p: install the debug APK, grant overlay + notifications, seed enrollment record, reverse loopback port"
 # Every device call is bounded: a wedged emulator must fail the phase, not hang the job.
-timeout 180 $ADB install -r "$APK" || fail "adb install"
+timeout 120 $ADB install -r "$APK" || fail "adb install"
 sleep 2
 timeout 30 $ADB shell am force-stop dev.ldah.harness
 timeout 30 $ADB shell appops set dev.ldah.harness SYSTEM_ALERT_WINDOW allow
@@ -202,7 +204,7 @@ if [ ! -s "$ARM_CODE_FILE" ]; then
 fi
 
 say "p2p: run the negative-case peer (unknown knocker, wrong key, replay, expired nonce, knock flood)"
-timeout 120 node tools/p2p-peer/peer.mjs --config "$PEER_CFG" --log "$PEER_LOG" --arm-code-file "$ARM_CODE_FILE" > "$PEER_OUT" 2>&1
+timeout 90 node tools/p2p-peer/peer.mjs --config "$PEER_CFG" --log "$PEER_LOG" --arm-code-file "$ARM_CODE_FILE" > "$PEER_OUT" 2>&1
 PEER_RC=$?
 cat "$PEER_OUT"
 echo "peer exit: $PEER_RC"
@@ -224,7 +226,7 @@ if [ ! -s "$ARM_CODE_FILE" ]; then
   fail "no arm code captured for window 2"
 else
   T_END_BEFORE="$(date +%s%3N)"
-  timeout 120 node tools/p2p-console/console-run.mjs --phase connect --url "$PAGE_URL" --signal "$SIGNAL_URL" \
+  timeout 90 node tools/p2p-console/console-run.mjs --phase connect --url "$PAGE_URL" --signal "$SIGNAL_URL" \
     --profile "$PROFILE" --arm-code-file "$ARM_CODE_FILE" --out "$CONSOLE_CONNECT" > "$CONSOLE_CONNECT_OUT" 2>&1
   CONNECT_RC=$?
   cat "$CONSOLE_CONNECT_OUT"
@@ -241,7 +243,7 @@ else
   fi
 
   say "p2p: consumed arm code refused on re-connect (no offer from the closed window)"
-  timeout 90 node tools/p2p-console/console-run.mjs --phase reconnect --url "$PAGE_URL" --signal "$SIGNAL_URL" \
+  timeout 45 node tools/p2p-console/console-run.mjs --phase reconnect --url "$PAGE_URL" --signal "$SIGNAL_URL" \
     --profile "$PROFILE" --arm-code-file "$ARM_CODE_FILE" --out "$CONSOLE_RECONNECT" > "$CONSOLE_RECONNECT_OUT" 2>&1
   RECONNECT_RC=$?
   cat "$CONSOLE_RECONNECT_OUT"
@@ -258,7 +260,7 @@ else
   if [ ! -s "$ARM_CODE_FILE" ]; then
     fail "no arm code captured for window 3"
   else
-    timeout 120 node tools/p2p-console/console-run.mjs --phase expiry --url "$PAGE_URL" --signal "$SIGNAL_URL" \
+    timeout 90 node tools/p2p-console/console-run.mjs --phase expiry --url "$PAGE_URL" --signal "$SIGNAL_URL" \
       --profile "$PROFILE" --arm-code-file "$ARM_CODE_FILE" --out "$CONSOLE_EXPIRY" > "$CONSOLE_EXPIRY_OUT" 2>&1
     EXPIRY_RC=$?
     cat "$CONSOLE_EXPIRY_OUT"

@@ -15,7 +15,11 @@ BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 
 
 def adb(*args, check=True):
-    return subprocess.run(["adb", *args], check=check, capture_output=True, text=True)
+    # Slice 21: every adb call is bounded so a wedged emulator fails fast.
+    try:
+        return subprocess.run(["adb", *args], check=check, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise SystemExit("adb timed out: " + " ".join(args))
 
 
 def dump_xml(retries=5):

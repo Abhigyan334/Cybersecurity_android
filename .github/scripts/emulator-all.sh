@@ -10,7 +10,20 @@ cd "${GITHUB_WORKSPACE:-.}"
 mkdir -p artifacts
 
 dismiss_anr() {
-  python3 .github/scripts/anr_dismiss.py 2>/dev/null | grep -q dismissed && echo "(dismissed a system ANR dialog)" || true
+  timeout 30 python3 .github/scripts/anr_dismiss.py 2>/dev/null | grep -q dismissed && echo "(dismissed a system ANR dialog)" || true
+}
+
+# Slice 21 (CI cycle time): bound each script so a broken wait fails in minutes, not tens
+# of minutes. The 22-minute emulator step cap stays as the backstop.
+script_limit() {
+  case "$1" in
+    emulator-smoke) echo 90 ;;
+    emulator-a11y-probe) echo 90 ;;
+    emulator-onboarding) echo 180 ;;
+    emulator-probe) echo 120 ;;
+    emulator-relay) echo 600 ;;
+    *) echo 300 ;;
+  esac
 }
 
 rc=0
@@ -25,7 +38,7 @@ for name in emulator-smoke emulator-a11y-probe emulator-onboarding emulator-prob
   ok=0
   for attempt in $(seq 1 "$attempts"); do
     dismiss_anr
-    if bash "$script"; then ok=1; break; fi
+    if timeout "$(script_limit "$name")" bash "$script"; then ok=1; break; fi
     echo "=== $script failed (attempt $attempt); dismissing system ANR dialogs and retrying once (D102) ==="
     dismiss_anr
     if [ "$name" = "emulator-onboarding" ]; then

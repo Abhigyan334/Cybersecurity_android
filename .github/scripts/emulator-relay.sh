@@ -17,6 +17,10 @@ ART="$PWD/artifacts"
 POLL=artifacts/relay-poll.txt
 : > "$POLL"
 exec > >(tee -a "$POLL") 2>&1
+# Slice 21 (CI cycle time): every adb and curl call is bounded so a wedged emulator or
+# loopback server fails fast (adb: 30 s, curl: 5 s connect + 200 s total for app.install).
+adb() { timeout "${ADB_TIMEOUT:-30}" command adb "$@"; }
+curl() { command curl --connect-timeout 5 --max-time "${CURL_MAX_TIME:-200}" "$@"; }
 
 RELAY_STDOUT=artifacts/relay-stdout.txt
 RELAY_LOG=artifacts/relay-log.jsonl

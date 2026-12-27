@@ -10,6 +10,9 @@ REPORT=artifacts/probe.txt
 : > "$REPORT"
 exec > >(tee -a "$REPORT") 2>&1
 
+# Slice 21 (CI cycle time): every device call is bounded so a wedged emulator fails fast.
+adb() { timeout "${ADB_TIMEOUT:-30}" command adb "$@"; }
+
 . .github/scripts/wireless-lib.sh
 
 adb wait-for-device

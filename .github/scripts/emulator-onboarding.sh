@@ -10,6 +10,8 @@ mkdir -p artifacts
 POLL=artifacts/onboarding-poll.txt
 : > "$POLL"
 exec > >(tee -a "$POLL") 2>&1
+# Slice 21 (CI cycle time): every device call is bounded so a wedged emulator fails fast.
+adb() { timeout "${ADB_TIMEOUT:-30}" command adb "$@"; }
 
 UI="python3 .github/scripts/ui.py"
 SVC="dev.ldah.harness/.persistence.HarnessAccessibilityService"
@@ -94,9 +96,9 @@ sleep 2
 adb wait-for-device
 echo "adb shell id: $(adb shell id | tr -d '\r')"
 
-say "poll logcat up to 120s for LDAH_ONBOARD_OK"
+say "poll logcat up to 90s for LDAH_ONBOARD_OK"
 FOUND=0
-for _ in $(seq 1 60); do
+for _ in $(seq 1 45); do
   OUT="$(adb logcat -d -s LdahOnboarding:I 2>/dev/null || true)"
   if echo "$OUT" | grep -q "LDAH_ONBOARD_OK"; then
     FOUND=1
@@ -147,6 +149,6 @@ elif [ "$FOUND" = "1" ]; then
   echo "RESULT: onboarding completed but the pulled ledger FAILED off-device verification"
   exit 1
 else
-  echo "RESULT: onboarding did NOT complete (LDAH_ONBOARD_OK not found within 120s)"
+  echo "RESULT: onboarding did NOT complete (LDAH_ONBOARD_OK not found within 90s)"
   exit 1
 fi

@@ -8,6 +8,8 @@ mkdir -p artifacts
 REPORT=artifacts/a11y-probe.txt
 : > "$REPORT"
 exec > >(tee -a "$REPORT") 2>&1
+# Slice 21 (CI cycle time): every device call is bounded so a wedged emulator fails fast.
+adb() { timeout "${ADB_TIMEOUT:-30}" command adb "$@"; }
 
 say() { echo; echo "=== $* ==="; }
 SVC="dev.ldah.harness/.persistence.HarnessAccessibilityService"
