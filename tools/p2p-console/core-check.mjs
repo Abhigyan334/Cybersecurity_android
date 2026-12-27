@@ -133,4 +133,44 @@ if (!ok) {
   process.exit(1);
 }
 console.log("ok envelope signature cross-check (Node crypto Ed25519)");
+// D105-D107 (Slice 22): presence room, room v3, device id and roster vectors.
+const invId = "aaaqeayeaudaocajbifqydiob4";
+eq(hexOf(C.inventoryIdBytes(invId)), "000102030405060708090a0b0c0d0e0f", "inventory id bytes");
+eq(C.inventoryIdBytes("aaaqeayeaudaocajbifqydiob5"), null, "inventory id trailing bits rejected");
+eq(await C.presenceRoom(invId), "5r7rph3q2juroempapg4htxl5i", "presence room vector");
+const rfcPub = hexToBytes("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+eq(await C.deviceIdForPublicKey(rfcPub), "21fe31df", "presence device id vector");
+eq(await C.sessionRoomV3(invId, "21fe31df"), "2vbryrdsfhxuigthedkxw27tfm", "session room v3 vector");
+const presenceNonce = u8(new Array(16).fill(0x11));
+eq(
+  hexOf(C.presenceKnockTranscript("5r7rph3q2juroempapg4htxl5i", "21fe31df", presenceNonce)),
+  "6c6461682f7032702f317c6b6e6f636b2f70726573656e63652f76317c3572377270683371326a75726f656d70617067346874786c35697c323166653331646611111111111111111111111111111111",
+  "presence knock transcript vector",
+);
+eq(C.clampWindowMinutes(0), 1, "window minutes clamped low");
+eq(C.clampWindowMinutes(99), 30, "window minutes clamped high");
+eq(C.clampWindowMinutes(7), 7, "window minutes kept");
+const pk = await C.buildPresenceKnock(seed, "seat-test", "5r7rph3q2juroempapg4htxl5i", "21fe31df", 9, presenceNonce);
+if (pk.type !== "knock" || pk.device_id !== "21fe31df" || pk.window_min !== 9) {
+  console.error("FAIL presence knock frame fields");
+  process.exit(1);
+}
+if (!C.verify(pub, C.presenceKnockTranscript(pk.room, pk.device_id, u8(Buffer.from(pk.nonce, "base64"))), u8(Buffer.from(pk.sig, "base64")))) {
+  console.error("FAIL presence knock signature");
+  process.exit(1);
+}
+console.log("ok presence knock signature");
+// Roster: most recent first, grey after 90 s, removed after 15 min.
+let rosterNow = 1000000;
+const entries = {
+  aaaaaaaa: { state: "idle", lastSeenMs: rosterNow - 5_000 },
+  bbbbbbbb: { state: "busy", lastSeenMs: rosterNow - 100_000 },
+  cccccccc: { state: "idle", lastSeenMs: rosterNow - 901_000 },
+};
+const view = C.rosterEntries(entries, rosterNow);
+eq(view.length, 2, "roster removes a device after 15 min");
+eq(view[0].device_id, "aaaaaaaa", "roster most recent first");
+eq(view[0].stale, false, "fresh device is not grey");
+eq(view[1].stale, true, "device is grey after 90 s");
+eq(view[1].state, "busy", "roster keeps state");
 console.log("CORE CHECK OK");

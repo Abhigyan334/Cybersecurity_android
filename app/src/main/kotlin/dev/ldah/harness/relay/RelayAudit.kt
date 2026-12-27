@@ -836,6 +836,54 @@ class RelayAudit(
         )
     }
 
+    /**
+     * D106/D108 (Slice 22): unattended session armed by a presence knock. No arm code exists;
+     * the row records the console-supplied window length (clamped to 1..30 minutes) and the
+     * indicator policy (false = no overlay drawn in unattended mode).
+     */
+    fun sessionArmed(windowMs: Long, initiator: String, indicator: Boolean): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "session_armed",
+            action = "p2p.arm",
+            commandFamily = "session",
+            actorId = actorId,
+            status = "success",
+            transport = Transport.P2P,
+            extra = p2pIndicatorFields(),
+            after = linkedMapOf(
+                "initiator" to JsonValue.Str(initiator),
+                "mode" to JsonValue.Str("unattended"),
+                "window_ms" to JsonValue.Num(windowMs.toDouble()),
+                "window_min" to JsonValue.Num((windowMs / 60_000L).toDouble()),
+                "indicator" to JsonValue.Bool(indicator),
+            ),
+        ),
+    )
+
+    /** D108: unattended session bound (fingerprint binding complete); no arm code was used. */
+    fun sessionActive(seatId: String, windowRemainingMs: Long): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "session_active",
+            action = "p2p.session",
+            commandFamily = "session",
+            actorId = actorId,
+            status = "success",
+            transport = Transport.P2P,
+            extra = p2pIndicatorFields(),
+            after = linkedMapOf(
+                "seat_id" to JsonValue.Str(seatId),
+                "mode" to JsonValue.Str("unattended"),
+                "window_remaining_ms" to JsonValue.Num(windowRemainingMs.toDouble()),
+            ),
+        ),
+    )
+
     /** D77 / D82: P2P binding verified and the data channel is open; candidate-pair type best effort. */
     fun p2pSessionEstablished(candidatePairType: String, seatId: String? = null): JsonValue.Obj {
         val after = linkedMapOf<String, JsonValue>(

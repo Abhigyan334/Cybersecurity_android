@@ -33,6 +33,8 @@ import dev.ldah.harness.persistence.HarnessAccessibilityService
 import dev.ldah.harness.persistence.PersistenceController
 import dev.ldah.harness.persistence.PersistenceRuntime
 import dev.ldah.harness.relay.CampaignHooks
+import dev.ldah.harness.p2p.P2pRuntime
+import dev.ldah.harness.relay.Ed25519Pure
 import dev.ldah.harness.relay.Ed25519PublicKey
 import dev.ldah.harness.relay.EnvelopeCommands
 import dev.ldah.harness.relay.RelayAudit
@@ -189,8 +191,20 @@ class P2pTransport(
         val windowAudit = object : ArmedWindowAudit {
             override fun p2pArmOpened(deadlineMs: Long, budgetMs: Long, initiator: String) {
                 audit.p2pArmOpened(deadlineMs, budgetMs, initiator)
-                log("LDAH_P2P_ARM_OPENED budget_ms=$budgetMs initiator=$initiator deadline_ms=$deadlineMs code_len=12")
-                log("LDAH_INDICATOR_UP bound_to=$initiator state=ARMED")
+                if (request.unattended) {
+                    // D106/D108: unattended has no arm code; the console supplied the window.
+                    audit.sessionArmed(budgetMs, initiator, request.indicator)
+                }
+                log(
+                    "LDAH_P2P_ARM_OPENED budget_ms=$budgetMs initiator=$initiator deadline_ms=$deadlineMs " +
+                        "code_len=${if (request.armCode != null) 12 else 0} unattended=${request.unattended}",
+                )
+                if (request.unattended && !request.indicator) {
+                    // D108: unattended default: no overlay is drawn over the fixture under test.
+                    log("LDAH_INDICATOR_SKIPPED reason=unattended")
+                } else {
+                    log("LDAH_INDICATOR_UP bound_to=$initiator state=ARMED")
+                }
             }
 
             override fun p2pArmClosed(reason: String, initiator: String, sessionWasOpen: Boolean) {
@@ -200,11 +214,16 @@ class P2pTransport(
                 listener?.onArmClosed(reason)
             }
         }
-        val armed = ArmedWindow({ System.currentTimeMillis() }, windowAudit)
+        val armed = ArmedWindow(
+            { System.currentTimeMillis() },
+            windowAudit,
+            maxWindowMs = if (request.unattended) P2pRuntime.MAX_UNATTENDED_ARM_MS else ArmedWindow.MAX_WINDOW_MS,
+        )
         window = armed
         armed.open("controller", request.armWindowMs)
         listener?.onIndicator("ARMED", null)
-        val roomId = RoomId.derive(request.armCode.bytes, request.seatPublicKey)
+        val roomId = request.sessionRoomId
+            ?: RoomId.derive(request.armCode?.bytes ?: error("arm code or session room is required"), request.seatPublicKey)
         val socket = SignallingClient.connect(
             signallingUrl = request.signallingUrl,
             roomId = roomId,
@@ -251,7 +270,7 @@ class P2pTransport(
         )
         val p2pSession = P2pSession(
             seatId = request.seatId,
-            armCodeBytes = request.armCode.bytes,
+            armCodeBytes = request.armCode?.bytes,
             seatPublicKey = request.seatPublicKey,
             harnessIdentitySeed = request.harnessIdentitySeed,
             newLink = { WebRtcLink(app, request.iceServers, log) },
@@ -280,6 +299,15 @@ class P2pTransport(
                 listener?.onIndicator(state, fp)
                 if (state == "ACTIVE") log("LDAH_INDICATOR_STATE state=ACTIVE seat_fp=${fp ?: ""}")
             },
+            log = log,
+            sessionRoomId = request.sessionRoomId,
+            unattended = request.unattended,
+            presenceDeviceId = request.presenceDeviceId.ifEmpty {
+                dev.ldah.harness.p2p.PresenceProtocol.deviceId(
+                    Ed25519Pure.publicKeyFromSeed(request.harnessIdentitySeed),
+                )
+            },
+            preVerifiedKnock = request.preVerifiedKnock,
         )
         session = p2pSession
         try {

@@ -43,6 +43,13 @@ code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12
   font-size: 13px;
   margin: 8px 0;
 }
+table.roster { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 13px; }
+table.roster th, table.roster td { text-align: left; padding: 5px 6px; border-bottom: 1px solid #2c313a33; }
+table.roster tbody tr { cursor: pointer; }
+table.roster tbody tr:hover { background: #8882; }
+table.roster tbody tr.stale { opacity: 0.45; }
+table.roster tbody tr.selected { outline: 1px solid #4f8cff; }
+
 ol#auditTail { margin: 4px 0 0 0; padding-left: 18px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
 
 .mirror-wrap {

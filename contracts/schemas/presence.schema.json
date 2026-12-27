@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ldah.invalid/contracts/presence.schema.json",
+  "title": "LDAH Presence Room Frame",
+  "description": "D105/D106 (Slice 22, v1.1-contracts). Frames in a presence room: base32(HKDF-SHA256(inventory_id, \"ldah/presence/v1\", 16)). A provisioned unattended unit keeps one outbound WebSocket to this room: it sends `presence` on connect and every 30 s, and it accepts a signed `knock` naming its device_id (window_min 1..30). Nothing else about the device is sent: device_id = first 8 hex of SHA-256(device public key).",
+  "type": "object",
+  "required": ["type", "room"],
+  "properties": {
+    "type": { "enum": ["presence", "knock", "bye"] },
+    "room": { "type": "string", "pattern": "^[a-z2-7]{26}$" }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "type": { "const": "presence" },
+        "room": { "type": "string", "pattern": "^[a-z2-7]{26}$" },
+        "device_id": { "type": "string", "pattern": "^[0-9a-f]{8}$" },
+        "state": { "enum": ["idle", "busy"] },
+        "protocol": { "const": "ldah/presence/1" }
+      },
+      "required": ["type", "room", "device_id", "state", "protocol"],
+      "additionalProperties": false
+    },
+    {
+      "properties": {
+        "type": { "const": "knock" },
+        "room": { "type": "string", "pattern": "^[a-z2-7]{26}$" },
+        "device_id": { "type": "string", "pattern": "^[0-9a-f]{8}$" },
+        "seat_id": { "type": "string", "minLength": 1 },
+        "window_min": { "type": "integer", "minimum": 1, "maximum": 30 },
+        "nonce": { "type": "string", "minLength": 16 },
+        "sig": { "type": "string", "minLength": 16 }
+      },
+      "required": ["type", "room", "device_id", "seat_id", "window_min", "nonce", "sig"],
+      "additionalProperties": false
+    },
+    {
+      "properties": {
+        "type": { "const": "bye" },
+        "room": { "type": "string", "pattern": "^[a-z2-7]{26}$" },
+        "device_id": { "type": "string", "pattern": "^[0-9a-f]{8}$" },
+        "reason": { "enum": ["unknown_knocker", "session_active", "arm_consumed"] }
+      },
+      "required": ["type", "room", "device_id", "reason"],
+      "additionalProperties": false
+    }
+  ]
+}

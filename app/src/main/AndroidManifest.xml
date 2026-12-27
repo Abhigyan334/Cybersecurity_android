@@ -16,6 +16,10 @@
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <!-- ADB sockets to the device's own wireless debugging port (D46). Loopback sockets need this too. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- D105 (Slice 22): presence socket reconnects at once on a network change. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- D105 (Slice 22): start the presence service after a device reboot (unattended mode only). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- No QUERY_ALL_PACKAGES. App inventory goes through `pm list packages` on the shell session. -->
 
     <application
@@ -85,6 +89,25 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="lab device automation harness keep-alive relay channel" />
         </service>
+
+        <!-- D105 (Slice 22): presence foreground service for a provisioned unattended unit (START_STICKY). -->
+        <service
+            android:name=".p2p.PresenceService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="lab device automation harness presence (unattended)" />
+        </service>
+
+        <!-- D105 (Slice 22): boot path for a provisioned unattended unit. Starts nothing in attended mode. -->
+        <receiver
+            android:name=".provisioning.ProvisioningBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Projection fallback service (D12, D34). Started ONLY after a granted createScreenCaptureIntent() consent. -->
         <service

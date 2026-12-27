@@ -1384,6 +1384,140 @@ its attachment; no standalone repo change), **Superseded** (replaced by a later 
 - `srflx` candidate pair: code path exists; with `iceServers: []` no STUN is configured,
   so only `host`/`prflx` occur in CI.
 
+## Slice 22 (D104-D109): unattended operation — contract tag `v1.1-contracts`
+
+This slice makes the harness a device an operator can leave alone: a provisioned unit
+announces itself in a presence room at boot, the console lists the devices it sees and the
+operator connects with a tap. There is no arm code on the device screen and nobody at the
+device. The wire protocol inside a session (binding, framing, video, input, ledger rows) and
+the attended mode are unchanged.
+
+### D104 provisioning file (`assets/ldah_provisioning.json`)
+
+- Fields: `signalling_url` (existing URL validation: `wss://host[:port][/path]`, or
+  `ws://127.0.0.1` only), `inventory_id` (128-bit base32, 26 lowercase characters), `mode`
+  (`"attended"` | `"unattended"`), optional `indicator` (`"on"` | `"off"`, default off, D108).
+- Absent: today's behaviour exactly (manual settings, arm code, attended).
+- Present: the settings screen shows those values read-only (`RESULT=provisioned mode=...
+  inventory=... indicator=... (read-only)`); manual arming in mode unattended is refused
+  (`LDAH_P2P_ARM_REFUSED reason=unattended_mode`) with a clear on-device message.
+- Missing, malformed or invalid (including a URL that fails validation): fail closed. Manual
+  arm is refused with `provisioning_invalid`; unattended mode is refused with the clear
+  on-device message `RESULT=refused:<code> ...`; no presence socket is started.
+- The file carries no secret that could run a console; `inventory_id` only names a room.
+- CI generates the file at build time from Gradle properties
+  (`-Pldah.provisioning.url=... -Pldah.provisioning.mode=unattended
+  -Pldah.provisioning.indicator=off`; task `generateProvisioning` writes the asset into the
+  debug APK with a random `inventory_id`). Without the property there is no asset. Production
+  provisioning is produced by the operator's build step (see RUNBOOK.md §11).
+
+### D105 presence (the doorbell)
+
+- Presence room = `base32(HKDF-SHA256(inventory_id, "ldah/presence/v1", 16))` (lowercase
+  base32, 26 characters, same room-id shape the signalling service uses).
+  Test vector: inventory `000102030405060708090a0b0c0d0e0f` (id
+  `aaaqeayeaudaocajbifqydiob4`) -> `5r7rph3q2juroempapg4htxl5i`.
+- `device_id` = first 8 hex of `SHA-256(device public key)` where the device public key is
+  the harness identity Ed25519 public key (`files/p2p/identity.json`). Nothing else about the
+  device is sent: no name, no model, no numbers. Vector: RFC 8032 public key
+  `d75a9801...f707511a` -> `21fe31df`.
+- Frame `presence` (schema `contracts/schemas/presence.schema.json`):
+  `{ device_id, state: "idle"|"busy", protocol: "ldah/presence/1", room, type: "presence" }`,
+  canonical JSON. Sent on connect, every 30 s, and at once when the state changes (busy on an
+  accepted knock, idle when the session/window ends).
+- While a provisioned unit is in mode unattended it keeps ONE outbound WebSocket to the
+  signalling service in its presence room and nothing else. Reconnect backoff is exponential
+  1, 2, 4, ... 60 s, and it reconnects at once on a network change
+  (`ConnectivityManager.registerDefaultNetworkCallback`). Started by the application process
+  start (`HarnessApplication`), by the boot path (`ProvisioningBootReceiver`, BOOT_COMPLETED)
+  and kept by the specialUse foreground service `PresenceService` with `START_STICKY`
+  (process kill restarts it; force-stop does not). Stopped cleanly when unattended mode is
+  off. No inbound port, ever.
+
+### D106 auto-arm (knock in the presence room)
+
+- The console sends `knock` in the presence room naming a `device_id`:
+  `{ type: "knock", room: <presence room>, device_id, seat_id, window_min, nonce, sig }`.
+  `sig` is Ed25519 by the enrolled seat key over
+  `"ldah/p2p/1|knock/presence/v1|<presence_room>|<device_id>" || nonce` (16..64 bytes;
+  the same 16-byte nonce the other peers use). `window_min` is clamped to [1, 30] (was a
+  fixed 5 minutes in attended mode).
+- The targeted harness answers only if: (a) the knock signature verifies against an active
+  enrolled seat with that `seat_id`; (b) the DTLS fingerprint binding completes (D77) in the
+  session room; (c) no session or armed window is active on it.
+- In unattended mode NO arm code is displayed, generated, logged or required; the fingerprint
+  binding is the whole proof. Attended mode keeps the arm code exactly as it is.
+- Negative cases: an unenrolled or wrong-key knock is refused (`bye` reason
+  `unknown_knocker` in the presence room) and audited (`p2p_handshake_rejected`); a knock
+  for an unknown `device_id` is ignored with no reply; a knock while a session is active is
+  refused (`bye` reason `session_active`) and audited.
+- Session room v3 (one per device in the inventory):
+  `base32(HKDF-SHA256(inventory_id || device_id, "ldah/p2p/room/v3", 16))`. Vector:
+  inventory above + device `21fe31df` -> `2vbryrdsfhxuigthedkxw27tfm`. The attended room v2
+  (`ldah/p2p/room/v2`, arm code + seat key) is unchanged.
+- After a verified knock the harness opens its armed window with the console-supplied length
+  (recorded in `p2p_arm_opened` and `session_armed`), joins the v3 room and sends the offer.
+  The v3 offer carries `device_id` and NO `harness_proof`; the console checks
+  `offer.device_id == SHA-256(harness_pub)[:8] == knocked device_id` before answering. The
+  rest of the handshake (nonce TTL, answer signature, binding frame) is unchanged.
+- On session end the harness closes the session room socket and the armed window, and
+  returns to presence state `idle` WITHOUT dropping the presence connection; the next knock
+  succeeds with no presence reconnect.
+
+### D107 console roster
+
+- The console page has a roster panel (`inventory_id`, window minutes 1..30, table of
+  `device_id`, `state`, `last seen`), most recent first. Tap a row = connect (presence knock
+  + v3 session, no arm code). The console reads nothing else from the device and shows
+  nothing else.
+- A device that stops announcing goes grey after 90 s and is removed after 15 min; it comes
+  back on its own with no operator action (the next presence frame re-adds the row).
+- Roster rules are pure functions in `web/console-core.js` (`rosterEntries`,
+  `presenceRoom`, `sessionRoomV3`, `buildPresenceKnock`), cross-checked in
+  `tools/p2p-console/core-check.mjs`.
+
+### D108 indicator policy
+
+- Attended mode: the overlay indicator is unchanged.
+- Unattended mode: the overlay is NOT drawn (default). Rationale (in the code comment in
+  `P2pRuntime`): a device running unattended has nobody at the screen, and an overlay that
+  paints over whatever the bench is running disturbs the very fixture under test.
+- `indicator=on` in the provisioning file keeps the overlay available in unattended mode;
+  default off. The record is `session_armed` and `session_active` ledger rows (with the
+  window length and `indicator: false`), the console's active-session banner (bound channel,
+  window countdown) and the release-code path (unchanged).
+
+### D109 evidence / contract changes
+
+- Ledger event types added: `session_armed` (unattended, no arm code; `after_state.mode`,
+  `window_ms`, `window_min`, `indicator`) and `session_active` (`after_state.mode`,
+  `seat_id`, `window_remaining_ms`); `audit.schema.json` draft 17 adds both and requires
+  transport `p2p`, `command_family: session`, `initiator`/`indicator_location: controller`,
+  `after_state.mode: unattended`. The existing `p2p_arm_opened`, `p2p_arm_closed`,
+  `p2p_handshake_rejected`, `p2p_session_established`, `command_received` /
+  `command_finished` rows are unchanged.
+- New schema `contracts/schemas/presence.schema.json` (presence / knock / bye frames).
+- New blocking CI job `unattended-control` + `.github/scripts/emulator-unattended.sh` +
+  `tools/p2p-peer/unattended.mjs` + `console-run.mjs --phase roster`: provisioned emulator
+  and loopback stub; presence announced within 30 s of the app start; roster tap -> bind ->
+  `state.get` with no arm code anywhere; active knock refused; idle within 5 s with the
+  presence socket kept; second session with no presence reconnect; unenrolled knock refused
+  and audited; unknown `device_id` ignored; process kill (not force-stop) -> presence back
+  within 5 min; `ss -lntup` shows no listener owned by the harness; APK size delta against
+  the attended build; ledger checked with `verify_ledger.py --expect-unattended`.
+- Attended CI (`p2p-control`, `v1-gate`) and the relay workflow are unchanged.
+- Tags: `v1.1-contracts` (contracts). The attended path, seats, approvals, release codes,
+  block budget caps and the wire protocol inside a session did not change.
+
+| Decision | Status | Evidence |
+| --- | --- | --- |
+| D104 Provisioned unit | Done | `provisioning/Provisioning.kt`, `ProvisioningTest`; Gradle `generateProvisioning`; CI `unattended-control`; RUNBOOK §11 |
+| D105 Presence | Done | `p2p/Presence.kt`, `PresenceClient.kt`, `PresenceRuntime.kt`, `PresenceService.kt`, `ProvisioningBootReceiver.kt`; `PresenceTest`; CI `unattended-control` |
+| D106 Auto-arm | Done | `PresenceRuntime` presence-room knock; `P2pSession` pre-verified offer, room v3, no arm proof; `P2pTransport` unattended window 1..30 min; CI roster + negatives |
+| D107 Console roster | Done | `web/index.html`, `web/console.js`, `web/console-core.js` (`rosterEntries`); `core-check.mjs`; CI `roster` phase |
+| D108 Indicator policy | Done | no overlay by default in unattended (`LDAH_INDICATOR_SKIPPED`); `indicator=on` keeps it; `session_armed`/`session_active` rows; CI checks |
+| D109 Evidence | Done | `emulator-unattended.sh`, `tools/p2p-peer/unattended.mjs`, `verify_ledger.py --expect-unattended`; results in KNOWN_LIMITS.md §10-11 |
+
 ## CI traps (D44)
 
 Three runner facts learned on the way to the green CI gate:

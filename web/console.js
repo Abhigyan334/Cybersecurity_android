@@ -9,6 +9,7 @@
   const ids = [
     "pageState", "seatKey", "seatChecksum", "seatDisplay", "seatId", "seatFingerprint", "seatExportOut", "seatMsg",
     "signalUrl", "armCode", "connectMsg", "channelStatus", "stateBlock", "resultBlock", "auditTail",
+    "inventoryId", "rosterWindowMin", "rosterConnectBtn", "rosterMsg", "rosterRows",
     "seatGenerateBtn", "seatExportBtn", "seatHideExportBtn", "seatImportBtn", "seatImportIn",
     "connectBtn", "stateBtn", "deniedBtn", "campaignHoldBtn", "campaignResumeBtn", "endSessionBtn",
     "mirrorCanvas", "mirrorNotice", "videoStats", "mirrorWrap",
@@ -45,6 +46,20 @@
   let connectStartedAt = 0;
   let stateRequestedAt = 0;
   let audit = [];
+
+  // D105-D107 (Slice 22): presence roster (unattended mode).
+  let presenceWs = null;
+  let presenceRoomId = null;
+  let inventoryIdText = "";
+  let presenceConnects = 0;
+  let presenceOpen = false;
+  let rosterMap = {};
+  let rosterSelected = null;
+  let rosterFirstSeenAt = null;
+  let pendingUnattended = null;
+  let unattendedSession = false;
+  let presenceByes = [];
+  let lastPresenceBye = null;
 
   // D91/D95/D97 (Slice 19): video mirror state (WebCodecs), input, campaign buttons.
   const CANVAS_W = 360;
@@ -861,6 +876,213 @@
     }
   }
 
+  // ---------------------------------------------------------------- presence roster (D105-D107, Slice 22)
+
+  function rosterRowsNow() {
+    return C.rosterEntries(rosterMap, Date.now());
+  }
+
+  function renderRoster() {
+    const now = Date.now();
+    const rows = C.rosterEntries(rosterMap, now);
+    els.rosterRows.innerHTML = "";
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      tr.setAttribute("data-testid", "roster-row-" + row.device_id);
+      tr.setAttribute("data-device-id", row.device_id);
+      tr.className = "roster-row" + (row.stale ? " stale" : "") + (rosterSelected === row.device_id ? " selected" : "");
+      const tdId = document.createElement("td");
+      tdId.textContent = row.device_id;
+      const tdState = document.createElement("td");
+      tdState.textContent = row.stale ? row.state + " (grey)" : row.state;
+      const tdSeen = document.createElement("td");
+      tdSeen.textContent = Math.round(row.age_ms / 1000) + " s ago";
+      tr.appendChild(tdId);
+      tr.appendChild(tdState);
+      tr.appendChild(tdSeen);
+      tr.addEventListener("click", () => {
+        connectUnattended(row.device_id).catch((e) => fail(String(e && e.message ? e.message : e)));
+      });
+      els.rosterRows.appendChild(tr);
+    }
+    for (const id of Object.keys(rosterMap)) {
+      if (now - rosterMap[id].lastSeenMs > C.ROSTER_REMOVE_MS) delete rosterMap[id];
+    }
+  }
+
+  function closePresence() {
+    try {
+      if (presenceWs) presenceWs.close();
+    } catch {}
+    presenceWs = null;
+    presenceOpen = false;
+  }
+
+  async function openRoster() {
+    const inventory = (els.inventoryId.value || "").trim().toLowerCase();
+    if (!C.inventoryIdBytes(inventory)) {
+      els.rosterMsg.textContent = "inventory id invalid (26 lowercase base32 characters)";
+      return;
+    }
+    const signalUrl = els.signalUrl.value.trim().replace(/\/$/, "");
+    if (!validSignalUrl(signalUrl)) {
+      els.rosterMsg.textContent = "signalling URL must be wss:// or ws://127.0.0.1";
+      return;
+    }
+    closePresence();
+    inventoryIdText = inventory;
+    presenceRoomId = await C.presenceRoom(inventory);
+    els.rosterMsg.textContent = "opening presence room";
+    const wsRef = new WebSocket(signalUrl + "/room/" + presenceRoomId);
+    presenceWs = wsRef;
+    wsRef.onopen = () => {
+      presenceOpen = true;
+      presenceConnects += 1;
+      els.rosterMsg.textContent = "listening for devices";
+      event("presence.open room_len=" + presenceRoomId.length);
+    };
+    wsRef.onmessage = (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      if (msg.type === "presence" && typeof msg.device_id === "string") {
+        const state = msg.state === "busy" ? "busy" : "idle";
+        if (rosterFirstSeenAt === null) rosterFirstSeenAt = Date.now();
+        rosterMap[msg.device_id] = { state, lastSeenMs: Date.now() };
+        event("presence.seen device=" + msg.device_id + " state=" + state);
+        renderRoster();
+        return;
+      }
+      if (msg.type === "bye") {
+        lastPresenceBye = msg.reason || "bye";
+        presenceByes.push(lastPresenceBye);
+        event("presence.bye " + lastPresenceBye);
+        if (pendingUnattended && pageState === "connecting" && !offerHandled && /unknown_knocker|session_active|arm_consumed/.test(lastPresenceBye)) {
+          fail("refused: " + lastPresenceBye);
+        }
+      }
+    };
+    wsRef.onclose = () => {
+      if (presenceWs !== wsRef) return;
+      presenceOpen = false;
+      els.rosterMsg.textContent = "presence socket closed";
+    };
+    wsRef.onerror = () => {
+      if (presenceWs === wsRef) els.rosterMsg.textContent = "presence socket error";
+    };
+  }
+
+  async function connectUnattended(targetDeviceId) {
+    if (pageState === "connecting" || channelState === "bound" || channelState === "open") return;
+    if (!presenceWs || presenceWs.readyState !== WebSocket.OPEN) {
+      fail("roster is not open");
+      return;
+    }
+    lastError = null;
+    lastResult = null;
+    boundMs = null;
+    firstStateMs = null;
+    deviceId = null;
+    campaignId = null;
+    boundSeatId = null;
+    offerHandled = false;
+    offerWaiters = [];
+    pendingResults = new Map();
+    resetVideo();
+    inputState = { lastCommand: null, lastStatus: null, lastError: null, lastAtMs: null, lastRoundTripMs: null, count: 0 };
+    diag = newDiagState();
+    armDeadlinePerf = null;
+    renderDiagnostics();
+    campaignState = { holdStatus: null, holdError: null, resumeStatus: null, resumeError: null };
+    if (!seed || !publicKey) {
+      fail("no seat key: generate or import one first");
+      return;
+    }
+    const signalUrl = els.signalUrl.value.trim().replace(/\/$/, "");
+    if (!validSignalUrl(signalUrl)) {
+      fail("signalling URL must be wss:// or ws://127.0.0.1");
+      return;
+    }
+    const inventory = inventoryIdText || (els.inventoryId.value || "").trim().toLowerCase();
+    const windowMin = C.clampWindowMinutes(els.rosterWindowMin.value);
+    rosterSelected = targetDeviceId;
+    pendingUnattended = { deviceId: targetDeviceId, windowMin, inventory };
+    unattendedSession = true;
+    renderRoster();
+    setState("connecting");
+    els.connectMsg.textContent = "knocking " + targetDeviceId;
+    try {
+      currentRoom = await C.sessionRoomV3(inventory, targetDeviceId);
+    } catch (e) {
+      fail(String(e && e.message ? e.message : e));
+      return;
+    }
+    connectStartedAt = performance.now();
+    event("connect.started room_len=" + currentRoom.length + " unattended=true");
+    try {
+      ws = new WebSocket(signalUrl + "/room/" + currentRoom);
+    } catch (e) {
+      fail("websocket failed: " + String(e && e.message ? e.message : e));
+      return;
+    }
+    ws.onopen = async () => {
+      try {
+        const knock = await C.buildPresenceKnock(seed, seatIdText, presenceRoomId, targetDeviceId, windowMin, null);
+        presenceWs.send(JSON.stringify(knock));
+        event("knock.presence.sent device=" + targetDeviceId + " window_min=" + windowMin);
+        offerWaiters.forEach((w) => w());
+        if (offerTimer) clearTimeout(offerTimer);
+        offerTimer = setTimeout(() => {
+          if (!offerHandled && pageState === "connecting") {
+            fail("no offer: device did not answer the knock in time");
+            closeTransport();
+          }
+        }, 10000);
+      } catch (e) {
+        fail("knock failed: " + String(e && e.message ? e.message : e));
+      }
+    };
+    ws.onmessage = (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      handleSignal(msg).catch((e) => fail("signal error: " + String(e && e.message ? e.message : e)));
+    };
+    ws.onclose = () => {
+      if (channelState === "bound" || channelState === "open") {
+        if (channelState !== "ended") {
+          channelState = "closed";
+          els.channelStatus.textContent = "channel: closed (signalling socket closed)";
+          event("signalling.closed");
+          updateButtons();
+        }
+      } else if (pageState === "connecting") {
+        fail("signalling socket closed before the channel opened");
+      }
+    };
+    ws.onerror = () => {
+      if (pageState === "connecting") els.connectMsg.textContent = "signalling socket error";
+    };
+  }
+
+  // Test hook: send a presence knock for the selected device while a session is active (D109).
+  async function sendPresenceKnock() {
+    if (!presenceWs || presenceWs.readyState !== WebSocket.OPEN || !seed) return false;
+    const device = (pendingUnattended && pendingUnattended.deviceId) || rosterSelected;
+    if (!device) return false;
+    const windowMin = C.clampWindowMinutes(els.rosterWindowMin.value);
+    const knock = await C.buildPresenceKnock(seed, seatIdText, presenceRoomId, device, windowMin, null);
+    presenceWs.send(JSON.stringify(knock));
+    event("knock.presence.sent device=" + device + " window_min=" + windowMin + " while_active=true");
+    return true;
+  }
+
   // ---------------------------------------------------------------- signalling / WebRTC
 
   function validSignalUrl(url) {
@@ -931,6 +1153,10 @@
     armDeadlinePerf = null;
     renderDiagnostics();
     campaignState = { holdStatus: null, holdError: null, resumeStatus: null, resumeError: null };
+    pendingUnattended = null;
+    unattendedSession = false;
+    rosterSelected = null;
+    renderRoster();
     setState("connecting");
     els.connectMsg.textContent = "connecting";
     if (!seed || !publicKey) {
@@ -1019,20 +1245,36 @@
   }
 
   async function handleOffer(offer) {
-    const arm = C.armCodeParse(els.armCode.value);
     const hPub = offer.harness_pub ? C.unb64(offer.harness_pub) : null;
-    const hProof = offer.harness_proof ? C.unb64(offer.harness_proof) : null;
     const expectedFp = C.fingerprintFromSdp(offer.sdp);
-    if (!arm || !hPub || hPub.length !== 32 || !hProof || !expectedFp) {
-      fail("offer is missing arm proof or fingerprint");
+    if (!hPub || hPub.length !== 32 || !expectedFp) {
+      fail("offer is missing harness_pub or fingerprint");
       return;
     }
-    const expectedProof = await C.armProof(arm.bytes, hPub, currentRoom);
-    if (!C.equalBytes(expectedProof, hProof)) {
-      fail("harness_proof_invalid: the offer does not know this arm code");
-      return;
+    if (pendingUnattended) {
+      // D106: unattended offers carry no arm proof. The DTLS fingerprint binding is the
+      // proof; the offer must name the knocked device_id and match SHA-256(harness_pub).
+      const wanted = pendingUnattended.deviceId;
+      const derived = await C.deviceIdForPublicKey(hPub);
+      if (offer.device_id !== wanted || derived !== wanted) {
+        fail("offer_device_mismatch: offer does not belong to the knocked device");
+        return;
+      }
+      event("offer.device_verified device=" + wanted + " harness_fp=" + expectedFp.slice(0, 8));
+    } else {
+      const arm = C.armCodeParse(els.armCode.value);
+      const hProof = offer.harness_proof ? C.unb64(offer.harness_proof) : null;
+      if (!arm || !hProof) {
+        fail("offer is missing arm proof or fingerprint");
+        return;
+      }
+      const expectedProof = await C.armProof(arm.bytes, hPub, currentRoom);
+      if (!C.equalBytes(expectedProof, hProof)) {
+        fail("harness_proof_invalid: the offer does not know this arm code");
+        return;
+      }
+      event("offer.proof_verified harness_fp=" + expectedFp.slice(0, 8));
     }
-    event("offer.proof_verified harness_fp=" + expectedFp.slice(0, 8));
     harnessFp = expectedFp;
     harnessPub = hPub;
     offerNonceB64 = offer.nonce;
@@ -1225,6 +1467,10 @@
     sendSignal({ type: "bye", room: currentRoom, reason: "controller_closed" });
     channelState = "ended";
     armDeadlinePerf = 0;
+    pendingUnattended = null;
+    rosterSelected = null;
+    unattendedSession = false;
+    renderRoster();
     event("session.end controller_closed");
     renderDiagnostics();
     video.framesAtClose = video.framesDecoded;
@@ -1253,6 +1499,7 @@
   els.campaignHoldBtn.addEventListener("click", () => sendCampaign("hold"));
   els.campaignResumeBtn.addEventListener("click", () => sendCampaign("resume"));
   els.endSessionBtn.addEventListener("click", endSession);
+  els.rosterConnectBtn.addEventListener("click", () => openRoster().catch((e) => fail(String(e && e.message ? e.message : e))));
   els.mirrorCanvas.addEventListener("pointerdown", (ev) => {
     if (channelState !== "bound") return;
     pointerDown = { x: ev.clientX, y: ev.clientY, t: performance.now() };
@@ -1302,6 +1549,7 @@
   renderDiagnostics();
   statsTimer = setInterval(statsTick, 500);
   setInterval(diagTick, 500);
+  setInterval(renderRoster, 2000);
 
   // Test hooks (D89/D96): read-only view of non-secret state for Playwright assertions.
   window.__ldahConsole = {
@@ -1323,6 +1571,18 @@
           ? { command_id: lastResult.command_id, status: lastResult.status, error_code: lastResult.error_code || null }
           : null,
         lastError,
+        // D105-D107 (Slice 22): presence roster and unattended session state.
+        unattended: unattendedSession || pendingUnattended !== null,
+        presence: {
+          connected: presenceOpen,
+          room: presenceRoomId,
+          connects: presenceConnects,
+          firstSeenAt: rosterFirstSeenAt,
+          byes: presenceByes.slice(),
+          lastBye: lastPresenceBye,
+          roster: rosterRowsNow(),
+          selected: rosterSelected,
+        },
         video: {
           supported: video.supported,
           configured: video.configured,
@@ -1381,6 +1641,9 @@
     },
     deviceToCanvas(dx, dy) {
       return deviceToCanvas(dx, dy);
+    },
+    knockPresence() {
+      return sendPresenceKnock();
     },
   };
 

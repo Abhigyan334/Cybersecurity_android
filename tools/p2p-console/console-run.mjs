@@ -14,6 +14,11 @@
 //                      push (window expiry mid-stream): page says expired + re-arm, no frames
 //                      after the close
 //   --phase reconnect  try the same (consumed) arm code again: refused (no offer)
+//   --phase roster     D105-D109 (Slice 22): open the presence roster, wait for the
+//                      provisioned device row, tap it to connect (no arm code), state.get,
+//                      knock again while active (refused session_active), end the session
+//                      (device idle within 5 s, presence socket kept), second tap connects
+//                      with no presence reconnect, end again
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -29,6 +34,8 @@ const URL = arg("--url", "http://127.0.0.1:8787/");
 const PROFILE = arg("--profile", "/tmp/ldah-console-profile");
 const SIGNAL = arg("--signal", "");
 const ARM_CODE_FILE = arg("--arm-code-file", "");
+const INVENTORY_ID = arg("--inventory-id", "");
+const ROSTER_WINDOW_MIN = arg("--window-min", "5");
 const OUT = arg("--out", "artifacts/p2p-console.json");
 const SERIAL = arg("--serial", process.env.ANDROID_SERIAL || "");
 
@@ -290,6 +297,136 @@ async function main() {
     console.log(`CONSOLE_SEAT_DISPLAY=${st.seatDisplay}`);
     console.log(`CONSOLE_SEAT_ID=${st.seatId}`);
     console.log(`CONSOLE_SEAT_FP=${st.seatFingerprint}`);
+    await context.close();
+    return;
+  }
+
+  if (PHASE === "roster") {
+    assert(INVENTORY_ID, "--inventory-id is required");
+    assert(SIGNAL, "--signal is required");
+    const st = await waitFor(page, (s) => !!s.seatDisplay, 8000, "seat key loaded");
+    await page.fill('[data-testid="signal-url"]', SIGNAL);
+    await page.fill('[data-testid="inventory-id"]', INVENTORY_ID);
+    await page.fill('[data-testid="roster-window-min"]', String(ROSTER_WINDOW_MIN));
+    const tOpen = Date.now();
+    await page.click('[data-testid="roster-connect"]');
+    const seen = await waitFor(
+      page,
+      (s) => s.presence.connected && s.presence.roster.length >= 1 && s.presence.roster[0].state === "idle",
+      35000,
+      "roster row for the provisioned device",
+    );
+    const presenceSeenMs = Date.now() - tOpen;
+    const device = seen.presence.roster[0].device_id;
+    out("roster_seen", { device_id: device, presence_seen_ms: presenceSeenMs, rows: seen.presence.roster.length });
+    assert(/^[0-9a-f]{8}$/.test(device), `roster device id is ${device}`);
+    const row = `[data-testid="roster-rows"] [data-device-id="${device}"]`;
+    assert((await page.locator(row).count()) === 1, "roster row for the device is missing on the page");
+    const rowText = (await page.locator(row).textContent()) || "";
+    assert(rowText.includes(device) && rowText.includes("idle"), `roster row text is '${rowText}'`);
+
+    const t1 = Date.now();
+    await page.click(row);
+    const bound = await waitFor(page, (s) => s.channelState === "bound", 30000, "channel bound (unattended)");
+    const boundWallMs = Date.now() - t1;
+    assert(bound.deviceId, "binding frame carried no device_id");
+    assert(bound.unattended === true, "page did not mark the session unattended");
+    out("channel_bound", { bound_ms_wall: boundWallMs, bound_ms_page: bound.boundMs, device_id: bound.deviceId });
+
+    const tState = Date.now();
+    await page.click('[data-testid="state-get"]');
+    const withState = await waitFor(
+      page,
+      (s) => s.lastResult && s.lastResult.status && s.firstStateMs !== null,
+      15000,
+      "state.get result",
+    );
+    assert(withState.lastResult.status === "ok", `state.get was not ok: ${JSON.stringify(withState.lastResult)}`);
+    out("state_get", { status: withState.lastResult.status, first_state_ms: withState.firstStateMs, wall_ms: Date.now() - tState });
+    assert(withState.boundMs !== null && withState.diagnostics && withState.diagnostics.armSecondsLeft !== null, "no active-session banner/window data");
+
+    // D109 negative: knock while a session is active -> refused session_active + audited.
+    const byeBefore = (await stateOf(page)).presence.byes.length;
+    const sentAgain = await page.evaluate(() => window.__ldahConsole.knockPresence());
+    assert(sentAgain === true, "presence knock hook did not send");
+    const activeRefused = await waitFor(
+      page,
+      (s) => s.presence.byes.length > byeBefore && s.presence.byes.includes("session_active"),
+      8000,
+      "bye session_active (knock while active)",
+    );
+    out("active_knock_refused", { reason: "session_active", byes: activeRefused.presence.byes });
+
+    // D109: session end -> device idle within 5 s, presence socket still open.
+    const tEnd = Date.now();
+    await page.click('[data-testid="end-session"]');
+    await waitFor(page, (s) => s.channelState === "ended" || s.pageState === "ended", 8000, "session ended");
+    const idle = await waitFor(
+      page,
+      (s) => s.presence.roster.some((r) => r.device_id === device && r.state === "idle"),
+      8000,
+      "device idle after session end",
+    );
+    const idleMs = Date.now() - tEnd;
+    assert(idleMs <= 5000, `device returned to idle in ${idleMs} ms (limit 5000 ms)`);
+    assert(
+      idle.presence.connected === true && idle.presence.connects === 1,
+      `presence socket was dropped: connected=${idle.presence.connected} connects=${idle.presence.connects}`,
+    );
+    out("session_ended", { idle_ms: idleMs, presence_connects: idle.presence.connects });
+
+    // D109: next knock succeeds with no presence reconnect.
+    const t2 = Date.now();
+    await page.click(row);
+    const bound2 = await waitFor(page, (s) => s.channelState === "bound", 30000, "second session bound");
+    const bound2Ms = Date.now() - t2;
+    assert(
+      bound2.presence.connects === 1 && bound2.presence.connected === true,
+      "presence socket reconnected between sessions",
+    );
+    await page.click('[data-testid="state-get"]');
+    const state2 = await waitFor(page, (s) => s.lastResult && s.lastResult.status === "ok", 15000, "second state.get result");
+    assert(state2.lastResult.status === "ok", "second state.get was not ok");
+    const t3 = Date.now();
+    await page.click('[data-testid="end-session"]');
+    await waitFor(page, (s) => s.channelState === "ended" || s.pageState === "ended", 8000, "second session ended");
+    const idle2 = await waitFor(
+      page,
+      (s) => s.presence.roster.some((r) => r.device_id === device && r.state === "idle"),
+      8000,
+      "device idle after second session",
+    );
+    const idle2Ms = Date.now() - t3;
+    assert(idle2Ms <= 5000, `device returned to idle in ${idle2Ms} ms after second session`);
+
+    const result = {
+      chromium_version: version,
+      seat_id: st.seatId,
+      seat_fingerprint: st.seatFingerprint,
+      device_id: device,
+      inventory_id: INVENTORY_ID,
+      window_min: Number(ROSTER_WINDOW_MIN),
+      presence_seen_ms: presenceSeenMs,
+      knock_to_bound_ms: boundWallMs,
+      page_bound_ms: bound.boundMs,
+      first_state_get_ms: withState.firstStateMs,
+      state_get_status: withState.lastResult.status,
+      active_knock_refused: true,
+      active_knock_reason: "session_active",
+      idle_after_session_end_ms: idleMs,
+      presence_connects: idle.presence.connects,
+      presence_connected_after_session_end: idle.presence.connected,
+      second_session_bound_ms: bound2Ms,
+      second_state_get_status: state2.lastResult.status,
+      second_idle_ms: idle2Ms,
+      presence_byes: idle2.presence.byes,
+      csp_violations: cspViolations.length,
+    };
+    fs.writeFileSync(OUT, JSON.stringify(result, null, 2));
+    console.log(
+      `CONSOLE_ROSTER_RESULT device_id=${device} bound_ms=${boundWallMs} first_state_ms=${withState.firstStateMs} ` +
+        `idle_ms=${idleMs} second_bound_ms=${bound2Ms} presence_connects=${idle.presence.connects} active_knock=session_active`,
+    );
     await context.close();
     return;
   }

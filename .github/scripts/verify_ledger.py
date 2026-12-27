@@ -1160,6 +1160,101 @@ def check_p2p(rows):
     )
 
 
+def check_unattended(rows):
+    """D104-D109 (Slice 22): unattended operation on a provisioned unit.
+
+    Every row is transport=p2p. Two sessions from the console roster (first session, then a
+    second after the device returned to idle) plus the negative cases (unenrolled knock,
+    knock while a session is active). No arm code exists in this mode; the row that records
+    the window is session_armed (window length from the knock, indicator policy off).
+    """
+    problems = []
+    bad = [r.get("transport") for r in rows if r.get("transport") != "p2p"]
+    if bad:
+        problems.append(f"{len(bad)} rows are not transport=p2p: {sorted(set(map(str, bad)))}")
+
+    def after(r):
+        return r.get("after_state") or {}
+
+    arm = [r for r in rows if r.get("event_type") == "p2p_arm_opened" and r.get("transport") == "p2p"]
+    if len(arm) < 2:
+        problems.append(f"expected at least 2 p2p_arm_opened rows (two unattended sessions), got {len(arm)}")
+    for a in arm:
+        budget = after(a).get("budget_ms") or 0
+        if budget < 60000 or budget > 1800000:
+            problems.append(f"p2p_arm_opened budget_ms {budget} outside 1..30 minutes")
+        if after(a).get("initiator") != "controller":
+            problems.append(f"p2p_arm_opened initiator is {after(a).get('initiator')!r}")
+
+    armed = [r for r in rows if r.get("event_type") == "session_armed" and r.get("transport") == "p2p"]
+    if len(armed) < 2:
+        problems.append(f"expected at least 2 session_armed rows, got {len(armed)}")
+    for a in armed:
+        a2 = after(a)
+        window_ms = a2.get("window_ms") or 0
+        if window_ms < 60000 or window_ms > 1800000:
+            problems.append(f"session_armed window_ms {window_ms} outside 1..30 minutes")
+        if a2.get("window_min") != 5:
+            problems.append(f"session_armed window_min is {a2.get('window_min')!r} (console asked 5)")
+        if a2.get("mode") != "unattended":
+            problems.append(f"session_armed mode is {a2.get('mode')!r}")
+        if a2.get("indicator") is not False:
+            problems.append(f"session_armed indicator is {a2.get('indicator')!r} (expected false, D108)")
+
+    active = [r for r in rows if r.get("event_type") == "session_active" and r.get("transport") == "p2p"]
+    if len(active) < 2:
+        problems.append(f"expected at least 2 session_active rows, got {len(active)}")
+    for a in active:
+        a2 = after(a)
+        if not a2.get("seat_id"):
+            problems.append(f"session_active seq {a.get('seq')} misses after_state.seat_id")
+        if a2.get("mode") != "unattended":
+            problems.append(f"session_active mode is {a2.get('mode')!r}")
+
+    established = [r for r in rows if r.get("event_type") == "p2p_session_established"]
+    if len(established) < 2:
+        problems.append(f"expected at least 2 p2p_session_established rows, got {len(established)}")
+    for e in established:
+        pair = after(e).get("candidate_pair_type")
+        if pair not in ("host", "srflx", "prflx", "relay", "unknown"):
+            problems.append(f"p2p_session_established candidate_pair_type is {pair!r}")
+
+    rejected = [r for r in rows if r.get("event_type") == "p2p_handshake_rejected"]
+    codes = [(r.get("result") or {}).get("error_code") for r in rejected]
+    for need in ("unknown_knocker", "session_active"):
+        if need not in codes:
+            problems.append(f"p2p_handshake_rejected has no {need} case: {codes}")
+
+    closed = [r for r in rows if r.get("event_type") == "p2p_arm_closed"]
+    reasons = [after(r).get("reason") for r in closed]
+    if "session_ended" not in reasons:
+        problems.append(f"no p2p_arm_closed reason session_ended: {reasons}")
+    ended = [r for r in rows if r.get("event_type") == "session_ended" and r.get("transport") == "p2p"]
+    if len(ended) < 2 or any(r.get("reason") != "controller_closed" for r in ended):
+        problems.append(f"session_ended rows: {[(r.get('reason')) for r in ended]}")
+
+    recv = [r for r in rows if r.get("event_type") == "command_received" and r.get("action") == "state.get"]
+    fin = [r for r in rows if r.get("event_type") == "command_finished" and r.get("action") == "state.get"]
+    if len(recv) < 2 or len(fin) < 2:
+        problems.append(f"expected 2 state.get command_received + command_finished, got {len(recv)} / {len(fin)}")
+    if not all(result_status(r) == "success" for r in fin):
+        problems.append(f"state.get finished status: {[result_status(r) for r in fin]}")
+    if {r.get("command_id") for r in recv} != {r.get("command_id") for r in fin}:
+        problems.append("state.get command_received and command_finished command ids differ")
+
+    if any("arm_code" in (r.get("after_state") or {}) for r in rows):
+        problems.append("an arm_code field is present in the ledger")
+
+    if problems:
+        return False, "; ".join(problems)
+    return True, (
+        f"transport=p2p on all {len(rows)} rows; p2p_arm_opened x{len(arm)}; session_armed x{len(armed)} "
+        f"(window_min=5, indicator=false); session_active x{len(active)}; p2p_session_established x{len(established)}; "
+        f"p2p_handshake_rejected {sorted(set(map(str, codes)))}; p2p_arm_closed reasons={sorted(set(map(str, reasons)))}; "
+        f"session_ended x{len(ended)}; state.get finished x{len(fin)}; no arm code"
+    )
+
+
 def main():
     args = sys.argv[1:]
     expect_onboarding = "--expect-onboarding" in args
@@ -1174,6 +1269,7 @@ def main():
     expect_campaign_end = "--expect-campaign-end" in args
     expect_d71 = "--expect-d71" in args
     expect_p2p = "--expect-p2p" in args
+    expect_unattended = "--expect-unattended" in args
     expect_installs = []
     expect_install_sha_mismatches = []
     expect_queue_replays = []
@@ -1377,6 +1473,12 @@ def main():
         print(f"p2p transport ledger: {'OK' if ok22 else 'MISMATCH'} - {msg22}")
         if not ok22:
             print(f"LEDGER VERIFY FAIL: {msg22}")
+            return 1
+    if expect_unattended:
+        ok23, msg23 = check_unattended(rows)
+        print(f"unattended ledger: {'OK' if ok23 else 'MISMATCH'} - {msg23}")
+        if not ok23:
+            print(f"LEDGER VERIFY FAIL: {msg23}")
             return 1
     if expect_campaign_end:
         ok17, msg17 = check_campaign_end(rows)

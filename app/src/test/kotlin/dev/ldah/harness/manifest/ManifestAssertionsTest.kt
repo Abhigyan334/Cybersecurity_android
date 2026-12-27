@@ -129,6 +129,8 @@ class ManifestAssertionsTest {
                 "dev.ldah.harness.session.HarnessSessionService",
                 // D71 B: the keep-alive foreground service that hosts the relay channel.
                 "dev.ldah.harness.session.KeepAliveService",
+                // D105 (Slice 22): presence foreground service for provisioned unattended units.
+                "dev.ldah.harness.p2p.PresenceService",
             ),
             specialUse.map { attrOf(it, "name") },
         )
@@ -184,6 +186,19 @@ class ManifestAssertionsTest {
             attrOf(it, "name") == "dev.ldah.harness.persistence.HarnessDeviceAdminReceiver"
         }
         assertEquals("android.permission.BIND_DEVICE_ADMIN", attrOf(receiver, "permission"))
+    }
+
+    @Test
+    fun presenceServiceAndBootReceiverAreDeclared() {
+        val presence = services.single { attrOf(it, "name") == "dev.ldah.harness.p2p.PresenceService" }
+        assertEquals("false", attrOf(presence, "exported"))
+        assertEquals("0x40000000", attrOf(presence, "foregroundServiceType"))
+        val boot = application.children.filter { it.name == "receiver" }.firstOrNull {
+            attrOf(it, "name") == "dev.ldah.harness.provisioning.ProvisioningBootReceiver"
+        } ?: error("ProvisioningBootReceiver missing from the merged manifest")
+        assertEquals("true", attrOf(boot, "exported"))
+        assertTrue(permissions.contains("android.permission.RECEIVE_BOOT_COMPLETED"))
+        assertTrue(permissions.contains("android.permission.ACCESS_NETWORK_STATE"))
     }
 
     @Test

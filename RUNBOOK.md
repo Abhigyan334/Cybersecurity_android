@@ -243,3 +243,82 @@ If it fails to connect, report back (no secrets):
 - screenshots of the diagnostics panel and the harness Settings result line.
 
 Never report the arm code, the seat seed (52-character export) or any private key.
+
+## 11. Provisioning and unattended mode (D104-D109)
+
+This section is for a device that stays in a rack or on another floor: nobody is at the
+device when the operator opens a session.
+
+### Produce the provisioning file (operator build step)
+
+The file is `assets/ldah_provisioning.json` inside the APK. Put these fields in it:
+
+- `signalling_url`: the signalling service URL. `wss://host[:port][/path]`; `ws://127.0.0.1`
+  is allowed only for local tests (for example `ws://127.0.0.1:8787/signal`).
+- `inventory_id`: a 128-bit room name as 26 lowercase base32 characters
+  (`a-z`, `2-7`). It names the room; it is not a secret.
+- `mode`: `"attended"` or `"unattended"`.
+- `indicator` (optional): `"on"` or `"off"` (default `"off"`).
+
+Example (unattended, no overlay):
+
+```json
+{"inventory_id":"aaaqeayeaudaocajbifqydiob4","mode":"unattended","signalling_url":"wss://signal.example/signal","indicator":"off"}
+```
+
+Build it with the Gradle properties (the build task `generateProvisioning` writes the asset;
+it makes a random `inventory_id` when you do not give one):
+
+```bash
+./gradlew :app:assembleDebug \
+  -Pldah.provisioning.url=wss://signal.example/signal \
+  -Pldah.provisioning.mode=unattended \
+  -Pldah.provisioning.indicator=off
+```
+
+For a fixed `inventory_id`, write the JSON file into `app/src/main/assets/` before the build
+(or pass the URL/mode properties and read the generated id from the APK:
+`unzip -p app/build/outputs/apk/debug/app-debug.apk assets/ldah_provisioning.json`). Without
+the property and without the file the app behaves as in v1.0.0 (attended, manual settings,
+arm code). Check the file before you ship: if it is malformed, has a bad URL or a bad mode,
+the device fails closed (`RESULT=refused:<code> ...` on Settings) and does not start
+presence.
+
+### What the device does (unattended)
+
+1. At process start, after a reboot (BOOT_COMPLETED) and after a process kill (the presence
+   service is `START_STICKY`), the harness opens ONE outbound WebSocket to the presence room
+   and sends its `presence` frame (`device_id`, `state`, `protocol`) on connect and every
+   30 s. It reconnects on its own (1, 2, 4 ... 60 s) and at once on a network change.
+2. It never opens an inbound port. `ss -lntup` on the device shows no listening socket
+   owned by the harness.
+3. The Settings screen shows the provisioning read-only. The "Arm P2P window" button is
+   refused in unattended mode: no arm code is shown, generated or needed.
+4. In unattended mode the overlay indicator is NOT drawn by default (it would paint over the
+   fixture under test). Set `indicator: "on"` if you want the overlay back; the record is
+   the `session_armed` / `session_active` ledger rows and the console banner.
+
+### Connect from the roster (console)
+
+1. Open the console page. In the **Roster** panel enter your `inventory_id` and the signalling
+   URL, set **Window (min)** (1..30, default 5) and tap **Open roster**.
+2. A device that announces itself shows as a row: `device_id`, `state`, `last seen`. Tap the
+   row. The console knocks in the presence room, the device answers if the knock is signed by
+   an enrolled seat and no session is active, the channel binds and the page shows the
+   session. Run **Read device state** and the other buttons as usual.
+3. Tap **End session**. The device returns to `idle` in the roster within 5 s, the presence
+   socket stays open and the next tap connects again without a reconnect.
+4. A device that stops announcing goes grey after 90 s and is removed from the roster after
+   15 min. When it announces again it comes back with no operator action.
+
+### If a session is refused
+
+- `bye unknown_knocker` in the roster: the seat key is not enrolled on the device (or is
+  revoked). Enroll it on the device with two approvers (section 1) and try again.
+- `bye session_active`: a session or armed window is already open on the device. End it (or
+  wait for its window to expire) and tap again.
+- No offer after a tap: the device is unreachable, its presence frame is older than expected
+  (row grey), or its provisioning file was rejected (check the on-device Settings line).
+- After a process kill: no operator action is needed; presence returns by itself. If the
+  device was force-stopped (Settings → Force stop, or `am force-stop`) the system does not
+  restart it: open the app once on the device.

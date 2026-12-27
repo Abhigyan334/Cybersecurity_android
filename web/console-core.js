@@ -12,6 +12,13 @@
   const SEAT_PREFIX = "ldah/seat-key/v1";
   const SEAT_ID_PREFIX = "ldah/seat-id/v1";
   const HARNESS_PROOF_PREFIX = "ldah/p2p/harness/v1";
+  // D105-D107 (Slice 22): presence room, unattended session room v3, presence knock.
+  const PRESENCE_INFO = "ldah/presence/v1";
+  const ROOM_V3_INFO = "ldah/p2p/room/v3";
+  const PRESENCE_KNOCK_PREFIX = "ldah/p2p/1|knock/presence/v1";
+  const PRESENCE_PROTOCOL = "ldah/presence/1";
+  const ROSTER_GREY_MS = 90000;
+  const ROSTER_REMOVE_MS = 900000;
   const ARC = root.nacl;
 
   function utf8(s) {
@@ -211,6 +218,77 @@
     return concat(utf8(PROTOCOL_ID + "|knock|" + room), knockNonce);
   }
 
+  // ---------------------------------------------------------------- presence (D105-D107, Slice 22)
+
+  function inventoryIdBytes(inventoryId) {
+    const text = String(inventoryId || "").trim().toLowerCase();
+    if (!/^[a-z2-7]{26}$/.test(text)) return null;
+    const bytes = base32Decode(text, B32_LOWER);
+    if (!bytes || bytes.length !== 16) return null;
+    if (base32Encode(bytes, B32_LOWER) !== text) return null;
+    return bytes;
+  }
+
+  async function presenceRoom(inventoryId) {
+    const bytes = inventoryIdBytes(inventoryId);
+    if (!bytes) throw new Error("inventory id invalid (26 lowercase base32 characters)");
+    return base32Encode(await hkdfSha256(bytes, utf8(PRESENCE_INFO), 16), B32_LOWER);
+  }
+
+  async function sessionRoomV3(inventoryId, deviceId) {
+    const bytes = inventoryIdBytes(inventoryId);
+    if (!bytes) throw new Error("inventory id invalid (26 lowercase base32 characters)");
+    if (!/^[0-9a-f]{8}$/.test(String(deviceId || ""))) throw new Error("device id invalid");
+    return base32Encode(await hkdfSha256(concat(bytes, utf8(deviceId)), utf8(ROOM_V3_INFO), 16), B32_LOWER);
+  }
+
+  async function deviceIdForPublicKey(publicKey) {
+    return hex(await sha256(publicKey)).slice(0, 8);
+  }
+
+  function presenceKnockTranscript(presenceRoomId, deviceId, nonce) {
+    return concat(utf8(PRESENCE_KNOCK_PREFIX + "|" + presenceRoomId + "|" + deviceId), nonce);
+  }
+
+  function clampWindowMinutes(value) {
+    const w = Math.trunc(Number(value));
+    if (!isFinite(w)) return 5;
+    return Math.min(30, Math.max(1, w));
+  }
+
+  async function buildPresenceKnock(seed, seatIdValue, presenceRoomId, deviceId, windowMin, nonce) {
+    const n = nonce || crypto.getRandomValues(new Uint8Array(16));
+    const sig = sign(seed, presenceKnockTranscript(presenceRoomId, deviceId, n));
+    return {
+      type: "knock",
+      room: presenceRoomId,
+      device_id: deviceId,
+      seat_id: seatIdValue,
+      window_min: clampWindowMinutes(windowMin),
+      nonce: b64(n),
+      sig: b64(sig),
+    };
+  }
+
+  // D107: roster view: most recent first; grey after 90 s, removed after 15 min.
+  function rosterEntries(entries, nowMs) {
+    const now = typeof nowMs === "number" ? nowMs : Date.now();
+    const out = [];
+    for (const [id, e] of Object.entries(entries || {})) {
+      const age = Math.max(0, now - e.lastSeenMs);
+      if (age > ROSTER_REMOVE_MS) continue;
+      out.push({
+        device_id: id,
+        state: e.state === "busy" ? "busy" : "idle",
+        last_seen_ms: e.lastSeenMs,
+        age_ms: age,
+        stale: age > ROSTER_GREY_MS,
+      });
+    }
+    out.sort((a, b) => b.last_seen_ms - a.last_seen_ms || (a.device_id < b.device_id ? -1 : 1));
+    return out;
+  }
+
   function fingerprintFromSdp(sdp) {
     const lines = String(sdp || "").split(/\r?\n/);
     for (const line of lines) {
@@ -314,6 +392,17 @@
     armCodeParse,
     armCodeDisplay,
     roomId,
+    inventoryIdBytes,
+    presenceRoom,
+    sessionRoomV3,
+    deviceIdForPublicKey,
+    presenceKnockTranscript,
+    clampWindowMinutes,
+    buildPresenceKnock,
+    rosterEntries,
+    PRESENCE_PROTOCOL,
+    ROSTER_GREY_MS,
+    ROSTER_REMOVE_MS,
     armProof,
     sessionTranscript,
     knockTranscript,

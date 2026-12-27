@@ -23,6 +23,10 @@ import dev.ldah.harness.campaign.ReleaseRuntime
 import dev.ldah.harness.campaign.ReleaseVerdict
 import dev.ldah.harness.p2p.P2pArmResult
 import dev.ldah.harness.p2p.P2pRuntime
+import dev.ldah.harness.p2p.PresenceRuntime
+import dev.ldah.harness.provisioning.ProvisioningLoad
+import dev.ldah.harness.provisioning.ProvisioningMode
+import dev.ldah.harness.provisioning.ProvisioningStore
 import dev.ldah.harness.relay.RelayAudit
 import dev.ldah.harness.seats.SeatEnrollment
 import dev.ldah.harness.seats.SeatStore
@@ -240,7 +244,27 @@ class SettingsActivity : Activity() {
         }
         setContentView(scroll)
 
-        urlInput.setText(HarnessSettingsStore.load(applicationContext).signallingUrl.orEmpty())
+        // D104 (Slice 22): a present provisioning file is shown read-only here. An invalid
+        // file fails closed with a clear message; absent keeps today's editable field.
+        when (val provLoad = ProvisioningStore.load(applicationContext)) {
+            is ProvisioningLoad.Valid -> {
+                val prov = provLoad.provisioning
+                urlInput.setText(prov.signallingUrl)
+                urlInput.isEnabled = false
+                urlSave.isEnabled = false
+                urlResult.text = "RESULT=provisioned mode=${prov.mode.wire} inventory=${prov.inventoryId} " +
+                    "indicator=${if (prov.indicatorOn) "on" else "off"} (read-only)"
+            }
+            is ProvisioningLoad.Invalid -> {
+                urlInput.setText("")
+                urlInput.isEnabled = false
+                urlSave.isEnabled = false
+                urlResult.text = "RESULT=refused:${provLoad.code} ${provLoad.message}"
+            }
+            ProvisioningLoad.Absent -> {
+                urlInput.setText(HarnessSettingsStore.load(applicationContext).signallingUrl.orEmpty())
+            }
+        }
         refreshSeats()
         if (intent?.getStringExtra("section") == "p2p") {
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
@@ -266,6 +290,7 @@ class SettingsActivity : Activity() {
         val code = P2pRuntime.armCodeDisplay
         val armView = when {
             state == "ARMED" && code != null -> code
+            state == "ARMED" -> "UNATTENDED window open: no arm code (presence ${PresenceRuntime.presenceState})"
             state == "ACTIVE" -> "ARMED WINDOW ACTIVE: seat ${P2pRuntime.seatId ?: ""}"
             else -> ""
         }

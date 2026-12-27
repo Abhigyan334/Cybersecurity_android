@@ -150,11 +150,19 @@ function handleFrame(conn, fin, opcode, payload) {
   }
 }
 
-const rooms = new Map(); // room -> [conn, conn]
+// D105 (Slice 22): presence rooms are multi-party broadcast rooms: every connection in the
+// room receives every frame from the other connections (device presence frames, console
+// knocks, harness byes). A room becomes a presence room when it carries a `presence`
+// frame; session rooms keep the two-party pairing of D82.
+const rooms = new Map(); // room -> { conns: [conn], broadcast: bool }
 
-function peerOf(conn) {
-  const list = rooms.get(conn.room) || [];
-  return list.find((c) => c !== conn && c.open) || null;
+function roomOf(room) {
+  let state = rooms.get(room);
+  if (!state) {
+    state = { conns: [], broadcast: false };
+    rooms.set(room, state);
+  }
+  return state;
 }
 
 function onText(conn, text) {
@@ -172,7 +180,15 @@ function onText(conn, text) {
     log({ event: "room_mismatch", conn: conn.label });
     return;
   }
-  const other = peerOf(conn);
+  const state = roomOf(conn.room);
+  if (kind === "presence") state.broadcast = true;
+  if (state.broadcast) {
+    for (const other of state.conns) {
+      if (other !== conn && other.open) sendText(other, text);
+    }
+    return;
+  }
+  const other = state.conns.find((c) => c !== conn && c.open) || null;
   if (other) sendText(other, text);
   else log({ event: "no_peer", kind, conn: conn.label });
 }
@@ -184,13 +200,17 @@ function onClose(conn) {
     conn.closedLogged = true;
     log({ event: "ws_closed", conn: conn.label, room: conn.room.slice(0, 8) });
   }
-  const list = rooms.get(conn.room) || [];
-  const remaining = list.filter((c) => c !== conn && c.open);
+  const state = rooms.get(conn.room);
+  if (!state) return;
+  const remaining = state.conns.filter((c) => c !== conn && c.open);
   if (remaining.length === 0) {
     rooms.delete(conn.room);
     return;
   }
-  rooms.set(conn.room, remaining);
+  state.conns = remaining;
+  // Presence rooms have no auto bye: a device or console leaving is reported by its frames
+  // (the roster greys a device after 90 s and removes it after 15 min).
+  if (state.broadcast) return;
   const other = remaining[0];
   const reason = conn.label === "a" ? "harness_left" : "peer_left";
   sendText(other, JSON.stringify({ type: "bye", room: conn.room, reason }));
@@ -251,14 +271,15 @@ server.on("upgrade", (req, socket) => {
     return;
   }
   const room = match[1];
-  let list = rooms.get(room) || [];
-  if (list.length >= 2) {
+  const state = roomOf(room);
+  // Session rooms hold two connections; a presence room holds many (D105).
+  if ((!state.broadcast && state.conns.length >= 2) || state.conns.length >= 32) {
     log({ event: "room_full", room: room.slice(0, 8) });
     socket.write("HTTP/1.1 503 Service Unavailable\r\n\r\n");
     socket.destroy();
     return;
   }
-  const label = list.length === 0 ? "a" : "b";
+  const label = state.conns.length === 0 ? "a" : "b";
   socket.write(
     "HTTP/1.1 101 Switching Protocols\r\n" +
       "Upgrade: websocket\r\n" +
@@ -266,8 +287,7 @@ server.on("upgrade", (req, socket) => {
       `Sec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n`,
   );
   const conn = makeConnection(socket, room, label);
-  list.push(conn);
-  rooms.set(room, list);
+  state.conns.push(conn);
   log({ event: "ws_open", conn: label, room: room.slice(0, 8) });
 });
 

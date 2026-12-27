@@ -52,6 +52,24 @@
   <div id="connectMsg" class="muted" data-testid="connect-msg"></div>
 </section>
 
+<!-- Panel 2b: roster (D105-D107, Slice 22) -->
+<section id="rosterPanel" class="card" data-testid="roster-panel">
+  <h2>Roster</h2>
+  <p class="muted">Devices that announced themselves in the presence room. Tap a row to connect. No arm code is used.</p>
+  <div class="row">
+    <label for="inventoryId">Inventory id</label>
+    <input id="inventoryId" type="text" data-testid="inventory-id" autocomplete="off" spellcheck="false" placeholder="26 lowercase base32 characters" maxlength="26">
+    <label for="rosterWindowMin">Window (min)</label>
+    <input id="rosterWindowMin" type="number" data-testid="roster-window-min" min="1" max="30" value="5" aria-label="Window minutes">
+    <button id="rosterConnectBtn" type="button" data-testid="roster-connect">Open roster</button>
+  </div>
+  <div id="rosterMsg" class="muted" data-testid="roster-msg"></div>
+  <table class="roster" data-testid="roster-table">
+    <thead><tr><th>Device</th><th>State</th><th>Last seen</th></tr></thead>
+    <tbody id="rosterRows" data-testid="roster-rows"></tbody>
+  </table>
+</section>
+
 <!-- Panel 3: session -->
 <section id="sessionPanel" class="card" data-testid="session-panel">
   <h2>Session</h2>

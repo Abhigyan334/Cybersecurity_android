@@ -345,3 +345,58 @@ Numbers from `p2p-control` in the same run:
 
 The numbers from Slices 17-19 above still stand. The real-network rehearsal and Chrome for
 Android are not covered by this gate.
+
+## 10. Slice 22 (D104-D109): unattended operation limits
+
+- **Presence service and battery.** The presence socket is one outbound WebSocket with a
+  `presence` frame every 30 s, kept in a specialUse foreground service with a low-importance
+  notification. The battery cost of a long-lived socket is not measured in this slice. The
+  notification is required by Android for a foreground service; on Android 13+ without the
+  notification permission the notification may not show, but the service still runs.
+- **Process kill vs force-stop.** A process kill (`kill -9` of the app process, or an OOM
+  kill) restarts `PresenceService` (START_STICKY); presence returns with no operator action.
+  A force-stop (`am force-stop`, Settings → Force stop) puts the app in the stopped state
+  and the system does not restart it until someone opens the app. There is no
+  `force-stop`-proof presence by design.
+- **Boot path only tested by unit/manifest assertions in CI.** `ProvisioningBootReceiver`
+  handles BOOT_COMPLETED and starts the presence service only for a valid provisioning file
+  in mode unattended. CI runs start the app on an already-booted emulator; an actual emulator
+  reboot was not exercised.
+- **Signalling stub presence rooms are broadcast and in memory.** The loopback stub becomes
+  a broadcast room when it carries a `presence` frame and keeps up to 32 connections. The
+  real signalling service must route presence rooms as broadcast rooms (all frames to all
+  other connections), keep session rooms paired, and never deliver a knock addressed to one
+  `device_id` as if it were for another: the harness ignores a knock for a different
+  `device_id` (no reply), but the service can still deliver frames to every connection in
+  the presence room. Presence frames and knocks expose `device_id` and the presence room hash
+  to the signalling service; nothing else about the device is sent.
+- **No presence authentication at the signalling service.** Anyone who knows the
+  `inventory_id` can join the presence room and see `device_id` and `state` frames (128-bit
+  id, same trust model as the room hash). A knock from an unenrolled key is refused by the
+  harness and audited (`unknown_knocker`), and a knock while a session is active is refused
+  and audited (`session_active`), but the signalling service can still drop, delay or
+  duplicate frames (denial of service, as before).
+- **One session per device, no queue.** A knock while a session is active is refused; the
+  console operator taps again after the session ends. There is no automatic retry or queue.
+- **No arm code in unattended mode.** Unattended offers carry no `harness_proof`; the proof
+  is the DTLS fingerprint binding plus the scoped `device_id` check on the offer
+  (`offer.device_id == SHA-256(harness_pub)[:8] == knocked device_id`). A party that can
+  observe the presence room and forge a signalling offer still cannot pass the D77 binding
+  without the harness identity key or the enrolled seat key.
+- **Window length.** Unattended windows accept 1..30 minutes from the console knock (clamped
+  by the device). This is a larger maximum than the attended 5-minute D22 window; it is
+  recorded in `p2p_arm_opened` and `session_armed` (`after_state.window_ms`, `window_min`).
+  The 20 GB block budget caps (seats, approvals, release codes) are unchanged; the video
+  bitrate cap is unchanged.
+- **Roster grey/removal timing.** Grey at 90 s and removal at 15 min are implemented in the
+  console page and unit-checked in `core-check.mjs`; CI waits for the normal frames and does
+  not wait 90 s or 15 min on the emulator. A browser that closes the presence socket does not
+  reconnect automatically; reopen the roster.
+- **No multi-device roster in CI.** CI runs one provisioned emulator; the roster code handles
+  several rows (most recent first), and the stub allows several devices in one presence
+  room, but a two-device roster was not exercised in CI.
+- **Not changed in this slice.** No Wi-Fi/onboarding automation, no change to the wire
+  protocol inside a session (binding, framing, video, input, ledger rows), attended mode
+  untouched and the default, relay workflow and v1-gate unchanged. `indicator=on` in
+  unattended mode is unit-checked and documented; CI runs with `indicator=off`.
+

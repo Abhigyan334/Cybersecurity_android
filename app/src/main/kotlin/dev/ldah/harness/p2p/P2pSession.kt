@@ -65,9 +65,12 @@ class P2pLinkException(val code: String, message: String) : Exception(message)
  *     down and closes the armed window (`p2p_arm_closed` reason `session_ended`). No rejoin;
  *     a new session needs a new window and a new arm code.
  */
+/** D106: a knock verified in the presence room before the unattended session starts. */
+data class PreKnock(val seatId: String, val nonce: ByteArray)
+
 class P2pSession(
     private val seatId: String,
-    private val armCodeBytes: ByteArray,
+    private val armCodeBytes: ByteArray?,
     private val seatPublicKey: ByteArray,
     private val harnessIdentitySeed: ByteArray,
     private val newLink: () -> P2pLink,
@@ -88,6 +91,12 @@ class P2pSession(
     private val onSessionEnded: (String) -> Unit = {},
     private val onVideoRestart: () -> Unit = {},
     private val log: (String) -> Unit = {},
+    // D106 (Slice 22): unattended sessions use the presence-room knock (no arm code) and
+    // the v3 session room supplied by the caller.
+    private val sessionRoomId: String? = null,
+    private val unattended: Boolean = false,
+    private val presenceDeviceId: String = "",
+    private val preVerifiedKnock: PreKnock? = null,
 ) {
     private enum class State { WAITING, OFFERED, ACTIVE }
 
@@ -115,7 +124,8 @@ class P2pSession(
     private var localFp: String? = null
     private var lastNonceB64: String = ""
 
-    val roomId: String = RoomId.derive(armCodeBytes, seatPublicKey)
+    val roomId: String = sessionRoomId
+        ?: RoomId.derive(armCodeBytes ?: error("arm code or session room is required"), seatPublicKey)
     val sessionOpen: Boolean get() = state == State.ACTIVE
     val harnessPublicKey: ByteArray = Ed25519Pure.publicKeyFromSeed(harnessIdentitySeed)
 
@@ -149,6 +159,11 @@ class P2pSession(
      */
     fun run() {
         try {
+            // D106: unattended auto-arm already verified the knock in the presence room.
+            val initial = preVerifiedKnock
+            if (initial != null && state == State.WAITING && !window.isConsumed) {
+                sendOffer()
+            }
             while (!stopped.get() && !left) {
                 if (window.checkExpiry(sessionWasOpen = state == State.ACTIVE)) {
                     if (state == State.ACTIVE) {
@@ -218,6 +233,17 @@ class P2pSession(
     }
 
     private fun onKnock(obj: JsonValue.Obj) {
+        if (unattended) {
+            val seat = str(obj, "seat_id").orEmpty()
+            audit.p2pHandshakeRejected(
+                "session_active",
+                "unattended sessions accept the knock in the presence room only",
+                seatId = seat,
+            )
+            log("LDAH_P2P_HANDSHAKE_REJECTED reason=session_active unattended=true")
+            sendBye("session_active")
+            return
+        }
         val seat = str(obj, "seat_id").orEmpty()
         val nonceC = RelayBase64.decode(str(obj, "nonce").orEmpty())
         val sig = RelayBase64.decode(str(obj, "sig").orEmpty())
@@ -257,6 +283,11 @@ class P2pSession(
             sendBye("session_active")
             return
         }
+        sendOffer()
+    }
+
+    /** Creates the offer and its nonce and sends the `offer` frame. Two callers: onKnock (attended) and the pre-verified unattended knock. */
+    private fun sendOffer() {
         val n = nonceGenerator()
         val l = newLink()
         val sdp: String
@@ -278,19 +309,28 @@ class P2pSession(
         nonceIssuedAt = clock()
         localFp = fp
         state = State.OFFERED
-        val proof = P2pArmProof.compute(armCodeBytes, harnessPublicKey, roomId)
-        sendJson(
-            linkedMapOf(
-                "type" to JsonValue.Str("offer"),
-                "room" to JsonValue.Str(roomId),
-                "sdp" to JsonValue.Str(sdp),
-                "nonce" to JsonValue.Str(RelayBase64.encode(n)),
-                "protocol" to JsonValue.Str(SessionBinding.PROTOCOL_ID),
-                "harness_pub" to JsonValue.Str(RelayBase64.encode(harnessPublicKey)),
-                "harness_proof" to JsonValue.Str(RelayBase64.encode(proof)),
-            ),
+        val fields = linkedMapOf<String, JsonValue>(
+            "type" to JsonValue.Str("offer"),
+            "room" to JsonValue.Str(roomId),
+            "sdp" to JsonValue.Str(sdp),
+            "nonce" to JsonValue.Str(RelayBase64.encode(n)),
+            "protocol" to JsonValue.Str(SessionBinding.PROTOCOL_ID),
+            "harness_pub" to JsonValue.Str(RelayBase64.encode(harnessPublicKey)),
+            // D106: the presence device_id lets the console check the offer belongs to the
+            // device it knocked for: device_id = first 8 hex of SHA-256(harness_pub).
+            "device_id" to JsonValue.Str(presenceDeviceId),
         )
-        log("LDAH_P2P_OFFER_SENT local_fp=${fp.take(12)} nonce_ttl_ms=${SessionBinding.NONCE_TTL_MS}")
+        val code = armCodeBytes
+        if (code != null) {
+            // D84/D87: attended offers carry the arm-code proof. Unattended offers do not:
+            // the DTLS fingerprint binding plus the scoped device_id are the whole proof.
+            fields["harness_proof"] = JsonValue.Str(RelayBase64.encode(P2pArmProof.compute(code, harnessPublicKey, roomId)))
+        }
+        sendJson(fields)
+        log(
+            "LDAH_P2P_OFFER_SENT local_fp=${fp.take(12)} nonce_ttl_ms=${SessionBinding.NONCE_TTL_MS} " +
+                "unattended=$unattended proof=${code != null}",
+        )
     }
 
     /** D85: max failed knocks reached; close the window early and leave the room. */
@@ -384,6 +424,12 @@ class P2pSession(
         localFp = null
         val pairType = runCatching { l.candidatePairType() }.getOrDefault("unknown")
         audit.p2pSessionEstablished(pairType, seatId)
+        if (unattended) {
+            // D108: unattended has no overlay; the session_armed / session_active ledger rows
+            // and the console banner are the record.
+            audit.sessionActive(seatId, window.remainingMs())
+            log("LDAH_SESSION_ACTIVE seat=$seatId window_remaining_ms=${window.remainingMs()}")
+        }
         log("LDAH_P2P_SESSION_ESTABLISHED candidate_pair=$pairType")
         onIndicatorState("ACTIVE", SeatKey.fingerprint(seatPublicKey))
         val harnessSig = SessionBinding.sign(

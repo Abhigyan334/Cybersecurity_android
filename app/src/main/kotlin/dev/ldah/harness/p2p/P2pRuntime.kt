@@ -4,6 +4,9 @@ import android.content.Context
 import android.provider.Settings
 import android.util.Log
 import dev.ldah.harness.devoptions.DeveloperOptions
+import dev.ldah.harness.provisioning.ProvisioningLoad
+import dev.ldah.harness.provisioning.ProvisioningMode
+import dev.ldah.harness.provisioning.ProvisioningStore
 import dev.ldah.harness.relay.RelayBase64
 import dev.ldah.harness.seats.SeatStore
 import dev.ldah.harness.session.HarnessSessionService
@@ -12,18 +15,26 @@ import dev.ldah.harness.settings.SignallingUrl
 import dev.ldah.harness.settings.SignallingUrlCheck
 import dev.ldah.harness.transport.P2pTransport
 
-/** One arm request: everything the transport needs for one armed window. The code stays in memory. */
+/** One arm request: everything the transport needs for one armed window. */
 data class P2pArmRequest(
     val signallingUrl: String,
     val signallingToken: String? = null,
     val iceServers: List<P2pIceServer> = emptyList(),
-    val armCode: ArmCode,
+    // D104/D106 (Slice 22): null in unattended mode (no arm code exists there).
+    val armCode: ArmCode?,
     val armWindowMs: Long,
     val seatId: String,
     val seatPublicKey: ByteArray,
     val harnessIdentitySeed: ByteArray,
     val deviceId: String = "",
     val campaignId: String = "",
+    // D106: unattended auto-arm fields.
+    val unattended: Boolean = false,
+    val indicator: Boolean = true,
+    val sessionRoomId: String? = null,
+    val preVerifiedKnock: PreKnock? = null,
+    val presenceRoom: String? = null,
+    val presenceDeviceId: String = "",
 )
 
 sealed interface P2pArmResult {
@@ -38,21 +49,28 @@ interface P2pTransportListener {
 }
 
 /**
- * D83-D86 (Slice 18): the P2P armed-window runtime for the normal path.
+ * D83-D86 (Slice 18) + D104/D106/D108 (Slice 22): the P2P armed-window runtime.
  *
- * - Arm: requires a configured and validated signalling URL (D86: no default; fail closed),
- *   an active enrolled seat (D87), overlay permission for the on-device indicator, and opens
- *   a fresh 60-bit arm code (D84). Starts [HarnessSessionService] (the real specialUse
- *   foreground service) and shows the system-overlay indicator.
- * - The window ends with the session: the transport closes the window (`session_ended`), the
- *   indicator goes down, the service stops and the arm code is dropped (D83).
- * - The debug entry (`armDebug`) is gated by developer options (D86).
+ * - Attended (default, provisioning absent or mode attended): unchanged. Arm requires a
+ *   validated signalling URL (D86: no default; fail closed), an active enrolled seat (D87),
+ *   overlay permission for the on-device indicator, and opens a fresh 60-bit arm code (D84).
+ * - Provisioned unit (D104): the provisioning file supplies the signalling URL and mode; the
+ *   settings screen shows it read-only. A provisioned unattended unit refuses manual arming
+ *   and is connected by the presence doorbell (D105/D106): the console knocks in the
+ *   presence room and the harness auto-arms with the console-supplied window (1..30 min).
+ * - D108: in unattended mode the overlay indicator is NOT drawn (default; `indicator=on` in
+ *   the provisioning file keeps it available) because nobody is at the screen and an
+ *   overlay that paints over the fixture disturbs the fixture under test. The record is the
+ *   `session_armed` / `session_active` ledger rows, the console's active-session banner and
+ *   the release-code path.
  */
 object P2pRuntime {
     const val TAG = "LdahP2p"
     const val DEFAULT_ARM_MS = 60_000L
     const val MIN_ARM_MS = 5_000L
     const val MAX_ARM_MS = ArmedWindow.MAX_WINDOW_MS
+    /** D106: unattended window maximum supplied by the console in the knock (30 minutes). */
+    const val MAX_UNATTENDED_ARM_MS = 30 * 60 * 1000L
 
     @Volatile
     private var transport: P2pTransport? = null
@@ -93,22 +111,40 @@ object P2pRuntime {
         return P2pArmResult.Refused(code, message)
     }
 
-    /** D86/D87: normal arm path from the harness Settings screen. */
+    /** D86/D87: normal arm path from the harness Settings screen (attended mode). */
     @Synchronized
     fun arm(context: Context, requestedMs: Long, seatIdInput: String? = null): P2pArmResult {
         val app = context.applicationContext ?: context
         if (state != "OFF") return refuse("already_armed", "A P2P armed window is already open.")
+        val provisioned = ProvisioningStore.load(app)
+        if (provisioned is ProvisioningLoad.Invalid) {
+            return refuse(
+                "provisioning_invalid",
+                "Provisioning file rejected (${provisioned.code}): ${provisioned.message}",
+            )
+        }
+        val prov = (provisioned as? ProvisioningLoad.Valid)?.provisioning
+        if (prov != null && prov.mode == ProvisioningMode.UNATTENDED) {
+            return refuse(
+                "unattended_mode",
+                "Unattended mode is provisioned: the console connects from the roster. No arm code is used.",
+            )
+        }
         val settings = HarnessSettingsStore.load(app)
-        val url = when (val check = SignallingUrl.validate(settings.signallingUrl)) {
-            is SignallingUrlCheck.Empty -> return refuse(
-                "no_signalling_url",
-                "No signalling URL configured. Open Settings and enter a wss:// URL (or ws://127.0.0.1 for local tests).",
-            )
-            is SignallingUrlCheck.Invalid -> return refuse(
-                check.code,
-                "Signalling URL rejected: ${check.message}",
-            )
-            is SignallingUrlCheck.Valid -> check.url
+        val url = if (prov != null) {
+            prov.signallingUrl
+        } else {
+            when (val check = SignallingUrl.validate(settings.signallingUrl)) {
+                is SignallingUrlCheck.Empty -> return refuse(
+                    "no_signalling_url",
+                    "No signalling URL configured. Open Settings and enter a wss:// URL (or ws://127.0.0.1 for local tests).",
+                )
+                is SignallingUrlCheck.Invalid -> return refuse(
+                    check.code,
+                    "Signalling URL rejected: ${check.message}",
+                )
+                is SignallingUrlCheck.Valid -> check.url
+            }
         }
         val seats = SeatStore(SeatStore.file(app)).active()
         if (seats.isEmpty()) return refuse("no_seat", "No active seat enrolled. Enroll a seat key first.")
@@ -141,6 +177,14 @@ object P2pRuntime {
     fun armDebug(context: Context, requestedMs: Long): P2pArmResult {
         val app = context.applicationContext ?: context
         if (state != "OFF") return refuse("already_armed", "A P2P armed window is already open.")
+        val provisioned = ProvisioningStore.load(app)
+        if (provisioned is ProvisioningLoad.Invalid) {
+            return refuse("provisioning_invalid", "Provisioning file rejected (${provisioned.code}): ${provisioned.message}")
+        }
+        val prov = (provisioned as? ProvisioningLoad.Valid)?.provisioning
+        if (prov != null && prov.mode == ProvisioningMode.UNATTENDED) {
+            return refuse("unattended_mode", "Unattended mode is provisioned: no arm code is used.")
+        }
         if (!DeveloperOptions.isEnabled(app)) {
             return refuse("developer_options_off", "Developer options are disabled.")
         }
@@ -165,19 +209,33 @@ object P2pRuntime {
         return startArm(app, request, requireOverlay = false)
     }
 
+    /** D106: unattended auto-arm from a verified presence knock. No arm code is generated. */
+    @Synchronized
+    internal fun autoArm(app: Context, request: P2pArmRequest): P2pArmResult {
+        if (state != "OFF") return refuse("session_active", "A P2P session or armed window is already open.")
+        return startArm(app, request, requireOverlay = false)
+    }
+
     private fun startArm(app: Context, request: P2pArmRequest, requireOverlay: Boolean): P2pArmResult {
-        val boundedMs = request.armWindowMs.coerceIn(ArmedWindow.MIN_WINDOW_MS, MAX_ARM_MS)
+        val maxMs = if (request.unattended) MAX_UNATTENDED_ARM_MS else MAX_ARM_MS
+        val boundedMs = request.armWindowMs.coerceIn(ArmedWindow.MIN_WINDOW_MS, maxMs)
         val deadline = System.currentTimeMillis() + boundedMs
-        val ov = P2pIndicatorOverlay(app)
-        val shown = ov.update("ARMED", "seat=${request.seatId}", request.armCode.display)
-        if (requireOverlay && !shown) {
-            return refuse("indicator_unavailable", "The on-device indicator could not be shown.")
+        // D108: attended always draws the overlay; unattended only when indicator=on.
+        val showOverlay = !request.unattended || request.indicator
+        var ov: P2pIndicatorOverlay? = null
+        var shown = false
+        if (showOverlay) {
+            ov = P2pIndicatorOverlay(app)
+            shown = ov.update("ARMED", "seat=${request.seatId}", request.armCode?.display)
+            if (requireOverlay && !shown) {
+                return refuse("indicator_unavailable", "The on-device indicator could not be shown.")
+            }
         }
         appContext = app
         overlay = ov
         state = "ARMED"
-        indicatorUp = true
-        armCodeDisplay = request.armCode.display
+        indicatorUp = shown
+        armCodeDisplay = request.armCode?.display
         seatId = request.seatId
         armDeadlineMs = deadline
         lastRefusal = null
@@ -208,8 +266,13 @@ object P2pRuntime {
         val t = P2pTransport(app, request.copy(armWindowMs = boundedMs), listener)
         transport = t
         t.start()
-        Log.i(TAG, "LDAH_P2P_RUNTIME state=ARMED seat=${request.seatId} budget_ms=$boundedMs code_len=12")
-        return P2pArmResult.Armed(request.armCode.display, request.seatId, deadline)
+        Log.i(
+            TAG,
+            "LDAH_P2P_RUNTIME state=ARMED seat=${request.seatId} budget_ms=$boundedMs " +
+                "code_len=${if (request.armCode != null) 12 else 0} unattended=${request.unattended} " +
+                "indicator=$shown",
+        )
+        return P2pArmResult.Armed(request.armCode?.display.orEmpty(), request.seatId, deadline)
     }
 
     private fun finishOff(reason: String) {
@@ -222,6 +285,8 @@ object P2pRuntime {
         overlay = null
         transport = null
         if (app != null) HarnessSessionService.stop(app)
+        // D106: session end returns the presence state to idle without dropping the presence socket.
+        PresenceRuntime.onArmClosed()
         Log.i(TAG, "LDAH_P2P_RUNTIME state=OFF reason=$reason")
     }
 
