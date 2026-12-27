@@ -207,6 +207,7 @@ def hide_ime():
 
 
 def tap(desc):
+    hide_ime()
     n = locate(desc)
     x, y = center(n)
     adb("shell", "input", "tap", str(x), str(y))
@@ -214,45 +215,37 @@ def tap(desc):
     time.sleep(0.6)
 
 
-def node_state(desc):
-    """(focused, text) of the element right now; focused is None when it is not on screen."""
+def focused_descs():
+    """content-desc of the currently focused node(s), for failure diagnostics only."""
     try:
-        n = find_desc(dump_xml(), desc)
+        return [n.get("content-desc") or n.get("class") or "?" for n in nodes(dump_xml()) if n.get("focused") == "true"]
     except SystemExit:
-        return None, ""
-    if n is None:
-        return None, ""
-    return n.get("focused") == "true", norm(n.get("text"))
+        return []
 
 
 def set_field(desc, value):
+    hide_ime()
     last = None
+    last_focus = None
     for attempt in range(4):
         n = locate(desc)
         x, y = center(n)
         m = BOUNDS.fullmatch(n.get("bounds") or "")
-        tx = x
         if m:
             x1, y1, x2, y2 = map(int, m.groups())
-            # Tap near the left edge of the field so the cursor lands before the old text.
-            tx = max(x1 + 40, min(x, x2 - 40))
             y = (y1 + y2) // 2
-        adb("shell", "input", "tap", str(tx), str(y))
-        time.sleep(1.2)
-        focused, current = node_state(desc)
-        if focused is False:
-            print(f"set {desc} attempt {attempt + 1}: field not focused after tap at {tx},{y}; retrying")
-            time.sleep(0.8)
-            continue
+            # Alternate between the field centre and a point near its left edge.
+            x = (x1 + 60) if attempt % 2 == 0 else x
+        adb("shell", "input", "tap", str(x), str(y))
+        time.sleep(1.0)
+        last_focus = focused_descs()
         # Clear the field reliably: move to the end, then send enough DEL key events in one
-        # `input keyevent` call (longest Settings field is 57 characters).
+        # `input keyevent` call (longest Settings field is 57 characters). An empty field shows
+        # its hint as the node text, so emptiness is not checked here; the value check below
+        # decides.
         adb("shell", "input", "keyevent", "123", check=False)
         adb("shell", "input", "keyevent", *(["67"] * 90), check=False)
         time.sleep(0.3)
-        _, cleared = node_state(desc)
-        if value and cleared:
-            print(f"set {desc} attempt {attempt + 1}: field did not clear ({len(cleared)} chars left); retrying")
-            continue
         if value:
             type_text(value)
         time.sleep(0.8)
@@ -261,10 +254,13 @@ def set_field(desc, value):
         hide_ime()
         actual = norm(locate(desc, timeout=20.0).get("text"))
         if actual == value:
-            print(f"set {desc} at {tx},{y}")
+            print(f"set {desc} at {x},{y}")
             return
         last = actual
-        print(f"set {desc} mismatch attempt {attempt + 1} at {tx},{y}: field has {len(actual)} chars, want {len(value)}")
+        print(
+            f"set {desc} mismatch attempt {attempt + 1} at {x},{y}: field has {len(actual)} chars, "
+            f"want {len(value)}; focused={last_focus}"
+        )
     raise SystemExit(f"set {desc} failed: field text does not match; got {last!r}, want {value!r}; visible: {dump_visible()}")
 
 
