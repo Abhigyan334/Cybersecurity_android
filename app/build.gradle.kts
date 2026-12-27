@@ -89,7 +89,7 @@ android {
     // D104: the generated provisioning asset directory (empty unless the Gradle property is set).
     sourceSets {
         getByName("main") {
-            assets.srcDir(provisioningAssetsDir)
+            assets.srcDir(provisioningAssetsDir.get().asFile)
         }
     }
 
