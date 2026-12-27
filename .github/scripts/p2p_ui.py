@@ -71,6 +71,21 @@ def center(node):
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
+_SCREEN = None
+
+
+def screen_size():
+    global _SCREEN
+    if _SCREEN is None:
+        try:
+            out = adb("shell", "wm", "size", check=False).stdout
+            m = re.search(r"(\d+)x(\d+)", out)
+            _SCREEN = (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
+        except Exception:  # noqa: BLE001
+            _SCREEN = (1080, 2400)
+    return _SCREEN
+
+
 def swipe(direction):
     # direction "up": content moves up (scrolls toward the end of the page). Slow swipe so the
     # ScrollView does not fling past the element.
@@ -112,6 +127,15 @@ def locate(desc, timeout=60.0):
         if n is not None:
             c = center(n)
             if c is not None:
+                # API 35 draws the app edge to edge: content under the status bar or the
+                # navigation bar is visible to a dump but a tap there goes to the system bar.
+                # Keep the tap point well inside the safe area.
+                _, screen_h = screen_size()
+                if c[1] < 170 or c[1] > screen_h - 140:
+                    if time.time() - last_swipe >= 0.5:
+                        swipe("down" if c[1] < 170 else "up")
+                        last_swipe = time.time()
+                    continue
                 # After a swipe, confirm the bounds are stable before using them (no fling).
                 if time.time() - last_swipe < 1.2:
                     time.sleep(0.8)
