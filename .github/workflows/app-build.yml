@@ -472,4 +472,7 @@ jobs:
           path: artifacts
 
       - name: v1.0 gate summary line
-        run: python3 .github/scripts/v1_gate.py artifacts | tee artifacts/v1-gate.txt
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 .github/scripts/v1_gate.py artifacts | tee artifacts/v1-gate.txt

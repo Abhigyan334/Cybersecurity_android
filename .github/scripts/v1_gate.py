@@ -75,7 +75,8 @@ seat_fp = str(seat.get("seat_fingerprint") or "")
 enroll_ok = need(len(seat_fp) == 8, "seat fingerprint shown") and enroll_ok
 
 arm_ok = need(poll.count("RESULT=armed") >= 3, "three armed windows opened") and need(
-    poll.count("RESULT=window closed") >= 3, "three armed windows closed"
+    poll.count("RESULT=window closed") >= 2 and expiry.get("window_closing_reason") == "window_expired",
+    "armed windows closed (two UI reads + the expiry window push)",
 )
 
 bind_ms = as_int(connect.get("arm_code_entry_to_channel_ms"))
