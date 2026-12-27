@@ -214,30 +214,57 @@ def tap(desc):
     time.sleep(0.6)
 
 
+def node_state(desc):
+    """(focused, text) of the element right now; focused is None when it is not on screen."""
+    try:
+        n = find_desc(dump_xml(), desc)
+    except SystemExit:
+        return None, ""
+    if n is None:
+        return None, ""
+    return n.get("focused") == "true", norm(n.get("text"))
+
+
 def set_field(desc, value):
     last = None
-    for attempt in range(3):
+    for attempt in range(4):
         n = locate(desc)
         x, y = center(n)
-        adb("shell", "input", "tap", str(x), str(y))
-        time.sleep(0.7)
+        m = BOUNDS.fullmatch(n.get("bounds") or "")
+        tx = x
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            # Tap near the left edge of the field so the cursor lands before the old text.
+            tx = max(x1 + 40, min(x, x2 - 40))
+            y = (y1 + y2) // 2
+        adb("shell", "input", "tap", str(tx), str(y))
+        time.sleep(1.2)
+        focused, current = node_state(desc)
+        if focused is False:
+            print(f"set {desc} attempt {attempt + 1}: field not focused after tap at {tx},{y}; retrying")
+            time.sleep(0.8)
+            continue
         # Clear the field reliably: move to the end, then send enough DEL key events in one
         # `input keyevent` call (longest Settings field is 57 characters).
         adb("shell", "input", "keyevent", "123", check=False)
-        adb("shell", "input", "keyevent", *(["67"] * 80), check=False)
-        time.sleep(0.2)
+        adb("shell", "input", "keyevent", *(["67"] * 90), check=False)
+        time.sleep(0.3)
+        _, cleared = node_state(desc)
+        if value and cleared:
+            print(f"set {desc} attempt {attempt + 1}: field did not clear ({len(cleared)} chars left); retrying")
+            continue
         if value:
             type_text(value)
-        time.sleep(0.6)
+        time.sleep(0.8)
         # Close the soft keyboard only when it is actually showing: BACK on a hardware-keyboard
         # AVD would otherwise leave the Settings screen.
         hide_ime()
         actual = norm(locate(desc, timeout=20.0).get("text"))
         if actual == value:
-            print(f"set {desc} at {x},{y}")
+            print(f"set {desc} at {tx},{y}")
             return
         last = actual
-        print(f"set {desc} mismatch attempt {attempt + 1}: field has {len(actual)} chars, want {len(value)}")
+        print(f"set {desc} mismatch attempt {attempt + 1} at {tx},{y}: field has {len(actual)} chars, want {len(value)}")
     raise SystemExit(f"set {desc} failed: field text does not match; got {last!r}, want {value!r}; visible: {dump_visible()}")
 
 
