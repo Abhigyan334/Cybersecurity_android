@@ -1508,6 +1508,9 @@ the attended mode are unchanged.
 - Attended CI (`p2p-control`, `v1-gate`) and the relay workflow are unchanged.
 - Tags: `v1.1-contracts` (contracts). The attended path, seats, approvals, release codes,
   block budget caps and the wire protocol inside a session did not change.
+- Result: CI run 52139647112 on commit `2da43cca` (tag `v1.1-contracts`) is green:
+  `build`, `p2p-control`, `unattended-control`, `v1-gate`. Acceptance numbers and the
+  iteration list are in KNOWN_LIMITS.md §11.
 
 | Decision | Status | Evidence |
 | --- | --- | --- |

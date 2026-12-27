@@ -400,3 +400,40 @@ Android are not covered by this gate.
   untouched and the default, relay workflow and v1-gate unchanged. `indicator=on` in
   unattended mode is unit-checked and documented; CI runs with `indicator=off`.
 
+## 11. Slice 22 CI results (run 52139647112, commit `2da43cca`, tag `v1.1-contracts`)
+
+- Workflow `app build`: green. `build` 130 s, `p2p-control` 625 s (RESULT: P2P OK), `unattended-control`
+  340 s (RESULT: UNATTENDED OK), `v1-gate` 9 s. Relay workflow (informational) green.
+- Provisioned APK in CI: inventory `lqjhgxrojnzvtj6fkoag6mzzse` (random per run), mode
+  unattended, `signalling_url=ws://127.0.0.1:8787/signal`, indicator off; device_id
+  `323faa4b`, seat `seat-a40702a07ab594a9`; settings line
+  `RESULT=provisioned mode=unattended inventory=lqjhgxrojnzvtj6fkoag6mzzse indicator=off (read-only)`.
+- Timing (acceptance numbers):
+  - presence announced after app start: **20 208 ms** (limit 30 s);
+  - roster saw the device: **29 524 ms** into the roster phase (after seat enrollment; the
+    device had been announcing since launch);
+  - tap (knock) to bound: **1 164 ms** on the wall clock, 1 100 ms on the page;
+  - first `state.get`: **195 ms**;
+  - session end to presence `idle`: **121 ms** (limit 5 s), presence connects 1;
+  - second tap (no reconnect) to bound: **545 ms**;
+  - process kill to presence restored: **5 063 ms** (limit 300 s); pid before kill 2466,
+    after restart 5566.
+- Ledger: 22 rows, chain OK (`verify_ledger.py --expect-unattended`): `p2p_arm_opened` x2
+  (budget 300000 ms), `session_armed` x2 (window_min=5, indicator=false), `session_active` x2,
+  `p2p_session_established` x2 (prflx), `p2p_handshake_rejected` (`session_active`,
+  `unknown_knocker`), `p2p_arm_closed` reason `session_ended` x2, `state.get` success x2.
+  `RESULT: 0 arm codes across artifacts` (pattern hits 0, log text 0, ledger field 0).
+- `ss -lntup`: **0** listening sockets owned by the harness (pid 5566). Logcat:
+  `presence_start=1 knocks_accepted=2 sessions_active=2 established=2 knock_unknown=1
+  knock_active=1 presence_idle=2 indicator_skipped=2 indicator_up=0`. Stub: presence frames
+  14, knock frames 5, signal leak 0. Negatives from the Node peer: exit 0
+  (`unknown_knocker` refused, unknown `device_id` ignored with `reply_count: 0`).
+- APK size: attended 36 680 439 B, provisioned 36 680 687 B, **delta +248 B**.
+- Attended path unchanged: `p2p-control` green (RESULT: P2P OK), 37 ledger rows, chain OK,
+  `--expect-p2p`, 3 arm codes captured, 0 leaks, `RESULT: 0 arm codes across artifacts`;
+  `v1-gate` green.
+- Iterations before green: `2edd8f0` build-script imports; `3c56f33` asset directory (not a
+  Provider) for the SourceSet; `98e0ba4` duplicate `log` argument in the `P2pSession` call;
+  `fb38cae` console page check (5 panels incl. roster); `2da43cc` indicator-skip threshold
+  in the unattended script (the whole flow already ran end to end in run 52137118079).
+
