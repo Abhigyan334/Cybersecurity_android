@@ -510,16 +510,19 @@ async function main() {
     assert(auditTail.some((l) => l.includes("video.first_frame")), "audit tail has no video.first_frame event");
 
     // ---- End session from the page: window closes (session_ended), stream stops, no frames after.
-    const framesBeforeEnd = (await stateOf(page)).video.framesDecoded;
     const tEnd = Date.now();
     await page.click('[data-testid="end-session"]');
     const ended = await waitFor(page, (s) => s.channelState === "ended" || s.pageState === "ended", 8000, "session ended");
-    await page.waitForTimeout(2500);
+    // A frame sent just before the harness handled session.end can still be in the decoder
+    // pipeline. Let that drain, then take the count: from here on nothing may decode.
+    await page.waitForTimeout(500);
+    const atEnd = await stateOf(page);
+    await page.waitForTimeout(2000);
     const afterEnd = await stateOf(page);
-    assert(afterEnd.video.framesDecoded === framesBeforeEnd, `frames decoded after session end: ${afterEnd.video.framesDecoded - framesBeforeEnd}`);
+    assert(afterEnd.video.framesDecoded === atEnd.video.framesDecoded, `frames decoded after session end: ${afterEnd.video.framesDecoded - atEnd.video.framesDecoded}`);
     assert(afterEnd.video.framesAfterClose === 0, `chunks after close: ${afterEnd.video.framesAfterClose}`);
     out("session_ended", { wall_ms: Date.now() - tEnd, page_state: ended.pageState, frames_after_close: afterEnd.video.framesAfterClose });
-    out("window_aftersession_end", { frames_after_end: afterEnd.video.framesDecoded - framesBeforeEnd });
+    out("window_aftersession_end", { frames_after_end: afterEnd.video.framesDecoded - atEnd.video.framesDecoded });
 
     const result = {
       chromium_version: version,
@@ -582,8 +585,8 @@ async function main() {
       device_state_changed: true,
       campaign_hold_status: resumed.campaign.holdStatus,
       campaign_resume_status: resumed.campaign.resumeStatus,
-      frames_at_end: framesBeforeEnd,
-      frames_after_end: afterEnd.video.framesDecoded - framesBeforeEnd,
+      frames_at_end: atEnd.video.framesDecoded,
+      frames_after_end: afterEnd.video.framesDecoded - atEnd.video.framesDecoded,
       frames_after_close: afterEnd.video.framesAfterClose,
       session_end_wall_ms: Date.now() - tEnd,
       notice_after_end: afterEnd.video.notice,
