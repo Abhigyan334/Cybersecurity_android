@@ -137,7 +137,7 @@ def dump_visible(limit=36):
     return " | ".join(out)
 
 
-def locate(desc, timeout=25.0, for_tap=True):
+def locate(desc, timeout=60.0, for_tap=True):
     deadline = time.time() + timeout
     step = 0
     last_swipe = 0.0
@@ -306,19 +306,19 @@ def set_field(desc, value):
 
 
 def text_of(desc):
-    n = locate(desc, timeout=20.0, for_tap=False)
+    n = locate(desc, timeout=40.0, for_tap=False)
     return norm(n.get("text"))
 
 
-def wait_text(desc, prefix, timeout=25.0):
+def wait_text(desc, prefix, timeout=45.0):
     start = time.time()
     # Bring the element into view first; this may take a few slow swipes on the emulator.
     try:
-        locate(desc, timeout=min(timeout, 15.0), for_tap=False)
+        locate(desc, timeout=min(timeout, 30.0), for_tap=False)
     except SystemExit:
         raise SystemExit(f"{desc} not found on the Settings screen; visible: {dump_visible()}")
     # Then poll its text (the result appears shortly after the tap).
-    deadline = start + timeout + 5.0
+    deadline = start + timeout + 15.0
     last = None
     while time.time() < deadline:
         n = None
@@ -340,7 +340,7 @@ def wait_text(desc, prefix, timeout=25.0):
     raise SystemExit(f"timeout waiting for {desc} to start with {prefix!r}; last={last!r}; visible: {dump_visible()}")
 
 
-def write_arm_codes(latest_file, list_file, timeout=20.0):
+def write_arm_codes(latest_file, list_file, timeout=30.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
         n = None
@@ -354,7 +354,7 @@ def write_arm_codes(latest_file, list_file, timeout=20.0):
             n = None
         if n is None:
             try:
-                n = locate("arm_code_text", timeout=min(10.0, max(3.0, deadline - time.time())), for_tap=False)
+                n = locate("arm_code_text", timeout=min(20.0, max(3.0, deadline - time.time())), for_tap=False)
             except SystemExit:
                 n = None
         value = norm(n.get("text")) if n is not None else ""

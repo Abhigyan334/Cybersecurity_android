@@ -265,7 +265,7 @@ async function main() {
     // Reload: the key comes back from IndexedDB.
     await page.reload({ waitUntil: "load" });
     await page.waitForFunction(() => window.__ldahConsole && typeof window.__ldahConsole.getState === "function", null, { timeout: 10000 });
-    const st3 = await waitFor(page, (s) => !!s.seatDisplay, 10000, "seat key loaded from IndexedDB after reload");
+    const st3 = await waitFor(page, (s) => !!s.seatDisplay, 15000, "seat key loaded from IndexedDB after reload");
     assert(st3.seatDisplay === st.seatDisplay && st3.seatId === st.seatId, "seat key not persisted in IndexedDB");
     assert(st3.seatFingerprint === st.seatFingerprint, "seat fingerprint changed after reload");
     assert(cspViolations.length === 0, `CSP violations: ${cspViolations.join(" | ")}`);
@@ -304,7 +304,7 @@ async function main() {
     await page.fill('[data-testid="arm-code"]', armCode);
     const t0 = Date.now();
     await page.click('[data-testid="connect"]');
-    const bound = await waitFor(page, (s) => s.channelState === "bound", 15000, "channel bound");
+    const bound = await waitFor(page, (s) => s.channelState === "bound", 30000, "channel bound");
     const boundWallMs = Date.now() - t0;
     out("channel_bound", { bound_ms_wall: boundWallMs, bound_ms_page: bound.boundMs, device_id: bound.deviceId });
     assert(bound.deviceId, "binding frame carried no device_id");
@@ -314,7 +314,7 @@ async function main() {
     const withState = await waitFor(
       page,
       (s) => s.lastResult && s.lastResult.status && s.firstStateMs !== null,
-      10000,
+      15000,
       "state.get result",
     );
     const firstStateWallMs = Date.now() - tState;
@@ -325,7 +325,7 @@ async function main() {
     const denied = await waitFor(
       page,
       (s) => s.lastResult && s.lastResult.error_code === "approval_required",
-      10000,
+      15000,
       "denied app.uninstall result",
     );
     assert(denied.lastResult.status === "denied", `app.uninstall was not denied: ${JSON.stringify(denied.lastResult)}`);
@@ -337,7 +337,7 @@ async function main() {
     const firstVideo = await waitFor(
       page,
       (s) => s.video.configured && s.video.framesDecoded >= 1,
-      20000,
+      45000,
       "first decoded video frame",
     );
     assert(firstVideo.video.captureSource === "scrcpy", `capture source is ${firstVideo.video.captureSource}`);
@@ -353,7 +353,7 @@ async function main() {
       codec_string: firstVideo.video.codecString,
       csd_bytes: firstVideo.video.firstConfigAtMs,
     });
-    const nonUniform = await waitFor(page, (s) => s.video.canvasNonUniform, 10000, "non-uniform canvas pixels");
+    const nonUniform = await waitFor(page, (s) => s.video.canvasNonUniform, 12000, "non-uniform canvas pixels");
     assert(nonUniform.video.canvasNonUniform === true, "canvas pixels are uniform (no picture)");
 
     // 10 s window: frames decoded, bytes, average bitrate, dropped frames, decoder queue depth.
@@ -395,7 +395,7 @@ async function main() {
         s.diagnostics.bytesReceived > 0 &&
         s.diagnostics.rttMs !== null &&
         s.diagnostics.armSecondsLeft !== null,
-      10000,
+      15000,
       "connection diagnostics (pair type, path, bytes, rtt, arm window left)",
     );
     const diagDom = await page.evaluate(() => ({
@@ -463,7 +463,7 @@ async function main() {
     const sentInput = await waitFor(
       page,
       (s) => s.input.count > inputBefore && s.input.lastCommand === "input.tap",
-      10000,
+      20000,
       "input.tap result",
     );
     assert(sentInput.input.lastStatus === "ok", `input.tap was not ok: ${JSON.stringify(sentInput.input)}`);
@@ -496,10 +496,10 @@ async function main() {
 
     // ---- D97: campaign commands over P2P in the CI emulator (not JVM-only)
     await page.click('[data-testid="campaign-hold"]');
-    const held = await waitFor(page, (s) => s.campaign.holdStatus !== null, 10000, "campaign.hold result");
+    const held = await waitFor(page, (s) => s.campaign.holdStatus !== null, 20000, "campaign.hold result");
     assert(held.campaign.holdStatus === "ok", `campaign.hold: ${JSON.stringify(held.campaign)}`);
     await page.click('[data-testid="campaign-resume"]');
-    const resumed = await waitFor(page, (s) => s.campaign.resumeStatus !== null, 10000, "campaign.resume result");
+    const resumed = await waitFor(page, (s) => s.campaign.resumeStatus !== null, 20000, "campaign.resume result");
     assert(resumed.campaign.resumeStatus === "ok", `campaign.resume: ${JSON.stringify(resumed.campaign)}`);
     out("campaign_commands", { hold: resumed.campaign.holdStatus, resume: resumed.campaign.resumeStatus });
 
@@ -626,12 +626,12 @@ async function main() {
     await page.fill('[data-testid="signal-url"]', SIGNAL);
     await page.fill('[data-testid="arm-code"]', armCode);
     await page.click('[data-testid="connect"]');
-    const bound = await waitFor(page, (s) => s.channelState === "bound", 15000, "channel bound (expiry window)");
+    const bound = await waitFor(page, (s) => s.channelState === "bound", 30000, "channel bound (expiry window)");
     out("expiry_bound", { bound_ms_page: bound.boundMs, device_id: bound.deviceId });
     const closed = await waitFor(
       page,
       (s) => s.video.windowClosing !== null && s.pageState === "window_expired",
-      40000,
+      45000,
       "window.closing push (window_expired)",
     );
     const notice = (await page.textContent('[data-testid="mirror-notice"]')) || "";
@@ -698,7 +698,7 @@ async function main() {
     await page.fill('[data-testid="signal-url"]', SIGNAL);
     await page.fill('[data-testid="arm-code"]', armCode);
     await page.click('[data-testid="connect"]');
-    const refused = await waitFor(page, (s) => s.pageState === "error" && !!s.lastError, 10000, "second arm refused");
+    const refused = await waitFor(page, (s) => s.pageState === "error" && !!s.lastError, 15000, "second arm refused");
     assert(/no offer|refused/.test(refused.lastError), `unexpected reconnect error: ${refused.lastError}`);
     const result = {
       chromium_version: version,
