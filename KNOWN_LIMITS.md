@@ -125,21 +125,22 @@ costs, and what was not verified.
   artifacts, ledger, logcat, signal log, repo sources and the APK (`RESULT: 0 arm codes
   across artifacts`). There is no run token in the normal path.
 
-## 4. Slice 18 CI results (run 52057837353, commit `db3e052`, run conclusion `success`)
+## 4. Slice 18 CI results (run 52060311652, commit `c5a6f86`, tag `v0.15-contracts`)
 
-All three jobs passed: `build`, `emulator-smoke` (relay regression) and `p2p-control`.
+All three jobs passed: `build`, `emulator-smoke` (relay regression) and `p2p-control`
+(`RESULT: P2P OK`).
 
 | Check | Result |
 | --- | --- |
-| Arm code entry -> channel bound (console, wall clock) | 454 ms (page-side 419 ms) |
-| Arm code entry -> first `state.get` result | 1220 ms |
-| First `state.get` (request -> result, page) | 719 ms |
-| Session end -> armed window closed (harness logcat) | 6 ms (UI observed 3563 ms) |
+| Arm code entry -> channel bound (console, wall clock) | 451 ms |
+| Arm code entry -> first `state.get` result | 994 ms |
+| First `state.get` (request -> result, page) | 520 ms |
+| Session end -> armed window closed (harness logcat) | 3 ms (UI observed 4125 ms) |
 | Ledger | 25 rows, chain OK, every row `transport=p2p` |
 | Arm codes in artifacts / ledger / logcat / signal log / repo / APK | 0 (`RESULT: 0 arm codes across artifacts`, 2 codes captured) |
 | Chromium (headless, Playwright 1.66.1) | 161.0.8219.4 |
 | CSP header | `content-security-policy: default-src 'self'` |
-| Console page transfer, one load | 69,288 bytes in 5 files (`index.html` 3933, `console.css` 1662, `tweetnacl.min.js` 32110, `console-core.js` 10476, `console.js` 21107) |
+| Console page transfer, one load | 69,578 bytes in 5 files (`index.html` 3933, `console.css` 1662, `tweetnacl.min.js` 32110, `console-core.js` 10476, `console.js` 21397) |
 | Candidate pair | `type=prflx local_type=prflx remote_type=host`; `iceServers: []`; no STUN/TURN URL in repo or APK |
 | Negatives (Node peer) | `unknown_knocker` x5 refused (no offer), `signature_invalid`, `replayed_nonce`, `expired_nonce` (after 30,164 ms), knock flood after 5 failed knocks -> window closed `knock_flood`, harness left the room |
 | Console session | `state.get` ok; `app.uninstall` denied `approval_required`; session end -> window closed `session_ended`; reconnect with the consumed code: no offer (refused) |
