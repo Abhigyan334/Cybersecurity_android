@@ -375,11 +375,20 @@ async function main() {
     const target = pickInputTarget(beforeXml);
     assert(target, "no benign input target found on the device screen");
     const beforeText = nodeText(beforeXml, "seat_result") || "";
+    // Scroll the canvas fully into the viewport first: earlier clicks (state.get, denied
+    // command) can leave it partly off-screen, and page.mouse events outside the viewport
+    // are not delivered to the element.
+    await page.locator('[data-testid="mirror-canvas"]').scrollIntoViewIfNeeded();
+    const viewport = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
     const point = await page.evaluate(
       ([dx, dy]) => window.__ldahConsole.deviceToCanvas(dx, dy),
       [target.center.x, target.center.y],
     );
     assert(point && point.inside, `device point ${target.center.x},${target.center.y} is not on the canvas: ${JSON.stringify(point)}`);
+    assert(
+      point.x >= 0 && point.y >= 0 && point.x <= viewport.w && point.y <= viewport.h,
+      `canvas point ${Math.round(point.x)},${Math.round(point.y)} is outside the viewport ${viewport.w}x${viewport.h}`,
+    );
     const inputBefore = (await stateOf(page)).input.count;
     await page.mouse.move(point.x, point.y);
     await page.mouse.down();
