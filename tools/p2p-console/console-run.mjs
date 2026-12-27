@@ -58,7 +58,7 @@ async function waitFor(page, fn, timeoutMs, label) {
   throw new Error(`timeout waiting for ${label}; state=${JSON.stringify(last)}`);
 }
 
-async function idbHasSeed(page) {
+async function idbSeed(page) {
   return page.evaluate(
     () =>
       new Promise((resolve) => {
@@ -68,33 +68,54 @@ async function idbHasSeed(page) {
             req.result.createObjectStore("kv");
           } catch {}
         };
-        req.onerror = () => resolve(false);
+        req.onerror = () => resolve(null);
         req.onsuccess = () => {
           const db = req.result;
           try {
             const get = db.transaction("kv", "readonly").objectStore("kv").get("seat_seed");
             get.onsuccess = () => {
-              const ok = Array.isArray(get.result) && get.result.length === 32;
+              const v = Array.isArray(get.result) && get.result.length === 32 ? get.result : null;
               db.close();
-              resolve(ok);
+              resolve(v);
             };
             get.onerror = () => {
               db.close();
-              resolve(false);
+              resolve(null);
             };
           } catch {
             db.close();
-            resolve(false);
+            resolve(null);
           }
         };
       }),
   );
 }
 
-async function waitPersisted(page, timeoutMs, label) {
+function b32decode(text) {
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (const ch of String(text).toUpperCase()) {
+    const idx = A.indexOf(ch);
+    if (idx < 0) throw new Error("bad base32 character in exported seed");
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >> bits) & 0xff);
+    }
+  }
+  return out;
+}
+
+async function waitPersisted(page, timeoutMs, label, expected) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await idbHasSeed(page)) return;
+    const stored = await idbSeed(page);
+    const ok =
+      stored !== null && (expected ? expected.length === stored.length && expected.every((b, i) => b === stored[i]) : true);
+    if (ok) return;
     await page.waitForTimeout(150);
   }
   throw new Error(`timeout waiting for ${label}`);
@@ -236,14 +257,11 @@ async function main() {
     // Import round-trip of the same seed (seed stays in the browser).
     await page.fill('[data-testid="seat-import-in"]', exported);
     await page.click('[data-testid="seat-import"]');
-    await page.waitForFunction(
-      () => (document.querySelector('[data-testid="seat-msg"]')?.textContent || "").includes("imported"),
-      null,
-      { timeout: 10000 },
-    );
+    // Wait for the imported seed itself in IndexedDB (the seat message can be overwritten
+    // by the startup loadSeat retry, so it is not a reliable completion signal).
+    await waitPersisted(page, 10000, "imported seat seed persisted in IndexedDB", b32decode(exported));
     const st2 = await stateOf(page);
     assert(st2.seatDisplay === st.seatDisplay, "import changed the seat key");
-    await waitPersisted(page, 10000, "imported seat seed persisted in IndexedDB");
     // Reload: the key comes back from IndexedDB.
     await page.reload({ waitUntil: "load" });
     await page.waitForFunction(() => window.__ldahConsole && typeof window.__ldahConsole.getState === "function", null, { timeout: 10000 });
