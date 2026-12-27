@@ -68,6 +68,8 @@ class SettingsActivity : Activity() {
     private lateinit var seatResult: TextView
     private lateinit var seatList: TextView
 
+    private var lastArmView = ""
+
     private val main = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
@@ -262,10 +264,14 @@ class SettingsActivity : Activity() {
     private fun refreshArmState() {
         val state = P2pRuntime.state
         val code = P2pRuntime.armCodeDisplay
-        armCodeView.text = when {
+        val armView = when {
             state == "ARMED" && code != null -> code
             state == "ACTIVE" -> "ARMED WINDOW ACTIVE: seat ${P2pRuntime.seatId ?: ""}"
             else -> ""
+        }
+        if (armView != lastArmView) {
+            lastArmView = armView
+            armCodeView.text = armView
         }
         if (state == "OFF" && armResult.text.startsWith("RESULT=armed")) {
             armResult.text = "RESULT=window closed"

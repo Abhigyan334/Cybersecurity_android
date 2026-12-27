@@ -31,16 +31,19 @@ def adb(*args, check=True, timeout=30):
     return subprocess.run(cmd, check=check, capture_output=True, text=True, timeout=timeout)
 
 
-def dump_xml(retries=10):
+def dump_xml(retries=5):
     """Fresh UI hierarchy. Removes the old dump file first so a failed dump can never be read
     back as a stale hierarchy (uiautomator exits without writing when the screen is busy)."""
     last = ""
     for _ in range(retries):
         path = "/sdcard/ldah_ui.xml"
         adb("shell", "rm", "-f", path, check=False)
-        r = adb("shell", "uiautomator", "dump", path, check=False)
-        out = ((r.stdout or "") + (r.stderr or "")).strip()
-        xml = adb("exec-out", "cat", path, check=False).stdout
+        try:
+            r = adb("shell", "uiautomator", "dump", path, check=False, timeout=15)
+            out = ((r.stdout or "") + (r.stderr or "")).strip()
+        except subprocess.TimeoutExpired:
+            out = "dump timed out"
+        xml = adb("exec-out", "cat", path, check=False, timeout=15).stdout
         if xml.lstrip().startswith("<?xml"):
             return xml
         last = out[:160] or "no xml written"
