@@ -109,7 +109,7 @@ async function main() {
     // Export is shown once in the page, never logged; then hidden.
     await page.click('[data-testid="seat-export"]');
     const exported = await page.inputValue('[data-testid="seat-export-out"]');
-    assert(/^[A-Z2-7]{64}$/.test(exported), "exported seed is not 64 base32 characters");
+    assert(/^[A-Z2-7]{52}$/.test(exported), "exported seed is not 52 base32 characters");
     await page.click('[data-testid="seat-hide-export"]');
     assert((await page.inputValue('[data-testid="seat-export-out"]')) === "", "export not cleared");
     // Import round-trip of the same seed (seed stays in the browser).

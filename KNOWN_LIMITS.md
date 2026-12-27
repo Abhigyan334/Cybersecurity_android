@@ -71,7 +71,7 @@ costs, and what was not verified.
   distinct approver ids on the harness; the requester (`device-operator`) cannot approve.
   There is no key rotation, expiry or remote revocation list.
 - **Seat seed lives in the browser profile.** IndexedDB in the Chromium profile holds the
-  seed; export is shown once (64 base32 characters) and never logged. Anyone with access
+  seed; export is shown once (32-byte seed as 52 base32 characters) and never logged. Anyone with access
   to that browser profile can act as the seat. The CSP `default-src 'self'` and the
   absence of inline script or CDN code limit injection risk in the page, but a
   compromised browser profile or extension is outside the threat model.

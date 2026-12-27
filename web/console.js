@@ -143,8 +143,8 @@
   async function importSeed() {
     const text = els.seatImportIn.value.trim().toUpperCase();
     els.seatImportIn.value = "";
-    if (!/^[A-Z2-7]{64}$/.test(text)) {
-      els.seatMsg.textContent = "import rejected: seed must be 64 base32 characters";
+    if (!/^[A-Z2-7]{52}$/.test(text)) {
+      els.seatMsg.textContent = "import rejected: seed must be 52 base32 characters";
       return;
     }
     const bytes = C.base32Decode(text, C.B32_UPPER);

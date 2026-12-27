@@ -31,18 +31,20 @@ def adb(*args, check=True, timeout=30):
     return subprocess.run(cmd, check=check, capture_output=True, text=True, timeout=timeout)
 
 
-def dump_xml(retries=4):
+def dump_xml(retries=10):
+    """Fresh UI hierarchy. Removes the old dump file first so a failed dump can never be read
+    back as a stale hierarchy (uiautomator exits without writing when the screen is busy)."""
     last = ""
     for _ in range(retries):
-        try:
-            adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-            out = adb("exec-out", "cat", "/sdcard/ui.xml").stdout
-            if out.lstrip().startswith("<?xml"):
-                return out
-            last = out[:200]
-        except Exception as e:  # noqa: BLE001
-            last = str(e)[:200]
-        time.sleep(0.8)
+        path = "/sdcard/ldah_ui.xml"
+        adb("shell", "rm", "-f", path, check=False)
+        r = adb("shell", "uiautomator", "dump", path, check=False)
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
+        xml = adb("exec-out", "cat", path, check=False).stdout
+        if xml.lstrip().startswith("<?xml"):
+            return xml
+        last = out[:160] or "no xml written"
+        time.sleep(0.9)
     raise SystemExit(f"uiautomator dump failed: {last}")
 
 
@@ -79,9 +81,9 @@ def swipe(direction):
     time.sleep(0.9)
 
 
-def dump_visible(limit=40):
-    """Compact list of visible text/desc values, for failure diagnostics (never includes secrets
-    unless they are on screen; arm code text is masked)."""
+def dump_visible(limit=36):
+    """Compact list of visible text/desc values with bounds, for failure diagnostics. Arm code
+    text is masked; seeds and keys are not on this screen."""
     out = []
     try:
         for n in nodes(dump_xml()):
@@ -91,7 +93,8 @@ def dump_visible(limit=40):
                     continue
                 if ARM_RE.match(v) or "ARM CODE" in v:
                     v = "<arm-code-masked>"
-                out.append(v[:60])
+                b = (n.get("bounds") or "").replace("][", "][")
+                out.append(f"{v[:40]}@{b}")
                 if len(out) >= limit:
                     return " | ".join(out)
     except Exception as e:  # noqa: BLE001
@@ -163,24 +166,30 @@ def tap(desc):
 
 
 def set_field(desc, value):
-    n = locate(desc)
-    x, y = center(n)
-    adb("shell", "input", "tap", str(x), str(y))
-    time.sleep(0.6)
-    # Select all (CTRL_LEFT + A) then replace. Falls back to many DEL presses if unsupported.
-    subprocess.run(["adb"] + (["-s", SERIAL] if SERIAL else []) + ["shell", "input", "keycombination", "113", "29"],
-                   capture_output=True, text=True)
-    time.sleep(0.3)
-    # Delete the selection (no-op when keycombination was unsupported and nothing is selected).
-    adb("shell", "input", "keyevent", "67", check=False)
-    time.sleep(0.2)
-    if value:
-        type_text(value)
-    time.sleep(0.5)
-    # Close the soft keyboard only when it is actually showing: BACK on a hardware-keyboard AVD
-    # would otherwise leave the Settings screen.
-    hide_ime()
-    print(f"set {desc}")
+    last = None
+    for attempt in range(3):
+        n = locate(desc)
+        x, y = center(n)
+        adb("shell", "input", "tap", str(x), str(y))
+        time.sleep(0.7)
+        # Clear the field reliably: move to the end, then send enough DEL key events in one
+        # `input keyevent` call (longest Settings field is 57 characters).
+        adb("shell", "input", "keyevent", "123", check=False)
+        adb("shell", "input", "keyevent", *(["67"] * 80), check=False)
+        time.sleep(0.2)
+        if value:
+            type_text(value)
+        time.sleep(0.6)
+        # Close the soft keyboard only when it is actually showing: BACK on a hardware-keyboard
+        # AVD would otherwise leave the Settings screen.
+        hide_ime()
+        actual = norm(locate(desc, timeout=20.0).get("text"))
+        if actual == value:
+            print(f"set {desc} at {x},{y}")
+            return
+        last = actual
+        print(f"set {desc} mismatch attempt {attempt + 1}: field has {len(actual)} chars, want {len(value)}")
+    raise SystemExit(f"set {desc} failed: field text does not match; got {last!r}, want {value!r}; visible: {dump_visible()}")
 
 
 def text_of(desc):

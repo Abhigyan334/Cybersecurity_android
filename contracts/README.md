@@ -988,7 +988,7 @@ draft 14 add the `transport` field and four event types, and are tagged `v0.14-c
   `key_checksum`, `key_fingerprint`). Seat registry: `files/seats/seats.json` (public key
   only: `seat_id`, `public_key`, `key_base32`, `key_checksum`, `status`,
   `enrolled_at`, `approval_refs`); pending request: `files/seats/pending.json`.
-- The page exports and imports the seed as 64 base32 characters, shown once and cleared;
+- The page exports and imports the 32-byte seed as 52 base32 characters, shown once and cleared;
   the seed is never logged.
 
 ### D88 static console page (`web/`)
