@@ -1029,6 +1029,13 @@ draft 14 add the `transport` field and four event types, and are tagged `v0.14-c
   host/prflx/srflx/relay/unknown; `state.get` success; `app.uninstall` denied
   `approval_required`; `session_ended` `controller_closed`; `p2p_arm_closed` reasons
   include `knock_flood` and `session_ended`.
+- Result: CI run 52057837353 on commit `db3e052` is green (build, emulator-smoke and
+  p2p-control) and printed `RESULT: P2P OK`: arm code entry -> channel 454 ms, entry ->
+  first `state.get` 1220 ms (page-side 719 ms), session end -> window closed 6 ms
+  (harness logcat; UI observed 3563 ms), 25 ledger rows with chain OK, `RESULT: 0 arm
+  codes across artifacts`, Chromium 161.0.8219.4, CSP header
+  `content-security-policy: default-src 'self'`, page transfer 69,288 bytes (5 files),
+  candidate pair `prflx` (local_type=prflx, remote_type=host).
 
 ### D90 campaign hooks over P2P, srflx answer, per-ABI split APK
 

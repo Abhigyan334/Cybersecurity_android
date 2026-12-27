@@ -100,8 +100,9 @@ costs, and what was not verified.
   nonce, knock flood) and the static console in headless Chromium (seat generation in
   IndexedDB, enrollment with two approvers, arm code entry, channel, `state.get`, denied
   `app.uninstall`, session end closing the window, consumed-code reconnect refused).
-  Covered by JVM unit tests only (`P2pSessionTest`, `SeatEnrollmentTest`,
-  `ArmedWindowTest`, `TransportCoreTest`, `ArmCodeTest`): campaign hooks over P2P
+  Numbers from the green run are in section 4. Covered by JVM unit tests only
+  (`P2pSessionTest`, `SeatEnrollmentTest`, `ArmedWindowTest`, `TransportCoreTest`,
+  `ArmCodeTest`): campaign hooks over P2P
   (`campaign.hold` / `campaign.resume` / `release.challenge`), seat removal/revocation
   rows, denial path, checksum-mismatch rejection, malformed framing and binding matrices,
   the 5-minute clamp, and replay of an answer carrying another nonce.
@@ -124,7 +125,27 @@ costs, and what was not verified.
   artifacts, ledger, logcat, signal log, repo sources and the APK (`RESULT: 0 arm codes
   across artifacts`). There is no run token in the normal path.
 
-## 4. Investigations (report only, no code change in this slice)
+## 4. Slice 18 CI results (run 52057837353, commit `db3e052`, run conclusion `success`)
+
+All three jobs passed: `build`, `emulator-smoke` (relay regression) and `p2p-control`.
+
+| Check | Result |
+| --- | --- |
+| Arm code entry -> channel bound (console, wall clock) | 454 ms (page-side 419 ms) |
+| Arm code entry -> first `state.get` result | 1220 ms |
+| First `state.get` (request -> result, page) | 719 ms |
+| Session end -> armed window closed (harness logcat) | 6 ms (UI observed 3563 ms) |
+| Ledger | 25 rows, chain OK, every row `transport=p2p` |
+| Arm codes in artifacts / ledger / logcat / signal log / repo / APK | 0 (`RESULT: 0 arm codes across artifacts`, 2 codes captured) |
+| Chromium (headless, Playwright 1.66.1) | 161.0.8219.4 |
+| CSP header | `content-security-policy: default-src 'self'` |
+| Console page transfer, one load | 69,288 bytes in 5 files (`index.html` 3933, `console.css` 1662, `tweetnacl.min.js` 32110, `console-core.js` 10476, `console.js` 21107) |
+| Candidate pair | `type=prflx local_type=prflx remote_type=host`; `iceServers: []`; no STUN/TURN URL in repo or APK |
+| Negatives (Node peer) | `unknown_knocker` x5 refused (no offer), `signature_invalid`, `replayed_nonce`, `expired_nonce` (after 30,164 ms), knock flood after 5 failed knocks -> window closed `knock_flood`, harness left the room |
+| Console session | `state.get` ok; `app.uninstall` denied `approval_required`; session end -> window closed `session_ended`; reconnect with the consumed code: no offer (refused) |
+| Debug APK size (CI artifact, both ABIs) | 35,884,885 bytes (34.23 MiB); arm64-only measurement in section 2 |
+
+## 5. Investigations (report only, no code change in this slice)
 
 - **Kadb 2.1.4 public APIs** beyond `shell`/`sync`: `Kadb(host, port, ...)`, `open(String)`
   (any adb service string, e.g. `localabstract:...`), `supportsFeature`, `openShell`,
