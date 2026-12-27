@@ -309,36 +309,36 @@ run (not caused by this slice; Slice 18's run had the same class of ANR flake).
 
 ## 9. v1.0.0 CI results
 
-Final CI run **52093126283** (run conclusion success):
+Final CI run **52097501439** (commit `a739d61`, run conclusion success, all jobs green):
 
 | Job | Result |
 | --- | --- |
 | `build` | success |
 | `p2p-control` (blocking) | success, about 10 minutes |
 | `v1-gate` (blocking) | success |
-| relay regression (informational, `continue-on-error`) | failure — D71 A device-admin removal UI step (`LDAH row not found` in the Device admin apps list dump) and D13 release flow; does not block a release. It passed on run 52086563836 |
+| relay regression (informational, `continue-on-error`) | success |
 
 Gate summary line printed by `v1-gate`:
 
 ```
-RESULT: V1.0 GATE enroll=ok seat_fp=6019417f arm=ok bind_ms=453 first_frame_ms=946 frames_10s=99 tap_round_trip_ms=56 end=ok ledger_chain_ok=1 leftover_processes=0 canvas_non_uniform=1 window_closing_push_ms=194 diag_path=DIRECT diag_pair=prflx diag_rtt_ms=1 arm_window_left_s=132 budget_mb_per_hour=28.6 hours_in_20gb=699.3
+RESULT: V1.0 GATE enroll=ok seat_fp=4e83ad5c arm=ok bind_ms=454 first_frame_ms=947 frames_10s=99 tap_round_trip_ms=110 end=ok ledger_chain_ok=1 leftover_processes=0 canvas_non_uniform=1 window_closing_push_ms=697 diag_path=DIRECT diag_pair=prflx diag_rtt_ms=1 arm_window_left_s=132 budget_mb_per_hour=31.5 hours_in_20gb=634.9
 ```
 
 Numbers from `p2p-control` in the same run:
 
 - Enrollment: peer seat and browser seat, two distinct approver ids each, fingerprint match
-  `6019417f`.
-- Arm code entry -> channel 453 ms, -> first `state.get` 737 ms; first `state.get` 145 ms.
-- Bind -> first frame 946 ms; 10 s sample: 99 frames, 63,610 bit/s, 0 dropped, canvas
+  `4e83ad5c`.
+- Arm code entry -> channel 454 ms, -> first `state.get` 697 ms; first `state.get` 174 ms.
+- Bind -> first frame 947 ms; 10 s sample: 99 frames, 69,961 bit/s, 0 dropped, canvas
   non-uniform, device state changed after the tap.
-- Input tap round trip 56 ms.
-- Session end -> window closed 7 ms (UI observed 2,542 ms).
-- Window expiry: `window.closing` push 194 ms, page state `window_expired`, 173 frames at
+- Input tap round trip 110 ms.
+- Session end -> window closed 10 ms (UI observed 2,545 ms).
+- Window expiry: `window.closing` push 697 ms, page state `window_expired`, 171 frames at
   close, 0 frames after close.
 - Diagnostics: path `DIRECT`, pair `prflx` (local `prflx`, remote `host`), RTT 1 ms, arm
   window left 132 s.
 - Ledger: 37 rows, chain OK, 0 arm codes across artifacts, no leftover `app_process`.
-- Budget: 28.6 MB/hour observed, about 699.3 hours in 20 GB (ceiling 675 MB/hour, about
+- Budget: 31.5 MB/hour observed, about 634.9 hours in 20 GB (ceiling 675 MB/hour, about
   29.6 hours at the 1.5 Mbit/s cap).
 - Chromium 161.0.8219.4 (Playwright pinned), page transfer 99,711 bytes with CSP
   `default-src 'self'`, APK 36,663,871 bytes.
