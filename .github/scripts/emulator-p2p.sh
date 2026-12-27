@@ -135,6 +135,8 @@ $ADB logcat -c
 say "p2p: open the harness Settings screen (normal path, P2P section)"
 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es section p2p
 sleep 2
+# A slow CI emulator can put a "Pixel Launcher isn't responding" dialog over the app.
+$UI dismiss || true
 # The P2P section scrolls to the seat section at the bottom; the release section stays at the top.
 ui wait seat_result "RESULT=idle" 30 || fail "Settings screen did not open"
 

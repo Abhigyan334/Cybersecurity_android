@@ -89,6 +89,23 @@ def screen_size():
     return _SCREEN
 
 
+def anr_tap(xml):
+    """The CI emulator sometimes shows a "Pixel Launcher isn't responding" dialog over the app.
+    Tap "Wait" so the dialog goes away and the app stays on screen."""
+    ns = nodes(xml)
+    if not any("isn't responding" in (n.get("text") or "") for n in ns):
+        return False
+    for n in ns:
+        if norm(n.get("text")) == "Wait":
+            c = center(n)
+            if c is not None:
+                adb("shell", "input", "tap", str(c[0]), str(c[1]), check=False)
+                print("dismissed a system ANR dialog (Wait)")
+                time.sleep(1.2)
+                return True
+    return False
+
+
 def swipe(direction):
     # direction "up": content moves up (scrolls toward the end of the page). Slow swipe so the
     # ScrollView does not fling past the element.
@@ -127,6 +144,9 @@ def locate(desc, timeout=60.0, for_tap=True):
     while time.time() < deadline:
         xml = dump_xml()
         n = find_desc(xml, desc)
+        if n is None and anr_tap(xml):
+            last_swipe = time.time()
+            continue
         if n is not None:
             c = center(n)
             if c is not None:
@@ -239,7 +259,11 @@ def wait_text(desc, prefix, timeout=45.0):
     while time.time() < deadline:
         n = None
         try:
-            n = find_desc(dump_xml(), desc)
+            xml = dump_xml()
+            if anr_tap(xml):
+                time.sleep(0.6)
+                continue
+            n = find_desc(xml, desc)
         except SystemExit:
             n = None
         if n is not None:
@@ -257,7 +281,11 @@ def write_arm_codes(latest_file, list_file, timeout=30.0):
     while time.time() < deadline:
         n = None
         try:
-            n = find_desc(dump_xml(), "arm_code_text")
+            xml = dump_xml()
+            if anr_tap(xml):
+                time.sleep(0.6)
+                continue
+            n = find_desc(xml, "arm_code_text")
         except SystemExit:
             n = None
         if n is None:
@@ -298,6 +326,11 @@ def main():
         print(text_of(args[0]))
     elif cmd == "armcode":
         write_arm_codes(args[0], args[1])
+    elif cmd == "dismiss":
+        try:
+            anr_tap(dump_xml())
+        except SystemExit:
+            pass
     else:
         raise SystemExit(f"unknown command: {cmd}")
 
