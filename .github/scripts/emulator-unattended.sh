@@ -304,7 +304,7 @@ echo "presence_start=$PRESENCE_START knocks_accepted=$PRESENCE_ACCEPTED sessions
 [ "$KNOCK_UNKNOWN" = "1" ] || fail "unenrolled knock refusal not observed in logcat"
 [ "$KNOCK_ACTIVE" = "1" ] || fail "knock-while-active refusal not observed in logcat"
 [ "${PRESENCE_IDLE:-0}" -ge 2 ] || fail "device did not return to presence idle after both sessions"
-[ "$INDICATOR_SKIPPED" = "1" ] || fail "indicator policy (D108): overlay skip not observed in unattended mode"
+[ "${INDICATOR_SKIPPED:-0}" -ge 2 ] || fail "indicator policy (D108): overlay skip not observed in unattended mode"
 [ "$INDICATOR_UP" = "0" ] || fail "indicator overlay was drawn in unattended mode with indicator=off"
 
 # D109: NO 12-character arm code anywhere (logcat, ledger, artifacts, poll).
