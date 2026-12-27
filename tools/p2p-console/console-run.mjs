@@ -236,7 +236,8 @@ async function main() {
     assert(pageInfo.metaCsp === "default-src 'self'", `meta CSP is ${pageInfo.metaCsp}`);
     assert(pageInfo.inlineScripts === 0, "inline script present");
     assert(pageInfo.inlineHandlers === 0, "inline event handler present");
-    assert(pageInfo.panels === 4, `expected 4 panels (seat, connect, session, diagnostics), found ${pageInfo.panels}`);
+    assert(pageInfo.panels === 5, `expected 5 panels (seat, connect, session, roster, diagnostics), found ${pageInfo.panels}`);
+    assert(await page.locator('[data-testid="roster-panel"]').count() === 1, "roster panel missing (D107)");
     assert(pageInfo.canvas, "mirror canvas missing");
     assert(pageInfo.notice.trim().length > 0, "mirror notice is empty");
 
