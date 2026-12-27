@@ -58,6 +58,48 @@ async function waitFor(page, fn, timeoutMs, label) {
   throw new Error(`timeout waiting for ${label}; state=${JSON.stringify(last)}`);
 }
 
+async function idbHasSeed(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const req = indexedDB.open("ldah-console", 1);
+        req.onupgradeneeded = () => {
+          try {
+            req.result.createObjectStore("kv");
+          } catch {}
+        };
+        req.onerror = () => resolve(false);
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            const get = db.transaction("kv", "readonly").objectStore("kv").get("seat_seed");
+            get.onsuccess = () => {
+              const ok = Array.isArray(get.result) && get.result.length === 32;
+              db.close();
+              resolve(ok);
+            };
+            get.onerror = () => {
+              db.close();
+              resolve(false);
+            };
+          } catch {
+            db.close();
+            resolve(false);
+          }
+        };
+      }),
+  );
+}
+
+async function waitPersisted(page, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await idbHasSeed(page)) return;
+    await page.waitForTimeout(150);
+  }
+  throw new Error(`timeout waiting for ${label}`);
+}
+
 async function open() {
   const context = await chromium.launchPersistentContext(PROFILE, {
     headless: true,
@@ -175,6 +217,7 @@ async function main() {
       await page.click('[data-testid="seat-generate"]');
       st = await waitFor(page, (s) => !!s.seatDisplay, 10000, "seat key generated");
     }
+    await waitPersisted(page, 10000, "seat seed persisted in IndexedDB");
     assert(/^[A-Z2-7]{52}-[A-Z2-7]{4}$/.test(st.seatDisplay), "seat display has the wrong format");
     const domKey = (await page.textContent('[data-testid="seat-key"]')) || "";
     const domChk = (await page.textContent('[data-testid="seat-checksum"]')) || "";
@@ -193,9 +236,14 @@ async function main() {
     // Import round-trip of the same seed (seed stays in the browser).
     await page.fill('[data-testid="seat-import-in"]', exported);
     await page.click('[data-testid="seat-import"]');
-    await page.waitForTimeout(300);
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="seat-msg"]')?.textContent || "").includes("imported"),
+      null,
+      { timeout: 10000 },
+    );
     const st2 = await stateOf(page);
     assert(st2.seatDisplay === st.seatDisplay, "import changed the seat key");
+    await waitPersisted(page, 10000, "imported seat seed persisted in IndexedDB");
     // Reload: the key comes back from IndexedDB.
     await page.reload({ waitUntil: "load" });
     await page.waitForFunction(() => window.__ldahConsole && typeof window.__ldahConsole.getState === "function", null, { timeout: 10000 });

@@ -163,8 +163,15 @@
     const db = await openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction("kv", "readonly").objectStore("kv").get(key);
-      tx.onsuccess = () => resolve(tx.result || null);
-      tx.onerror = () => reject(tx.error);
+      tx.onsuccess = () => {
+        const value = tx.result || null;
+        db.close();
+        resolve(value);
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
     });
   }
   async function dbPut(key, value) {
@@ -172,26 +179,37 @@
     return new Promise((resolve, reject) => {
       const store = db.transaction("kv", "readwrite").objectStore("kv");
       store.put(value, key);
-      store.transaction.oncomplete = () => resolve();
-      store.transaction.onerror = () => reject(store.transaction.error);
+      store.transaction.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      store.transaction.onerror = () => {
+        db.close();
+        reject(store.transaction.error);
+      };
     });
   }
 
   async function applySeed(newSeed, persist) {
+    const kp = nacl.sign.keyPair.fromSeed(newSeed);
+    const pub = kp.publicKey;
+    const display = await C.seatDisplay(pub);
+    const id = await C.seatId(pub);
+    const fp = await C.seatFingerprint(pub);
+    const key = C.seatKeyBase32(pub);
+    // Write first: the page must never show a seat key it has not persisted yet.
+    if (persist) await dbPut("seat_seed", Array.from(newSeed));
     seed = newSeed;
-    const kp = nacl.sign.keyPair.fromSeed(seed);
-    publicKey = kp.publicKey;
-    seatDisplayText = await C.seatDisplay(publicKey);
-    seatIdText = await C.seatId(publicKey);
-    seatFingerprintText = await C.seatFingerprint(publicKey);
-    const key = C.seatKeyBase32(publicKey);
+    publicKey = pub;
+    seatDisplayText = display;
+    seatIdText = id;
+    seatFingerprintText = fp;
     els.seatKey.textContent = key;
     els.seatChecksum.textContent = seatDisplayText.split("-")[1];
     els.seatDisplay.textContent = seatDisplayText;
     els.seatId.textContent = seatIdText;
     els.seatFingerprint.textContent = seatFingerprintText;
     els.seatExportOut.value = "";
-    if (persist) await dbPut("seat_seed", Array.from(seed));
   }
 
   async function loadSeat() {
