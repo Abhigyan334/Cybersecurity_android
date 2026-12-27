@@ -70,35 +70,66 @@ def center(node):
 
 
 def swipe(direction):
-    # direction "up": content moves up (scrolls toward the end of the page)
+    # direction "up": content moves up (scrolls toward the end of the page). Slow swipe so the
+    # ScrollView does not fling past the element.
     if direction == "up":
-        adb("shell", "input", "swipe", "540", "1700", "540", "500", "250")
+        adb("shell", "input", "swipe", "540", "1500", "540", "700", "900")
     else:
-        adb("shell", "input", "swipe", "540", "500", "540", "1700", "250")
-    time.sleep(0.4)
+        adb("shell", "input", "swipe", "540", "700", "540", "1500", "900")
+    time.sleep(0.9)
+
+
+def dump_visible(limit=40):
+    """Compact list of visible text/desc values, for failure diagnostics (never includes secrets
+    unless they are on screen; arm code text is masked)."""
+    out = []
+    try:
+        for n in nodes(dump_xml()):
+            for attr in ("content-desc", "text"):
+                v = norm(n.get(attr))
+                if not v:
+                    continue
+                if ARM_RE.match(v) or "ARM CODE" in v:
+                    v = "<arm-code-masked>"
+                out.append(v[:60])
+                if len(out) >= limit:
+                    return " | ".join(out)
+    except Exception as e:  # noqa: BLE001
+        return f"<dump failed: {e}>"
+    return " | ".join(out)
 
 
 def locate(desc, timeout=60.0):
     deadline = time.time() + timeout
     step = 0
+    last_swipe = 0.0
     while time.time() < deadline:
         xml = dump_xml()
         n = find_desc(xml, desc)
         if n is not None:
             c = center(n)
             if c is not None:
+                # After a swipe, confirm the bounds are stable before using them (no fling).
+                if time.time() - last_swipe < 1.2:
+                    time.sleep(0.8)
+                    n2 = find_desc(dump_xml(), desc)
+                    c2 = center(n2) if n2 is not None else None
+                    if n2 is None or c2 is None or abs(c2[0] - c[0]) > 8 or abs(c2[1] - c[1]) > 8:
+                        continue
+                    return n2
                 return n
         # Scroll: first toward the top a few steps, then down through the page, then up.
         if step < 4:
             swipe("down")
-        elif step < 16:
+        elif step < 18:
             swipe("up")
-        elif step < 22:
+        elif step < 26:
             swipe("down")
         else:
             swipe("up")
+        last_swipe = time.time()
         step += 1
-    raise SystemExit(f"element not found: {desc}")
+    raise SystemExit(f"element not found: {desc}; visible: {dump_visible()}")
 
 
 def type_text(text):
@@ -109,11 +140,26 @@ def type_text(text):
     adb("shell", "input", "text", safe)
 
 
+def ime_shown():
+    try:
+        out = adb("shell", "dumpsys", "input_method").stdout
+        return "mInputShown=true" in out
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def hide_ime():
+    if ime_shown():
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(0.6)
+
+
 def tap(desc):
     n = locate(desc)
     x, y = center(n)
     adb("shell", "input", "tap", str(x), str(y))
-    time.sleep(0.5)
+    print(f"tap {desc} at {x},{y}")
+    time.sleep(0.6)
 
 
 def set_field(desc, value):
@@ -128,11 +174,13 @@ def set_field(desc, value):
     # Delete the selection (no-op when keycombination was unsupported and nothing is selected).
     adb("shell", "input", "keyevent", "67", check=False)
     time.sleep(0.2)
-    type_text(value)
-    time.sleep(0.4)
-    # Close the soft keyboard (BACK only closes the IME while it is showing).
-    adb("shell", "input", "keyevent", "4")
+    if value:
+        type_text(value)
     time.sleep(0.5)
+    # Close the soft keyboard only when it is actually showing: BACK on a hardware-keyboard AVD
+    # would otherwise leave the Settings screen.
+    hide_ime()
+    print(f"set {desc}")
 
 
 def text_of(desc):
@@ -153,7 +201,7 @@ def wait_text(desc, prefix, timeout=45.0):
                 print(value)
                 return
         time.sleep(0.7)
-    raise SystemExit(f"timeout waiting for {desc} to start with {prefix!r}; last={last!r}")
+    raise SystemExit(f"timeout waiting for {desc} to start with {prefix!r}; last={last!r}; visible: {dump_visible()}")
 
 
 def write_arm_codes(latest_file, list_file, timeout=30.0):

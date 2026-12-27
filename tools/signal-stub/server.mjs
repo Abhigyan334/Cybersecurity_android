@@ -26,6 +26,7 @@ const TOKEN = arg("--token", "");
 // loopback origin (no inline script, no runtime CDN, CSP default-src 'self'). The page then
 // reaches the signalling WebSocket on the same origin under that CSP.
 const STATIC_DIR = arg("--static", "");
+const STATIC_ROOT = STATIC_DIR ? path.resolve(STATIC_DIR) : "";
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -198,12 +199,12 @@ function onClose(conn) {
 
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || "/").split("?")[0];
-  if (STATIC_DIR && (req.method === "GET" || req.method === "HEAD")) {
+  if (STATIC_ROOT && (req.method === "GET" || req.method === "HEAD")) {
     let rel = urlPath === "/" ? "/index.html" : urlPath;
     const safe = path.posix.normalize(rel).replace(/^\/+/, "");
     if (!safe.startsWith("..") && !safe.includes("\0")) {
-      const full = path.join(STATIC_DIR, safe);
-      if (full.startsWith(path.resolve(STATIC_DIR)) && fs.existsSync(full) && fs.statSync(full).isFile()) {
+      const full = path.join(STATIC_ROOT, safe);
+      if (full.startsWith(STATIC_ROOT + path.sep) && fs.existsSync(full) && fs.statSync(full).isFile()) {
         const body = fs.readFileSync(full);
         const type = MIME[path.extname(full).toLowerCase()] || "application/octet-stream";
         res.writeHead(200, {
@@ -213,8 +214,11 @@ const server = http.createServer((req, res) => {
           "x-content-type-options": "nosniff",
           "cache-control": "no-store",
         });
-        if (req.method === "HEAD") res.end();
-        else res.end(body);
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+        res.end(body);
         // Static log line: file path and size only (no query strings, no headers).
         log({ event: "static", path: "/" + safe, bytes: body.length });
         return;

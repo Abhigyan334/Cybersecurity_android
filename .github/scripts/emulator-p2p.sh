@@ -135,12 +135,17 @@ $ADB logcat -c
 say "p2p: open the harness Settings screen (normal path, P2P section)"
 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es section p2p
 sleep 2
-python3 .github/scripts/ui.py wait-text "LDAH Settings" 30 || fail "Settings screen did not open"
+# The P2P section scrolls to the seat section at the bottom; the release section stays at the top.
+ui wait seat_result "RESULT=idle" 30 || fail "Settings screen did not open"
 
 say "p2p: save the operator-editable signalling URL (validated ws://127.0.0.1 only)"
 ui set p2p_signalling_url_input "$SIGNAL_URL"
-ui tap p2p_signalling_url_save
-ui wait p2p_signalling_url_result "RESULT=saved"
+URL_SAVED=0
+for _attempt in 1 2 3; do
+  $UI tap p2p_signalling_url_save || true
+  if $UI wait p2p_signalling_url_result "RESULT=saved" 8; then URL_SAVED=1; break; fi
+done
+[ "$URL_SAVED" = "1" ] || fail "signalling URL was not saved"
 
 say "p2p: enroll the peer seat and the browser seat (paste public key, two distinct approvers each)"
 ui set seat_key_input "$PEER_SEAT_DISPLAY"
@@ -186,6 +191,10 @@ rm -f "$ARM_CODE_FILE"
 ui wait p2p_arm_result "RESULT=window closed" 25 || fail "window 1 did not close after the knock flood"
 
 say "p2p: window 2 - arm for the browser seat, then drive the console page in headless Chromium"
+WINDOW_CLOSE_MS=-1
+if [ -z "$CONSOLE_SEAT_ID" ]; then
+  fail "no browser seat: console seat phase did not run"
+else
 ui set p2p_arm_seconds_input "150"
 ui set p2p_arm_seat_input "$CONSOLE_SEAT_ID"
 ui tap p2p_arm_button
@@ -193,7 +202,6 @@ ui wait p2p_arm_result "RESULT=armed"
 ui armcode "$ARM_CODE_FILE" "$ARM_CODES_FILE"
 if [ ! -s "$ARM_CODE_FILE" ]; then
   fail "no arm code captured for window 2"
-  WINDOW_CLOSE_MS=-1
 else
   T_END_BEFORE="$(date +%s%3N)"
   node tools/p2p-console/console-run.mjs --phase connect --url "$PAGE_URL" --signal "$SIGNAL_URL" \
@@ -220,6 +228,7 @@ else
     WINDOW_CLOSE_MS=-1
     fail "window 2 did not close after session end"
   fi
+fi
 fi
 
 say "p2p: collect the ledger and logcat"
