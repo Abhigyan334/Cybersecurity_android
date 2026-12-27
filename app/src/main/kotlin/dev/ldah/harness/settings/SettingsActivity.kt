@@ -361,6 +361,8 @@ class SettingsActivity : Activity() {
                         "RESULT=refused:${outcome.code} ${outcome.message}"
                     null -> "RESULT=refused:request_failed"
                 }
+                // The key is no longer needed in the field once the request is accepted.
+                if (outcome is SeatEnrollment.RequestResult.Pending) seatKeyInput.setText("")
                 refreshSeats()
             }
         }, "ldah-seat-request").start()
@@ -379,6 +381,7 @@ class SettingsActivity : Activity() {
                         "RESULT=refused:${outcome.code} ${outcome.message}"
                     null -> "RESULT=refused:request_failed"
                 }
+                if (outcome is SeatEnrollment.RequestResult.Pending) seatRemoveInput.setText("")
                 refreshSeats()
             }
         }, "ldah-seat-remove").start()

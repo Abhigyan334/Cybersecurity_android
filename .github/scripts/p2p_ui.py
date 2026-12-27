@@ -215,22 +215,36 @@ def tap(desc):
     time.sleep(0.6)
 
 
-def focused_descs():
-    """content-desc of the currently focused node(s), for failure diagnostics only."""
+def node_state(desc):
+    """(focused, text) of the element right now; focused is None when it is not on screen."""
     try:
-        return [n.get("content-desc") or n.get("class") or "?" for n in nodes(dump_xml()) if n.get("focused") == "true"]
+        n = find_desc(dump_xml(), desc)
     except SystemExit:
-        return []
+        return None, ""
+    if n is None:
+        return None, ""
+    return n.get("focused") == "true", norm(n.get("text"))
+
+
+def ime_state():
+    try:
+        out = adb("shell", "dumpsys", "input_method", check=False, timeout=15).stdout
+        shown = "true" if "mInputShown=true" in out else "false"
+        m = re.search(r"mServedView=([^\n]+)", out)
+        served = m.group(1).strip()[:70] if m else "?"
+        return f"ime_shown={shown} served={served}"
+    except Exception as e:  # noqa: BLE001
+        return f"ime_err={e}"
 
 
 def set_field(desc, value):
     hide_ime()
     last = None
-    last_focus = None
     for attempt in range(4):
         n = locate(desc)
         x, y = center(n)
-        m = BOUNDS.fullmatch(n.get("bounds") or "")
+        b = n.get("bounds") or "?"
+        m = BOUNDS.fullmatch(b)
         if m:
             x1, y1, x2, y2 = map(int, m.groups())
             y = (y1 + y2) // 2
@@ -238,14 +252,19 @@ def set_field(desc, value):
             x = (x1 + 60) if attempt % 2 == 0 else x
         adb("shell", "input", "tap", str(x), str(y))
         time.sleep(1.0)
-        last_focus = focused_descs()
+        foc, cur = node_state(desc)
+        ime1 = ime_state()
+        if foc is not True and attempt >= 1:
+            # Tap once more at the centre before giving up on this attempt.
+            adb("shell", "input", "tap", str(x), str(y))
+            time.sleep(1.0)
+            foc, cur = node_state(desc)
         # Clear the field reliably: move to the end, then send enough DEL key events in one
-        # `input keyevent` call (longest Settings field is 57 characters). An empty field shows
-        # its hint as the node text, so emptiness is not checked here; the value check below
-        # decides.
+        # `input keyevent` call (longest Settings field is 57 characters).
         adb("shell", "input", "keyevent", "123", check=False)
         adb("shell", "input", "keyevent", *(["67"] * 90), check=False)
-        time.sleep(0.3)
+        time.sleep(0.4)
+        after_clear = norm(node_state(desc)[1])
         if value:
             type_text(value)
         time.sleep(0.8)
@@ -258,8 +277,8 @@ def set_field(desc, value):
             return
         last = actual
         print(
-            f"set {desc} mismatch attempt {attempt + 1} at {x},{y}: field has {len(actual)} chars, "
-            f"want {len(value)}; focused={last_focus}"
+            f"set {desc} mismatch attempt {attempt + 1} at {x},{y} bounds={b}: focused={foc} "
+            f"len_after_clear={len(after_clear)} len_now={len(actual)} want={len(value)} {ime1}"
         )
     raise SystemExit(f"set {desc} failed: field text does not match; got {last!r}, want {value!r}; visible: {dump_visible()}")
 
