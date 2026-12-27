@@ -1,3 +1,6 @@
+import java.io.File
+import java.security.SecureRandom
+
 // LDAH harness (:app module). Root build per D39: run from the repo root,
 // for example ./gradlew :app:assembleDebug.
 // AGP 9 has built-in Kotlin: do NOT apply org.jetbrains.kotlin.android.
@@ -33,13 +36,13 @@ val generateProvisioning = tasks.register("generateProvisioning") {
     outputs.dir(provisioningAssetsDir)
     doLast {
         val dir = provisioningAssetsDir.get().asFile
-        val out = java.io.File(dir, "ldah_provisioning.json")
+        val out = File(dir, "ldah_provisioning.json")
         if (!provisioningUrl.isPresent) {
             out.delete()
             return@doLast
         }
         dir.mkdirs()
-        val random = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val random = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val alphabet = "abcdefghijklmnopqrstuvwxyz234567"
         val sb = StringBuilder()
         var buffer = 0
