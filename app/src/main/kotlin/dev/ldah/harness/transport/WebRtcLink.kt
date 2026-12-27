@@ -372,6 +372,8 @@ class WebRtcPort(
         closeHandler = handler
     }
 
+    override fun bufferedAmount(): Long = runCatching { channel.bufferedAmount() }.getOrDefault(0L)
+
     override fun close() {
         runCatching { channel.close() }
     }

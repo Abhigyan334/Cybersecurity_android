@@ -883,6 +883,79 @@ class RelayAudit(
     )
 
     // ---------------------------------------------------------------------------------
+    // D91/D93 (Slice 19): video stream rows. All carry transport = p2p.
+    // ---------------------------------------------------------------------------------
+
+    /** D93: the screen stream started (after the binding was verified, inside the armed window). */
+    fun videoStreamStarted(
+        captureSource: String,
+        codec: String,
+        width: Int,
+        height: Int,
+        osIndicator: Boolean,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "video_stream_started",
+            action = "video.start",
+            commandFamily = "screen",
+            actorId = actorId,
+            status = "success",
+            transport = Transport.P2P,
+            extra = p2pIndicatorFields(),
+            after = linkedMapOf(
+                "capture_source" to JsonValue.Str(captureSource),
+                "codec" to JsonValue.Str(codec),
+                "width" to JsonValue.Num(width.toDouble()),
+                "height" to JsonValue.Num(height.toDouble()),
+                "os_indicator" to JsonValue.Bool(osIndicator),
+            ),
+        ),
+    )
+
+    /** D93: the screen stream stopped (session end, window close, channel loss, stall or source end). */
+    fun videoStreamStopped(
+        captureSource: String,
+        codec: String,
+        width: Int,
+        height: Int,
+        framesSent: Int,
+        bytesSent: Long,
+        durationMs: Long,
+        stopReason: String,
+        droppedFrames: Int,
+        osIndicator: Boolean,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "video_stream_stopped",
+            action = "video.stop",
+            commandFamily = "screen",
+            actorId = actorId,
+            status = "success",
+            reason = stopReason,
+            transport = Transport.P2P,
+            extra = p2pIndicatorFields(),
+            after = linkedMapOf(
+                "capture_source" to JsonValue.Str(captureSource),
+                "codec" to JsonValue.Str(codec),
+                "width" to JsonValue.Num(width.toDouble()),
+                "height" to JsonValue.Num(height.toDouble()),
+                "frames_sent" to JsonValue.Num(framesSent.toDouble()),
+                "bytes_sent" to JsonValue.Num(bytesSent.toDouble()),
+                "duration_ms" to JsonValue.Num(durationMs.toDouble()),
+                "stop_reason" to JsonValue.Str(stopReason),
+                "dropped_frames" to JsonValue.Num(droppedFrames.toDouble()),
+                "os_indicator" to JsonValue.Bool(osIndicator),
+            ),
+        ),
+    )
+
+    // ---------------------------------------------------------------------------------
     // D87 (Slice 18): local seat enrollment without a relay (existing two-approval rows)
     // and the harness seat rows. All carry transport = p2p.
     // ---------------------------------------------------------------------------------

@@ -19,6 +19,9 @@ import dev.ldah.harness.commands.InputExecutor
 import dev.ldah.harness.commands.KadbShell
 import dev.ldah.harness.commands.KadbShellInput
 import dev.ldah.harness.commands.PendingInstallStore
+import dev.ldah.harness.capture.ScrcpyVideoSource
+import dev.ldah.harness.capture.VideoStreamSink
+import dev.ldah.harness.capture.VideoStreamer
 import dev.ldah.harness.enrollment.EnrollmentLoad
 import dev.ldah.harness.p2p.ArmedWindow
 import dev.ldah.harness.p2p.ArmedWindowAudit
@@ -214,6 +217,38 @@ class P2pTransport(
             return
         }
         signalling = socket
+        // D91/D93 (Slice 19): video stream over the data channel. Started when the session is
+        // bound (binding frame sent), stopped on session end / window close / channel loss.
+        val streamSinkRef = AtomicReference<StreamSink?>(null)
+        val screen = probeScreenSize(shell)
+        log("LDAH_VIDEO_DEVICE width=${screen.first} height=${screen.second}")
+        val streamer = VideoStreamer(
+            sourceFactory = {
+                ScrcpyVideoSource(
+                    app = app,
+                    shell = shell,
+                    port = DEVICE_PORT,
+                    deviceWidth = screen.first,
+                    deviceHeight = screen.second,
+                    maxSize = VIDEO_MAX_SIZE,
+                    bitRate = VIDEO_BITRATE_BPS,
+                    maxFps = VIDEO_MAX_FPS,
+                    log = log,
+                ).also { it.start() }
+            },
+            sink = object : VideoStreamSink {
+                override fun sendJson(text: String) { streamSinkRef.get()?.sendJson(text) }
+                override fun sendStreamChunk(substreamId: Int, payload: ByteArray) {
+                    streamSinkRef.get()?.sendStreamChunk(substreamId, payload)
+                }
+                override fun bufferedAmount(): Long = streamSinkRef.get()?.bufferedAmount() ?: 0L
+            },
+            audit = audit,
+            maxFps = VIDEO_MAX_FPS,
+            maxBitrateBps = VIDEO_BITRATE_BPS,
+            maxSize = VIDEO_MAX_SIZE,
+            log = log,
+        )
         val p2pSession = P2pSession(
             seatId = request.seatId,
             armCodeBytes = request.armCode.bytes,
@@ -228,6 +263,19 @@ class P2pTransport(
             campaignId = campaignId,
             log = log,
             onSink = { sink -> sinkRef.set(sink) },
+            onSessionBound = { sink ->
+                if (sink != null) {
+                    streamSinkRef.set(sink)
+                    streamer.start()
+                } else {
+                    streamSinkRef.set(null)
+                }
+            },
+            onSessionEnded = { reason ->
+                streamSinkRef.set(null)
+                streamer.stop(videoStopReason(reason))
+            },
+            onVideoRestart = { streamer.requestRestart() },
             onIndicatorState = { state, fp ->
                 listener?.onIndicator(state, fp)
                 if (state == "ACTIVE") log("LDAH_INDICATOR_STATE state=ACTIVE seat_fp=${fp ?: ""}")
@@ -239,6 +287,8 @@ class P2pTransport(
         } catch (t: Throwable) {
             log("LDAH_P2P_FAIL error=${t.javaClass.simpleName} detail=${t.message ?: ""}")
         } finally {
+            streamSinkRef.set(null)
+            runCatching { streamer.stop("session_end") }
             runCatching { socket.close("session_end") }
         }
         if (armed.isOpen) waitForWindowExpiry(armed)
@@ -254,6 +304,25 @@ class P2pTransport(
         if (armed.isOpen) armed.close(ArmedWindow.REASON_DISARMED, sessionWasOpen = false)
     }
 
+    /** D93: maps the session end reason to the stream stop_reason written in the audit row. */
+    private fun videoStopReason(reason: String): String = when (reason) {
+        "window_closed" -> "window_expired"
+        "controller_closed" -> "session_ended"
+        "device_disconnected" -> "channel_closed"
+        else -> reason
+    }
+
+    /** Reads the device screen size through the shell (`wm size`); prefers the override size. */
+    private fun probeScreenSize(shell: KadbShell): Pair<Int, Int> {
+        val out = runCatching { shell.exec("wm size")?.output }.getOrNull().orEmpty()
+        val override = Regex("Override size:\\s*(\\d+)x(\\d+)").find(out)
+        val physical = Regex("Physical size:\\s*(\\d+)x(\\d+)").find(out)
+        val m = override ?: physical ?: return DEFAULT_SCREEN
+        val w = m.groupValues[1].toIntOrNull() ?: DEFAULT_SCREEN.first
+        val h = m.groupValues[2].toIntOrNull() ?: DEFAULT_SCREEN.second
+        return if (w in 1..4096 && h in 1..4096) Pair(w, h) else DEFAULT_SCREEN
+    }
+
     private fun archiveInfo(context: Context, file: File): ArchiveInfo? {
         val info = runCatching { context.packageManager.getPackageArchiveInfo(file.absolutePath, 0) }
             .getOrNull() ?: return null
@@ -265,5 +334,10 @@ class P2pTransport(
     companion object {
         const val TAG = "LdahP2p"
         private const val DEVICE_PORT = 5555
+        // D94: hard budget caps from the launch options (scrcpy launch line and streamer).
+        const val VIDEO_MAX_SIZE = 720
+        const val VIDEO_BITRATE_BPS = 1_500_000
+        const val VIDEO_MAX_FPS = 15
+        private val DEFAULT_SCREEN = Pair(1080, 2400)
     }
 }

@@ -16,6 +16,12 @@ package dev.ldah.harness.transport
  * reassembled size cap is 1 MiB and an open reassembly times out after
  * [REASSEMBLY_TIMEOUT_MS].
  *
+ * D91 (Slice 19, contract v0.16): kind 0x02 frames whose 16-bit tag is 1..255 are stream
+ * chunks: the tag is a substream id (1 = video) and the payload is one chunk of our own
+ * stream format (see `capture/VideoStreamer.kt`: flags, pts_us, frame length, offset,
+ * bytes). They are not reassembled here and do not advance the control message ids.
+ * Control message ids start at [CONTROL_ID_MIN] (0x0100) and wrap inside 0x0100..0xFFFF.
+ *
  * The reassembler rejects: over-cap (`over_cap`), out-of-order id (`out_of_order_id`),
  * duplicate id (`duplicate_id`), timeout (`reassembly_timeout`) and oversized or malformed
  * frames (`oversized_chunk`, `malformed_frame`).
@@ -29,6 +35,8 @@ object Framing {
     const val MAX_MESSAGE_BYTES: Int = 1024 * 1024
     const val REASSEMBLY_TIMEOUT_MS: Long = 5_000L
     const val MAX_MESSAGE_ID: Int = 0xFFFF
+    const val CONTROL_ID_MIN: Int = 0x0100
+    const val STREAM_ID_MAX: Int = 0x00FF
 
     sealed interface Inbound {
         /** A complete logical message: kind [KIND_JSON] (control text) or reassembled [KIND_CHUNK]. */
@@ -36,6 +44,9 @@ object Framing {
 
         /** kind 0x03 ack/credit frame. */
         data class Ack(val messageId: Int, val payload: ByteArray) : Inbound
+
+        /** D91: kind 0x02 stream chunk (tag = substream id, 1 = video). */
+        data class StreamChunk(val substreamId: Int, val payload: ByteArray) : Inbound
 
         data class Rejected(val reason: String) : Inbound
 
@@ -106,6 +117,10 @@ object Framing {
             if (length < 0 || length > MAX_CHUNK_PAYLOAD) return Inbound.Rejected("oversized_chunk")
             if (frame.size != HEADER_BYTES + length) return Inbound.Rejected("malformed_frame")
             val payload = frame.copyOfRange(HEADER_BYTES, frame.size)
+            // D91: stream chunks (substream id 1..255) are independent of control reassembly.
+            if (kind == KIND_CHUNK && messageId in 1..STREAM_ID_MAX) {
+                return Inbound.StreamChunk(messageId, payload)
+            }
             // Any open reassembly that has run past its deadline times out first.
             expire(nowMs)?.let { return it }
             return when (kind) {
@@ -192,8 +207,9 @@ class FramedChannel(
     private val clock: () -> Long,
     private val onJson: (String) -> Unit,
     private val onReject: (String) -> Unit = {},
-) : EnvelopeSink {
-    private var nextId = 1
+    private val onStream: (Int, ByteArray) -> Unit = { _, _ -> },
+) : EnvelopeSink, StreamSink {
+    private var nextId = Framing.CONTROL_ID_MIN
     private val reassembler = Framing.Reassembler()
 
     init {
@@ -203,7 +219,7 @@ class FramedChannel(
     @Synchronized
     private fun allocateId(): Int {
         val id = nextId
-        nextId = if (nextId >= Framing.MAX_MESSAGE_ID) 1 else nextId + 1
+        nextId = if (nextId >= Framing.MAX_MESSAGE_ID) Framing.CONTROL_ID_MIN else nextId + 1
         return id
     }
 
@@ -213,11 +229,21 @@ class FramedChannel(
                 val text = String(inbound.payload, Charsets.UTF_8)
                 if (inbound.kind == Framing.KIND_JSON || inbound.kind == Framing.KIND_CHUNK) onJson(text)
             }
+            is Framing.Inbound.StreamChunk -> onStream(inbound.substreamId, inbound.payload)
             is Framing.Inbound.Ack -> Unit
             is Framing.Inbound.Incomplete -> Unit
             is Framing.Inbound.Rejected -> onReject(inbound.reason)
         }
     }
+
+    /** D91: sends one `0x02` stream chunk tagged with [substreamId] (1 = video). */
+    override fun sendStreamChunk(substreamId: Int, payload: ByteArray) {
+        require(substreamId in 1..Framing.STREAM_ID_MAX) { "substream id out of range" }
+        require(payload.size <= Framing.MAX_CHUNK_PAYLOAD) { "stream chunk exceeds ${Framing.MAX_CHUNK_PAYLOAD} bytes" }
+        port.send(Framing.frame(Framing.KIND_CHUNK, substreamId, payload))
+    }
+
+    override fun bufferedAmount(): Long = port.bufferedAmount()
 
     /** Sends JSON control text; splits into chunk frames above 16 KiB. */
     override fun sendJson(text: String) {

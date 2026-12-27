@@ -47,6 +47,9 @@ CONSOLE_CONNECT=artifacts/p2p-console-connect.json
 CONSOLE_CONNECT_OUT=artifacts/p2p-console-connect-stdout.txt
 CONSOLE_RECONNECT=artifacts/p2p-console-reconnect.json
 CONSOLE_RECONNECT_OUT=artifacts/p2p-console-reconnect-stdout.txt
+CONSOLE_EXPIRY=artifacts/p2p-console-expiry.json
+CONSOLE_EXPIRY_OUT=artifacts/p2p-console-expiry-stdout.txt
+VIDEO_SUMMARY=artifacts/p2p-video.txt
 CONSOLE_HEADERS=artifacts/p2p-console-headers.txt
 CONSOLE_TRANSFER=artifacts/p2p-console-transfer.txt
 PORT=8787
@@ -115,10 +118,12 @@ if ! timeout 120 node tools/p2p-console/console-run.mjs --phase seat --url "$PAG
   fail "console seat phase"
   CONSOLE_SEAT_DISPLAY=""
   CONSOLE_SEAT_ID=""
+  CONSOLE_SEAT_FP=""
 else
   CONSOLE_SEAT_DISPLAY="$(python3 -c "import json;print(json.load(open('$CONSOLE_SEAT'))['seat_display'])")"
   CONSOLE_SEAT_ID="$(python3 -c "import json;print(json.load(open('$CONSOLE_SEAT'))['seat_id'])")"
-  echo "browser seat id: $CONSOLE_SEAT_ID"
+  CONSOLE_SEAT_FP="$(python3 -c "import json;print(json.load(open('$CONSOLE_SEAT')).get('seat_fingerprint',''))")"
+  echo "browser seat id: $CONSOLE_SEAT_ID fingerprint: $CONSOLE_SEAT_FP"
 fi
 
 say "p2p: install the debug APK, grant overlay + notifications, seed enrollment record, reverse loopback port"
@@ -153,6 +158,7 @@ say "p2p: enroll the peer seat and the browser seat (paste public key, two disti
 ui set seat_key_input "$PEER_SEAT_DISPLAY"
 ui tap seat_add_request
 ui wait seat_result "RESULT=approval_requested"
+ui get seat_result | grep -q ' fp=[0-9a-f]\{8\}' || fail "peer seat request has no key fingerprint (D97)"
 ui set approver_id_input "approver-a"
 ui tap seat_approve_button
 ui wait seat_result "RESULT=approved_1_of_2"
@@ -164,6 +170,13 @@ if [ -n "$CONSOLE_SEAT_DISPLAY" ]; then
   ui set seat_key_input "$CONSOLE_SEAT_DISPLAY"
   ui tap seat_add_request
   ui wait seat_result "RESULT=approval_requested"
+  # D97: the harness and the page show the same short fingerprint; the operator confirms they match.
+  REQ_TEXT="$(ui get seat_result)"
+  REQ_FP="$(echo "$REQ_TEXT" | sed -n 's/.* fp=\([0-9a-f]*\).*/\1/p')"
+  echo "seat confirmation (D97): harness fp=${REQ_FP:-none} page fp=${CONSOLE_SEAT_FP:-none}"
+  if [ -z "$REQ_FP" ] || [ "$REQ_FP" != "$CONSOLE_SEAT_FP" ]; then
+    fail "seat fingerprint mismatch (D97): harness '${REQ_FP:-}' page '${CONSOLE_SEAT_FP:-}'"
+  fi
   ui set approver_id_input "approver-c"
   ui tap seat_approve_button
   ui wait seat_result "RESULT=approved_1_of_2"
@@ -230,12 +243,34 @@ else
   echo "console reconnect exit: $RECONNECT_RC"
   if [ "$RECONNECT_RC" != "0" ]; then fail "console reconnect phase exited $RECONNECT_RC"; fi
   rm -f "$ARM_CODE_FILE"
+
+  say "p2p: window 3 - short arm window (25 s): expiry mid-stream, window.closing push (D93/D97)"
+  ui set p2p_arm_seconds_input "25"
+  ui set p2p_arm_seat_input "$CONSOLE_SEAT_ID"
+  ui tap p2p_arm_button
+  ui wait p2p_arm_result "RESULT=armed"
+  ui armcode "$ARM_CODE_FILE" "$ARM_CODES_FILE"
+  if [ ! -s "$ARM_CODE_FILE" ]; then
+    fail "no arm code captured for window 3"
+  else
+    timeout 120 node tools/p2p-console/console-run.mjs --phase expiry --url "$PAGE_URL" --signal "$SIGNAL_URL" \
+      --profile "$PROFILE" --arm-code-file "$ARM_CODE_FILE" --out "$CONSOLE_EXPIRY" > "$CONSOLE_EXPIRY_OUT" 2>&1
+    EXPIRY_RC=$?
+    cat "$CONSOLE_EXPIRY_OUT"
+    echo "console expiry exit: $EXPIRY_RC"
+    if [ "$EXPIRY_RC" != "0" ]; then fail "console expiry phase exited $EXPIRY_RC"; fi
+    rm -f "$ARM_CODE_FILE"
+  fi
 fi
 fi
 
 say "p2p: collect the ledger and logcat"
 sleep 2
-$ADB logcat -d -s LdahP2p:I LdahRelease:I > "$LOGCAT" 2>/dev/null || true
+$ADB logcat -d -s LdahP2p:I LdahRelease:I scrcpy:I > "$LOGCAT" 2>/dev/null || true
+# D92/D96: no scrcpy app_process may be left running after the windows closed.
+LEFTOVER_APP_PROCESS="$($ADB shell 'P=com.genymobile.scrcpy; ps -A -o PID,ARGS 2>/dev/null | grep "$P.Server" | grep -v grep' 2>/dev/null | grep -c . || true)"
+LEFTOVER_APP_PROCESS="${LEFTOVER_APP_PROCESS:-0}"
+echo "leftover scrcpy app_process: $LEFTOVER_APP_PROCESS"
 $ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > "$LEDGER" 2>/dev/null || true
 echo "ledger rows on device: $(grep -c . "$LEDGER" 2>/dev/null || echo 0)"
 echo "--- harness P2P logcat (selected) ---"
@@ -293,6 +328,170 @@ echo "candidate pair line: ${PAIR_LINE:-none}"
 [ "$ESTABLISHED" = "1" ] || fail "P2P session not established"
 [ "$KNOCK_FLOOD" = "1" ] || fail "knock flood not observed"
 [ "$SESSION_ENDED" = "1" ] || fail "session end not observed"
+
+say "p2p: video evidence (D91-D96: canvas pixels, 10 s sample, input round trip, window.closing push)"
+python3 - "$CONSOLE_CONNECT" "$CONSOLE_EXPIRY" "$LOGCAT" "$LEDGER" "$LEFTOVER_APP_PROCESS" > "$VIDEO_SUMMARY" <<'PY'
+import datetime, json, re, sys
+
+connect_path, expiry_path, logcat, ledger, leftover = sys.argv[1:6]
+
+
+def load(path):
+    try:
+        return json.load(open(path))
+    except Exception:
+        return {}
+
+
+c = load(connect_path)
+e = load(expiry_path)
+leftover = int(leftover or 0)
+
+# Window.closing push latency: harness log line (device clock, UTC on the CI emulator) vs the
+# page's receipt epoch time (host clock). Try whole-hour offsets and take the smallest gap.
+push_ms = -1
+try:
+    page_epoch = int(e.get("window_closing_at_epoch_ms"))
+    sent = None
+    for line in open(logcat, errors="replace"):
+        if "LDAH_P2P_WINDOW_CLOSING_SENT reason=window_expired" in line:
+            m = re.match(r"(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d\.\d+)", line)
+            if m:
+                mo, da, hh, mi, ss = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)), float(m.group(5))
+                year = datetime.datetime.now(datetime.timezone.utc).year
+                sec = int(ss)
+                usec = int(round((ss - sec) * 1e6))
+                sent = datetime.datetime(year, mo, da, hh, mi, sec, usec, tzinfo=datetime.timezone.utc)
+    if sent is not None:
+        base = int(sent.timestamp() * 1000)
+        best = None
+        for off_h in range(-12, 13):
+            d = page_epoch - (base + off_h * 3600 * 1000)
+            if best is None or abs(d) < abs(best):
+                best = d
+        push_ms = best
+except Exception:
+    push_ms = -1
+
+avg = int(c.get("avg_bitrate_bps", 0) or 0)
+mb_per_hour = round(avg * 3600 / 8 / 1e6, 1) if avg > 0 else 0
+hours_20gb = round(20000 / mb_per_hour, 1) if mb_per_hour > 0 else 0
+
+started = stopped = 0
+stop_reasons = []
+max_frames = 0
+campaign_rows = 0
+try:
+    for line in open(ledger, errors="replace"):
+        line = line.strip()
+        if not line:
+            continue
+        r = json.loads(line)
+        et = r.get("event_type")
+        a = r.get("after_state") or {}
+        if et == "video_stream_started":
+            started += 1
+        elif et == "video_stream_stopped":
+            stopped += 1
+            stop_reasons.append(str(a.get("stop_reason")))
+            max_frames = max(max_frames, int(a.get("frames_sent") or 0))
+        elif et in ("hold_campaign", "resume_campaign") and r.get("transport") == "p2p":
+            campaign_rows += 1
+except Exception:
+    pass
+
+bind_first = int(c.get("bind_to_first_frame_ms", -1))
+frames_10s = int(c.get("frames_10s", -1))
+dropped_10s = int(c.get("dropped_10s", -1))
+non_uniform = 1 if c.get("canvas_non_uniform") else 0
+device_changed = 1 if c.get("device_state_changed") else 0
+frames_after_end = int(c.get("frames_after_end", -1))
+exp_reason = str(e.get("window_closing_reason") or "none")
+exp_page = str(e.get("page_state") or "none")
+exp_after_close = int(e.get("frames_after_close", -1))
+exp_after_decode = int(e.get("frames_decoded_after_close", -1))
+exp_notice = str(e.get("notice") or "")
+
+video_ok = (
+    bind_first >= 0
+    and frames_10s >= 3
+    and non_uniform == 1
+    and device_changed == 1
+    and frames_after_end == 0
+    and exp_reason == "window_expired"
+    and exp_page == "window_expired"
+    and exp_after_close == 0
+    and exp_after_decode == 0
+    and "expired" in exp_notice.lower()
+    and "re-arm" in exp_notice.lower()
+    and 0 <= push_ms <= 2000
+    and leftover == 0
+    and started >= 2
+    and stopped >= 2
+    and "session_ended" in stop_reasons
+    and "window_expired" in stop_reasons
+    and campaign_rows >= 2
+    and max_frames >= 3
+)
+
+print(f"CAPTURE_SOURCE={c.get('capture_source', 'none')}")
+print(f"OS_INDICATOR={1 if c.get('overlay_os_indicator') else 0}")
+print(f"VIDEO_WIDTH={c.get('video_width', 0)}")
+print(f"VIDEO_HEIGHT={c.get('video_height', 0)}")
+print(f"CODEC_STRING={c.get('codec_string', 'none')}")
+print(f"BIND_TO_FIRST_FRAME_MS={bind_first}")
+print(f"FRAMES_10S={frames_10s}")
+print(f"FPS_10S={c.get('fps_10s', 'none')}")
+print(f"AVG_BITRATE_BPS={avg}")
+print(f"DROPPED_10S={dropped_10s}")
+print(f"DECODER_QUEUE_DEPTH={c.get('decoder_queue_depth', 'none')}")
+print(f"CANVAS_NON_UNIFORM={non_uniform}")
+print(f"CANVAS_RANGE={c.get('canvas_range', 0)}")
+print(f"CANVAS_VARIANCE={c.get('canvas_variance', 0)}")
+print(f"DEVICE_STATE_CHANGED={device_changed}")
+print(f"DEVICE_STATE_BEFORE={c.get('device_state_before', '')}")
+print(f"DEVICE_STATE_AFTER={c.get('device_state_after', '')}")
+print(f"FRAMES_AFTER_END={frames_after_end}")
+print(f"WINDOW_CLOSING_REASON={exp_reason}")
+print(f"WINDOW_CLOSING_PUSH_MS={push_ms}")
+print(f"EXPIRY_FRAMES_AT_CLOSE={e.get('frames_decoded_at_close', -1)}")
+print(f"EXPIRY_FRAMES_AFTER_CLOSE={exp_after_close}")
+print(f"EXPIRY_PAGE_STATE={exp_page}")
+print(f"LEFTOVER_APP_PROCESS={leftover}")
+print(f"VIDEO_STARTED_ROWS={started}")
+print(f"VIDEO_STOPPED_ROWS={stopped}")
+print(f"VIDEO_STOP_REASONS={','.join(stop_reasons)}")
+print(f"VIDEO_MAX_FRAMES_SENT={max_frames}")
+print(f"CAMPAIGN_ROWS={campaign_rows}")
+print(f"MB_PER_HOUR={mb_per_hour}")
+print(f"HOURS_IN_20GB={hours_20gb}")
+print(f"VIDEO_OK={1 if video_ok else 0}")
+PY
+cat "$VIDEO_SUMMARY"
+vget() { sed -n "s/^$1=//p" "$VIDEO_SUMMARY" | head -1; }
+V_BIND="$(vget BIND_TO_FIRST_FRAME_MS)"
+V_FRAMES_10S="$(vget FRAMES_10S)"
+V_AVG_BPS="$(vget AVG_BITRATE_BPS)"
+V_DROPPED="$(vget DROPPED_10S)"
+V_NON_UNIFORM="$(vget CANVAS_NON_UNIFORM)"
+V_DEVICE_CHANGED="$(vget DEVICE_STATE_CHANGED)"
+V_FRAMES_AFTER_END="$(vget FRAMES_AFTER_END)"
+V_PUSH_MS="$(vget WINDOW_CLOSING_PUSH_MS)"
+V_EXP_AFTER="$(vget EXPIRY_FRAMES_AFTER_CLOSE)"
+V_EXP_STATE="$(vget EXPIRY_PAGE_STATE)"
+V_STOP_REASONS="$(vget VIDEO_STOP_REASONS)"
+V_MAX_FRAMES="$(vget VIDEO_MAX_FRAMES_SENT)"
+V_CAMPAIGN_ROWS="$(vget CAMPAIGN_ROWS)"
+V_MB_HOUR="$(vget MB_PER_HOUR)"
+V_HOURS_20GB="$(vget HOURS_IN_20GB)"
+V_OK="$(vget VIDEO_OK)"
+echo "video evidence: bind_to_first_frame_ms=$V_BIND frames_10s=$V_FRAMES_10S avg_bitrate_bps=$V_AVG_BPS dropped=$V_DROPPED canvas_non_uniform=$V_NON_UNIFORM device_changed=$V_DEVICE_CHANGED frames_after_end=$V_FRAMES_AFTER_END window_closing_push_ms=$V_PUSH_MS expiry_frames_after_close=$V_EXP_AFTER expiry_page_state=$V_EXP_STATE leftover_app_process=$LEFTOVER_APP_PROCESS"
+[ "$V_OK" = "1" ] || fail "video evidence (D91-D97): see p2p-video.txt"
+[ "$LEFTOVER_APP_PROCESS" = "0" ] || fail "scrcpy app_process left running"
+[ "$V_NON_UNIFORM" = "1" ] || fail "canvas pixels uniform (no picture)"
+[ "$V_DEVICE_CHANGED" = "1" ] || fail "device state did not change after the canvas tap"
+[ "$V_FRAMES_AFTER_END" = "0" ] || fail "frames decoded after session end"
+[ "$V_EXP_AFTER" = "0" ] || fail "frames after window close"
 
 say "p2p: signalling stub checks (message kinds only, both peers, harness left room twice)"
 SIGNAL_OPEN_B=0; SIGNAL_CLOSED_A=0; STATIC_HITS=0; SIGNAL_LEAK=0
@@ -434,8 +633,12 @@ echo "RESULT: P2P chromium_version=${CHROMIUM_VERSION:-none} csp_header=${CSP_HE
 echo "RESULT: P2P ledger_rows=$(grep -c . "$LEDGER" 2>/dev/null || echo 0) ledger_chain_ok=${LEDGER_OK:-0} apk_bytes=$APK_BYTES provider_in_repo=$PROVIDER_IN_REPO ice_url_in_apk=$ICE_IN_APK"
 echo "RESULT: $ARM_LEAK arm codes across artifacts"
 echo "RESULT: P2P arm_opened_2x=$ARM_OPENED arm_off_session=$ARM_OFF_SESSION arm_off_flood=$ARM_OFF_FLOOD established=$ESTABLISHED knock_flood=$KNOCK_FLOOD session_ended=$SESSION_ENDED"
+echo "RESULT: VIDEO bind_to_first_frame_ms=${V_BIND:-none} frames_10s=${V_FRAMES_10S:-none} avg_bitrate_bps=${V_AVG_BPS:-none} dropped_10s=${V_DROPPED:-none} canvas_non_uniform=${V_NON_UNIFORM:-none} device_state_changed=${V_DEVICE_CHANGED:-none} frames_after_close=${V_FRAMES_AFTER_END:-none}"
+echo "RESULT: VIDEO window_closing_push_ms=${V_PUSH_MS:-none} window_closing_reason=$(vget WINDOW_CLOSING_REASON) expiry_page_state=${V_EXP_STATE:-none} leftover_app_process=${LEFTOVER_APP_PROCESS:-none} video_started=$(vget VIDEO_STARTED_ROWS) video_stopped=$(vget VIDEO_STOPPED_ROWS) stop_reasons=${V_STOP_REASONS:-none} max_frames_sent=${V_MAX_FRAMES:-none}"
+echo "RESULT: BUDGET mb_per_hour=${V_MB_HOUR:-none} hours_in_20gb=${V_HOURS_20GB:-none}"
+echo "RESULT: CAMPAIGN over_p2p_rows=${V_CAMPAIGN_ROWS:-none} hold=$(python3 -c "import json;print(json.load(open('$CONSOLE_CONNECT')).get('campaign_hold_status','none'))" 2>/dev/null || echo none) resume=$(python3 -c "import json;print(json.load(open('$CONSOLE_CONNECT')).get('campaign_resume_status','none'))" 2>/dev/null || echo none)"
 
-if [ "$RESULT_FAIL" = "0" ] && [ "$PEER_OK" = "1" ] && [ "${LEDGER_OK:-0}" = "1" ] && [ "$ARM_OPENED" = "1" ] && [ "$ARM_OFF_SESSION" = "1" ] && [ "$ARM_OFF_FLOOD" = "1" ] && [ "$ESTABLISHED" = "1" ] && [ "$KNOCK_FLOOD" = "1" ] && [ "$SESSION_ENDED" = "1" ] && [ "$ARM_LEAK" = "0" ] && [ "${WINDOW_CLOSE_MS:--1}" != "-1" ]; then
+if [ "$RESULT_FAIL" = "0" ] && [ "$PEER_OK" = "1" ] && [ "${LEDGER_OK:-0}" = "1" ] && [ "$ARM_OPENED" = "1" ] && [ "$ARM_OFF_SESSION" = "1" ] && [ "$ARM_OFF_FLOOD" = "1" ] && [ "$ESTABLISHED" = "1" ] && [ "$KNOCK_FLOOD" = "1" ] && [ "$SESSION_ENDED" = "1" ] && [ "$ARM_LEAK" = "0" ] && [ "${WINDOW_CLOSE_MS:--1}" != "-1" ] && [ "${V_OK:-0}" = "1" ] && [ "${LEFTOVER_APP_PROCESS:-0}" = "0" ]; then
   echo "RESULT: P2P OK"
   exit 0
 fi

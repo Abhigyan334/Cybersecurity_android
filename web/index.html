@@ -26,6 +26,7 @@
   <div class="kv"><span class="k">Checksum</span><code id="seatChecksum" data-testid="seat-checksum">none</code></div>
   <div class="kv"><span class="k">Enroll string (paste on harness)</span><code id="seatDisplay" data-testid="seat-display">none</code></div>
   <div class="kv"><span class="k">Seat id</span><code id="seatId" data-testid="seat-id">none</code></div>
+  <div class="kv"><span class="k">Key fingerprint (must match the harness and the phone)</span><code id="seatFingerprint" data-testid="seat-fingerprint">none</code></div>
   <div class="row">
     <input id="seatExportOut" type="text" readonly data-testid="seat-export-out" aria-label="Exported seed (base32)" autocomplete="off" spellcheck="false">
   </div>
@@ -55,10 +56,16 @@
 <section id="sessionPanel" class="card" data-testid="session-panel">
   <h2>Session</h2>
   <div id="channelStatus" data-testid="channel-status">channel: closed</div>
-  <div id="mirrorPlaceholder" class="mirror" data-testid="mirror-placeholder">mirror not wired yet (Slice 19)</div>
+  <div id="mirrorWrap" class="mirror-wrap" data-testid="mirror-wrap">
+    <canvas id="mirrorCanvas" data-testid="mirror-canvas" width="360" height="640" tabindex="0" aria-label="Device screen mirror"></canvas>
+    <div id="mirrorNotice" class="mirror" data-testid="mirror-notice">no video yet</div>
+  </div>
+  <div id="videoStats" class="muted" data-testid="video-stats">video: idle</div>
   <div class="row">
     <button id="stateBtn" type="button" data-testid="state-get" disabled>Read device state</button>
     <button id="deniedBtn" type="button" data-testid="denied-command" disabled>Run denied command (app.uninstall without approvals)</button>
+    <button id="campaignHoldBtn" type="button" data-testid="campaign-hold" disabled>Campaign hold</button>
+    <button id="campaignResumeBtn" type="button" data-testid="campaign-resume" disabled>Campaign resume</button>
     <button id="endSessionBtn" type="button" data-testid="end-session" disabled>End session</button>
   </div>
   <div class="kv"><span class="k">Device state</span><pre id="stateBlock" data-testid="state-block">not loaded</pre></div>

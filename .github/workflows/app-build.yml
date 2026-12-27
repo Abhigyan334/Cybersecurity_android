@@ -433,6 +433,9 @@ jobs:
             artifacts/p2p-console-connect-stdout.txt
             artifacts/p2p-console-reconnect.json
             artifacts/p2p-console-reconnect-stdout.txt
+            artifacts/p2p-console-expiry.json
+            artifacts/p2p-console-expiry-stdout.txt
+            artifacts/p2p-video.txt
             artifacts/p2p-console-headers.txt
             artifacts/p2p-console-transfer.txt
           if-no-files-found: warn

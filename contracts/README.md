@@ -1055,6 +1055,67 @@ draft 14 add the `transport` field and four event types, and are tagged `v0.14-c
 - Per-ABI split APK measured (arm64-v8a only, debug) without changing release packaging:
   see KNOWN_LIMITS.md section 2 and the Slice 18 report.
 
+### Slice 19 (D91-D98): screen mirroring and input over P2P, contract tag `v0.16-contracts`
+
+- D91 `VideoSource` (`app/src/main/kotlin/dev/ldah/harness/capture/VideoSource.kt`):
+  `VideoConfig` then `VideoPacket` data classes and the `VideoSource` interface
+  (`start(onEvent)`, `stop()`). `ScrcpyVideoSource` is primary; `MediaProjectionVideoSource`
+  (VirtualDisplay + MediaCodec H.264, `os_indicator = true`) is the fallback and is not
+  selected by the harness in this slice. The browser sees only our format:
+- Framing v2 stream substreams: kind `0x02`, 16-bit tag `1..255` = substream id (`1` = video).
+  Control messages stay text/control kinds and their ids now start at `0x0100` (wrapping in
+  `0x0100..0xFFFF`). A stream chunk payload is a 17-byte header: `flags(1)` (bit0 =
+  keyframe), `pts_us(8, BE)`, `frame_len(4, BE)`, `offset(4, BE)`, then bytes; chunk size <=
+  16367 bytes so a full frame fits in the 16 KiB frame limit with header.
+- Video control message `video.config` (JSON, control channel): `type`, `codec` (`h264`),
+  `codec_string` (`avc1.PPCCLL`), `csd` (base64 avcC record), `width`, `height`,
+  `device_width`, `device_height`, `capture_source`, `os_indicator`. A mid-session change
+  re-sends `video.config`; the page reconfigures the decoder without a reconnect.
+- D92 scrcpy server is vendored at `tools/scrcpy/scrcpy-server-v5.2.jar` (SHA-256
+  `24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56`, 734,678 bytes,
+  Apache-2.0, `tools/scrcpy/LICENSE`, `SHA256SUMS`, `README.md`) and packaged as
+  `assets/scrcpy-server-v5.2.jar`. The version string lives in one constant
+  (`ScrcpyVideoSource.SERVER_VERSION = "5.2"`). Launch uses the existing Kadb ADB entry only:
+  push jar to `/data/local/tmp/ldah-scrcpy-server.jar`, start
+  `app_process / com.genymobile.scrcpy.Server 5.2 tunnel_forward=true control=false audio=false video=true video_codec=h264 max_size=720 video_bit_rate=1500000 max_fps=15 scid=4c444148 log_level=info`,
+  connect `localabstract:scrcpy_4c444148`. No adb server, no adb forward, no network listener.
+  The parser is one file (`ScrcpyV52Parser.kt`), matched to the pinned v5.2 sources: 64-byte
+  device name, 4-byte codec id `0x68323634`, then 12-byte headers (session meta when
+  `header[0] & 0x80`: width/height; else `pts_flags(8, BE)` with bits 63/62/61 = session /
+  config / keyframe and low 61 bits pts in us, `size(4, BE)`, Annex-B payload). Stop kills the
+  server (`pkill -f com.genymobile.scrcpy.Server`) on stop, session end, window close and
+  failure; CI checks `ps -A` for a leftover `app_process` (`leftover_app_process=0`).
+- D93 video starts only after `binding.verified` inside an open window and stops on window
+  close, session end or channel loss. Audit rows `video_stream_started` / `video_stream_stopped`
+  (`command_family = screen`, `transport = p2p`): `after_state` has `capture_source`, `codec`,
+  `width`, `height`, plus `frames_sent`, `bytes_sent`, `duration_ms`, `stop_reason` on stop.
+  Window expiry mid-stream stops the stream, closes the session (`window_closed`) and the page
+  shows window expired and to re-arm.
+- D94 budget: `max_size = 720`, `video_bit_rate = 1,500,000` bps, `max_fps = 15`; frames over
+  the fps ceiling are dropped (not queued); when the channel `bufferedAmount` is high,
+  non-keyframes are dropped; a stall watchdog (8 s without a frame) restarts the stream once,
+  then stops with `stop_reason = stalled`. Observed average bitrate, MB per hour and hours in
+  20 GB are reported in KNOWN_LIMITS.md.
+- D95 page: WebCodecs `VideoDecoder` (`avc1.PPCCLL`, `description` = avcC bytes,
+  `optimizeForLatency: true`) decodes to the letterboxed canvas; pointer events map to device
+  coordinates (`deviceToCanvas` / `canvasToDevice`) and go through the existing `input.tap` /
+  `input.swipe` / `input.key` / `input.text` commands; stats line shows fps, bitrate, dropped
+  and decoder queue depth; a missing `VideoDecoder` shows a clear message; CSP unchanged
+  (`default-src 'self'`).
+- D96 CI `p2p-control`: headless Chromium against the emulator binds and decodes a first
+  frame, checks canvas pixels are not uniform, samples 10 s (frames decoded, bytes, avg
+  bitrate), proves an input round trip by a device-side accessibility tree change, ends the
+  session from the page (`session_ended`, no frames after close, audit row, no leftover
+  `app_process`), and runs a short expiry window (`window_expired`, page notice, no frames
+  after close). Relay jobs stay green.
+- D97: seat enrollment shows a short 8-hex key fingerprint on both the harness Settings
+  screen (`RESULT=approval_requested ... checksum=... fp=<8hex>`) and the console page; CI
+  compares the two. `window.closing` is pushed to the page about one second before the
+  window closes. `campaign.hold` / `campaign.resume` over P2P are exercised in the CI
+  emulator (not JVM-only). The manual Chrome-for-Android checklist is in KNOWN_LIMITS.md.
+- D98 limits: no keyframe request path (a decode error restarts the stream); no audio,
+  clipboard, pinch or long press; no per-ABI split.
+
 ## CI traps (D44)
 
 Three runner facts learned on the way to the green CI gate:

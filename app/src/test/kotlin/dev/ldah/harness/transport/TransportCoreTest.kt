@@ -197,7 +197,7 @@ class TransportCoreTest {
     @Test
     fun largeMessageIsSplitAndReassembled() {
         val payload = ByteArray(40_000) { (it % 251).toByte() }
-        val frames = Framing.encode(Framing.KIND_JSON, 7, payload)
+        val frames = Framing.encode(Framing.KIND_JSON, 0x107, payload)
         assertEquals(4, frames.size) // 16384 + 16384 + 7232 + terminator
         val r = Framing.Reassembler()
         var complete: Framing.Inbound.Complete? = null
@@ -209,7 +209,7 @@ class TransportCoreTest {
             }
         }
         assertNotNull(complete)
-        assertEquals(7, complete!!.messageId)
+        assertEquals(0x107, complete!!.messageId)
         assertArrayEquals(payload, complete.payload)
         assertFalse(r.inProgress)
     }
@@ -227,39 +227,43 @@ class TransportCoreTest {
 
         // Over cap: reassembled total above 1 MiB (smaller cap in this instance).
         val small = Framing.Reassembler(maxMessageBytes = 100)
-        assertEquals(Framing.Inbound.Incomplete, small.accept(Framing.frame(Framing.KIND_CHUNK, 1, ByteArray(60) { 1 }), 0L))
-        assertEquals(Framing.Inbound.Rejected("over_cap"), small.accept(Framing.frame(Framing.KIND_CHUNK, 1, ByteArray(60) { 2 }), 0L))
+        assertEquals(Framing.Inbound.Incomplete, small.accept(Framing.frame(Framing.KIND_CHUNK, 0x101, ByteArray(60) { 1 }), 0L))
+        assertEquals(Framing.Inbound.Rejected("over_cap"), small.accept(Framing.frame(Framing.KIND_CHUNK, 0x101, ByteArray(60) { 2 }), 0L))
 
-        // Out-of-order id: a chunk for id 2 arrives while id 1 is open.
+        // Out-of-order id: a chunk for id 0x102 arrives while id 0x101 is open.
         val ooo = Framing.Reassembler()
-        assertEquals(Framing.Inbound.Incomplete, ooo.accept(Framing.frame(Framing.KIND_CHUNK, 1, ByteArray(10)), 0L))
-        assertEquals(Framing.Inbound.Rejected("out_of_order_id"), ooo.accept(Framing.frame(Framing.KIND_CHUNK, 2, ByteArray(10)), 0L))
+        assertEquals(Framing.Inbound.Incomplete, ooo.accept(Framing.frame(Framing.KIND_CHUNK, 0x101, ByteArray(10)), 0L))
+        assertEquals(Framing.Inbound.Rejected("out_of_order_id"), ooo.accept(Framing.frame(Framing.KIND_CHUNK, 0x102, ByteArray(10)), 0L))
 
-        // Duplicate id: frames for id 1 again after id 1 completed, and a second JSON with id 1.
+        // Duplicate id: frames for id 0x101 again after id 0x101 completed, and a second JSON.
         val dup = Framing.Reassembler()
-        assertEquals(Framing.Inbound.Incomplete, dup.accept(Framing.frame(Framing.KIND_CHUNK, 1, ByteArray(10)), 0L))
-        assertTrue(dup.accept(Framing.frame(Framing.KIND_CHUNK, 1, ByteArray(0)), 0L) is Framing.Inbound.Complete)
-        assertEquals(Framing.Inbound.Rejected("duplicate_id"), dup.accept(Framing.frame(Framing.KIND_CHUNK, 1, ByteArray(10)), 0L))
+        assertEquals(Framing.Inbound.Incomplete, dup.accept(Framing.frame(Framing.KIND_CHUNK, 0x101, ByteArray(10)), 0L))
+        assertTrue(dup.accept(Framing.frame(Framing.KIND_CHUNK, 0x101, ByteArray(0)), 0L) is Framing.Inbound.Complete)
+        assertEquals(Framing.Inbound.Rejected("duplicate_id"), dup.accept(Framing.frame(Framing.KIND_CHUNK, 0x101, ByteArray(10)), 0L))
         val dupJson = Framing.Reassembler()
-        assertTrue(dupJson.accept(Framing.frame(Framing.KIND_JSON, 5, ByteArray(2)), 0L) is Framing.Inbound.Complete)
-        assertEquals(Framing.Inbound.Rejected("duplicate_id"), dupJson.accept(Framing.frame(Framing.KIND_JSON, 5, ByteArray(2)), 0L))
+        assertTrue(dupJson.accept(Framing.frame(Framing.KIND_JSON, 0x105, ByteArray(2)), 0L) is Framing.Inbound.Complete)
+        assertEquals(Framing.Inbound.Rejected("duplicate_id"), dupJson.accept(Framing.frame(Framing.KIND_JSON, 0x105, ByteArray(2)), 0L))
 
         // Out-of-order: an older message id after a newer one completed.
-        assertEquals(Framing.Inbound.Rejected("out_of_order_id"), dupJson.accept(Framing.frame(Framing.KIND_JSON, 4, ByteArray(2)), 0L))
+        assertEquals(Framing.Inbound.Rejected("out_of_order_id"), dupJson.accept(Framing.frame(Framing.KIND_JSON, 0x104, ByteArray(2)), 0L))
+
+        // D91: kind 0x02 with a tag in 1..255 is a stream chunk, not a control reassembly.
+        val sc = Framing.Reassembler().accept(Framing.frame(Framing.KIND_CHUNK, 5, ByteArray(4)), 0L)
+        assertTrue(sc is Framing.Inbound.StreamChunk)
     }
 
     @Test
     fun framingRejectsReassemblyTimeout() {
         val r = Framing.Reassembler(timeoutMs = 5_000L)
-        assertEquals(Framing.Inbound.Incomplete, r.accept(Framing.frame(Framing.KIND_CHUNK, 3, ByteArray(20)), 1_000L))
+        assertEquals(Framing.Inbound.Incomplete, r.accept(Framing.frame(Framing.KIND_CHUNK, 0x103, ByteArray(20)), 1_000L))
         // Next chunk after the deadline: timeout, not appended.
-        assertEquals(Framing.Inbound.Rejected("reassembly_timeout"), r.accept(Framing.frame(Framing.KIND_CHUNK, 3, ByteArray(20)), 6_500L))
+        assertEquals(Framing.Inbound.Rejected("reassembly_timeout"), r.accept(Framing.frame(Framing.KIND_CHUNK, 0x103, ByteArray(20)), 6_500L))
         assertFalse(r.inProgress)
         // A fresh message with a new id works after the timeout.
-        assertEquals(Framing.Inbound.Incomplete, r.accept(Framing.frame(Framing.KIND_CHUNK, 4, ByteArray(20)), 6_600L))
-        assertTrue(r.accept(Framing.frame(Framing.KIND_CHUNK, 4, ByteArray(0)), 6_700L) is Framing.Inbound.Complete)
+        assertEquals(Framing.Inbound.Incomplete, r.accept(Framing.frame(Framing.KIND_CHUNK, 0x104, ByteArray(20)), 6_600L))
+        assertTrue(r.accept(Framing.frame(Framing.KIND_CHUNK, 0x104, ByteArray(0)), 6_700L) is Framing.Inbound.Complete)
         // An open reassembly reported by expire() at the deadline.
-        assertEquals(Framing.Inbound.Incomplete, r.accept(Framing.frame(Framing.KIND_CHUNK, 5, ByteArray(20)), 7_000L))
+        assertEquals(Framing.Inbound.Incomplete, r.accept(Framing.frame(Framing.KIND_CHUNK, 0x105, ByteArray(20)), 7_000L))
         assertEquals(Framing.Inbound.Rejected("reassembly_timeout"), r.expire(12_001L))
     }
 
@@ -286,8 +290,8 @@ class TransportCoreTest {
         a.send(Framing.frame(Framing.KIND_ACK, 99, byteArrayOf(1)))
         assertEquals(2, received.size)
         // A protocol violation reaches onReject.
-        a.send(Framing.frame(Framing.KIND_JSON, 5, byteArrayOf(1)))
-        a.send(Framing.frame(Framing.KIND_JSON, 5, byteArrayOf(1)))
+        a.send(Framing.frame(Framing.KIND_JSON, 0x102, byteArrayOf(1)))
+        a.send(Framing.frame(Framing.KIND_JSON, 0x102, byteArrayOf(1)))
         assertEquals(listOf("duplicate_id"), rejects)
     }
 

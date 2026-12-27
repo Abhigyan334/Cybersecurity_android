@@ -1016,8 +1016,8 @@ def check_p2p(rows):
         return r.get("after_state") or {}
 
     arm = [r for r in rows if r.get("event_type") == "p2p_arm_opened" and r.get("transport") == "p2p"]
-    if len(arm) < 2:
-        problems.append(f"expected at least 2 p2p_arm_opened rows (negative window + console window), got {len(arm)}")
+    if len(arm) < 3:
+        problems.append(f"expected at least 3 p2p_arm_opened rows (negative window + console window + expiry window), got {len(arm)}")
     for a in arm:
         if after(a).get("initiator") != "controller":
             problems.append(f"p2p_arm_opened initiator is {after(a).get('initiator')!r}")
@@ -1093,6 +1093,60 @@ def check_p2p(rows):
             problems.append(f"no p2p_arm_closed reason session_ended (D83): {reasons}")
         if "knock_flood" not in reasons:
             problems.append(f"no p2p_arm_closed reason knock_flood (D85): {reasons}")
+        if "window_expired" not in reasons:
+            problems.append(f"no p2p_arm_closed reason window_expired (D93): {reasons}")
+
+    ended_reasons = [r.get("reason") for r in ended]
+    if "window_closed" not in ended_reasons:
+        problems.append(f"no session_ended reason window_closed (window expiry mid-stream): {ended_reasons}")
+
+    # D91/D93/D96 (Slice 19): video stream rows, fields and stop reasons.
+    started = [r for r in rows if r.get("event_type") == "video_stream_started" and r.get("transport") == "p2p"]
+    stopped = [r for r in rows if r.get("event_type") == "video_stream_stopped" and r.get("transport") == "p2p"]
+    if len(started) < 2:
+        problems.append(f"expected at least 2 video_stream_started rows (console window + expiry window), got {len(started)}")
+    for r in started:
+        a = after(r)
+        for field in ("capture_source", "codec", "width", "height"):
+            if a.get(field) in (None, ""):
+                problems.append(f"video_stream_started seq {r.get('seq')} misses after_state.{field}")
+        if a.get("capture_source") != "scrcpy":
+            problems.append(f"video_stream_started capture_source is {a.get('capture_source')!r}")
+        if a.get("codec") != "h264":
+            problems.append(f"video_stream_started codec is {a.get('codec')!r}")
+        if r.get("command_family") != "screen":
+            problems.append(f"video_stream_started command_family is {r.get('command_family')!r}")
+        if a.get("os_indicator") is not False:
+            problems.append(f"video_stream_started os_indicator is {a.get('os_indicator')!r}")
+    if len(stopped) < 2:
+        problems.append(f"expected at least 2 video_stream_stopped rows, got {len(stopped)}")
+    stop_reasons = []
+    for r in stopped:
+        a = after(r)
+        for field in ("capture_source", "codec", "width", "height", "frames_sent", "bytes_sent", "duration_ms", "stop_reason"):
+            if field not in a or a.get(field) is None:
+                problems.append(f"video_stream_stopped seq {r.get('seq')} misses after_state.{field}")
+        stop_reasons.append(a.get("stop_reason"))
+        if r.get("command_family") != "screen":
+            problems.append(f"video_stream_stopped command_family is {r.get('command_family')!r}")
+    if "session_ended" not in stop_reasons:
+        problems.append(f"no video_stream_stopped stop_reason session_ended: {stop_reasons}")
+    if "window_expired" not in stop_reasons:
+        problems.append(f"no video_stream_stopped stop_reason window_expired: {stop_reasons}")
+    for r in stopped:
+        a = after(r)
+        if a.get("stop_reason") == "session_ended" and not (a.get("frames_sent") or 0) >= 3:
+            problems.append(f"video stream in the console window sent only {a.get('frames_sent')} frames")
+        if a.get("stop_reason") == "session_ended" and not (a.get("bytes_sent") or 0) > 0:
+            problems.append("video stream in the console window sent 0 bytes")
+
+    # D97: campaign commands over P2P are exercised in the CI emulator (not JVM-only).
+    hold_rows = [r for r in rows if r.get("event_type") == "hold_campaign" and r.get("transport") == "p2p"]
+    resume_rows = [r for r in rows if r.get("event_type") == "resume_campaign" and r.get("transport") == "p2p"]
+    if not hold_rows:
+        problems.append("no hold_campaign row with transport=p2p (campaign.hold over P2P)")
+    if not resume_rows:
+        problems.append("no resume_campaign row with transport=p2p (campaign.resume over P2P)")
 
     if problems:
         return False, "; ".join(problems)
@@ -1100,7 +1154,9 @@ def check_p2p(rows):
         f"transport=p2p on all {len(rows)} rows; p2p_arm_opened x{len(arm)}; p2p_arm_closed reasons={sorted(set(reasons))}; "
         f"p2p_handshake_rejected {sorted(set(codes))} (unknown_knocker x{codes.count('unknown_knocker')}); "
         f"p2p_seat_enrolled x{len(enrolled)}; p2p_session_established candidate_pair_type={pair_type}; "
-        f"state.get success + app.uninstall denied approval_required; session_ended controller_closed"
+        f"state.get success + app.uninstall denied approval_required; session_ended {sorted(set(map(str, ended_reasons)))}; "
+        f"video_stream_started x{len(started)}, video_stream_stopped x{len(stopped)} stop_reasons={stop_reasons}; "
+        f"campaign rows over p2p hold={len(hold_rows)} resume={len(resume_rows)}"
     )
 
 

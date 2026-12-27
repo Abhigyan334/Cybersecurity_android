@@ -1,14 +1,22 @@
 #!/usr/bin/env node
-// D89 (Slice 18): real-browser driver for the static console page (Playwright, pinned).
+// D89/Slice 19 (D95-D97): real-browser driver for the static console page (Playwright, pinned).
 //
 // Phases (one persistent browser profile so the browser-generated seat key stays in IndexedDB):
 //   --phase seat       open the page, generate the seat key if needed, check IndexedDB
-//                      persistence, CSP and no-inline-script, print the public key display
+//                      persistence, CSP and no-inline-script, print the public key display and
+//                      its short fingerprint (D97)
 //   --phase connect    type the arm code (from --arm-code-file, never echoed), connect,
-//                      read device state, run the denied command, end the session
+//                      read device state, run the denied command, wait for the video stream
+//                      (WebCodecs), sample 10 s of frames, tap a device control through the
+//                      canvas and check the device-side change through the UI dump, run
+//                      campaign.hold / campaign.resume over P2P, end the session
+//   --phase expiry     connect to a short armed window and wait for the harness window.closing
+//                      push (window expiry mid-stream): page says expired + re-arm, no frames
+//                      after the close
 //   --phase reconnect  try the same (consumed) arm code again: refused (no offer)
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { execFileSync } from "node:child_process";
 import { chromium } from "playwright";
 
 const args = process.argv.slice(2);
@@ -22,6 +30,7 @@ const PROFILE = arg("--profile", "/tmp/ldah-console-profile");
 const SIGNAL = arg("--signal", "");
 const ARM_CODE_FILE = arg("--arm-code-file", "");
 const OUT = arg("--out", "artifacts/p2p-console.json");
+const SERIAL = arg("--serial", process.env.ANDROID_SERIAL || "");
 
 function out(event, extra = {}) {
   console.log(JSON.stringify({ ts: new Date().toISOString(), event, ...extra }));
@@ -71,12 +80,74 @@ async function open() {
   return { context, page, cspViolations };
 }
 
+async function chromiumVersion(context, page) {
+  return context.browser() ? context.browser().version() : page.evaluate(() => navigator.userAgent);
+}
+
+// ---------------------------------------------------------------- adb helpers (host side)
+
+function adb(argv, check = true) {
+  if (!SERIAL) throw new Error("--serial or ANDROID_SERIAL is required for the device UI check");
+  try {
+    return execFileSync("adb", ["-s", SERIAL, ...argv], { encoding: "utf8", timeout: 30000 });
+  } catch (e) {
+    if (check) throw new Error(`adb ${argv.slice(0, 3).join(" ")} failed: ${e.message}`);
+    return "";
+  }
+}
+
+function uiDump() {
+  adb(["shell", "rm", "-f", "/sdcard/ldah_video_ui.xml"], false);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      adb(["shell", "uiautomator", "dump", "/sdcard/ldah_video_ui.xml"], false);
+      const xml = adb(["shell", "cat", "/sdcard/ldah_video_ui.xml"], false);
+      if (xml && xml.includes("<hierarchy")) return xml;
+    } catch {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+  }
+  throw new Error("uiautomator dump failed");
+}
+
+function nodeTag(xml, desc) {
+  const re = /<node\b[^>]*>/g;
+  let m;
+  while ((m = re.exec(xml))) {
+    if (m[0].includes(`content-desc="${desc}"`)) return m[0];
+  }
+  return null;
+}
+
+function nodeText(xml, desc) {
+  const tag = nodeTag(xml, desc);
+  if (!tag) return null;
+  const m = / text="([^"]*)"/.exec(tag);
+  return m ? m[1] : "";
+}
+
+function nodeCenter(xml, desc) {
+  const tag = nodeTag(xml, desc);
+  if (!tag) return null;
+  const m = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(tag);
+  if (!m) return null;
+  const [x1, y1, x2, y2] = m.slice(1).map(Number);
+  if (x2 <= x1 || y2 <= y1) return null;
+  return { x: Math.round((x1 + x2) / 2), y: Math.round((y1 + y2) / 2), bounds: [x1, y1, x2, y2] };
+}
+
+function pickInputTarget(xml) {
+  // Benign determinism: a button that changes a result text without changing any state.
+  for (const desc of ["seat_add_request", "seat_approve_button", "p2p_signalling_url_save"]) {
+    const c = nodeCenter(xml, desc);
+    if (c) return { desc, center: c };
+  }
+  return null;
+}
+
 async function main() {
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   const { context, page, cspViolations } = await open();
-  const chromiumVersion = context.browser()
-    ? context.browser().version()
-    : await page.evaluate(() => navigator.userAgent);
+  const version = await chromiumVersion(context, page);
 
   if (PHASE === "seat") {
     // CSP: header enforced, meta present, no inline script/style in the page.
@@ -88,13 +159,16 @@ async function main() {
         0,
       ),
       panels: document.querySelectorAll("section.card").length,
-      mirror: document.querySelector('[data-testid="mirror-placeholder"]')?.textContent || "",
+      canvas: !!document.querySelector('[data-testid="mirror-canvas"]'),
+      notice: document.querySelector('[data-testid="mirror-notice"]')?.textContent || "",
+      hasDecoder: typeof window.VideoDecoder === "function",
     }));
     assert(pageInfo.metaCsp === "default-src 'self'", `meta CSP is ${pageInfo.metaCsp}`);
     assert(pageInfo.inlineScripts === 0, "inline script present");
     assert(pageInfo.inlineHandlers === 0, "inline event handler present");
     assert(pageInfo.panels === 3, `expected 3 panels, found ${pageInfo.panels}`);
-    assert(/mirror not wired yet \(Slice 19\)/.test(pageInfo.mirror), "mirror placeholder text missing");
+    assert(pageInfo.canvas, "mirror canvas missing");
+    assert(pageInfo.notice.trim().length > 0, "mirror notice is empty");
 
     let st = await stateOf(page);
     if (!st.seatDisplay) {
@@ -105,7 +179,11 @@ async function main() {
     const domKey = (await page.textContent('[data-testid="seat-key"]')) || "";
     const domChk = (await page.textContent('[data-testid="seat-checksum"]')) || "";
     const domId = (await page.textContent('[data-testid="seat-id"]')) || "";
+    const domFp = (await page.textContent('[data-testid="seat-fingerprint"]')) || "";
     assert(domKey === st.seatKey && domChk === st.seatChecksum && domId === st.seatId, "seat display DOM mismatch");
+    // D97: the page shows a short fingerprint of the seat key that must match the harness.
+    assert(/^[0-9a-f]{8}$/.test(st.seatFingerprint || ""), "seat fingerprint missing on the page");
+    assert(domFp === st.seatFingerprint, "seat fingerprint DOM mismatch");
     // Export is shown once in the page, never logged; then hidden.
     await page.click('[data-testid="seat-export"]');
     const exported = await page.inputValue('[data-testid="seat-export-out"]');
@@ -123,25 +201,29 @@ async function main() {
     await page.waitForFunction(() => window.__ldahConsole && typeof window.__ldahConsole.getState === "function", null, { timeout: 10000 });
     const st3 = await waitFor(page, (s) => !!s.seatDisplay, 15000, "seat key loaded from IndexedDB after reload");
     assert(st3.seatDisplay === st.seatDisplay && st3.seatId === st.seatId, "seat key not persisted in IndexedDB");
+    assert(st3.seatFingerprint === st.seatFingerprint, "seat fingerprint changed after reload");
     assert(cspViolations.length === 0, `CSP violations: ${cspViolations.join(" | ")}`);
     const result = {
-      chromium_version: chromiumVersion,
+      chromium_version: version,
       seat_display: st.seatDisplay,
       seat_key: st.seatKey,
       seat_checksum: st.seatChecksum,
       seat_id: st.seatId,
+      seat_fingerprint: st.seatFingerprint,
       meta_csp: pageInfo.metaCsp,
       inline_scripts: pageInfo.inlineScripts,
       panels: pageInfo.panels,
-      mirror_placeholder: pageInfo.mirror.trim(),
+      mirror_canvas: pageInfo.canvas,
+      webcodecs_video_decoder: pageInfo.hasDecoder,
       persisted_in_indexeddb: true,
       export_shown_once_and_hidden: true,
       csp_violations: cspViolations.length,
     };
     fs.writeFileSync(OUT, JSON.stringify(result, null, 2));
-    out("seat", { chromium_version: chromiumVersion, seat_display: st.seatDisplay, seat_id: st.seatId });
+    out("seat", { chromium_version: version, seat_display: st.seatDisplay, seat_id: st.seatId, seat_fingerprint: st.seatFingerprint });
     console.log(`CONSOLE_SEAT_DISPLAY=${st.seatDisplay}`);
     console.log(`CONSOLE_SEAT_ID=${st.seatId}`);
+    console.log(`CONSOLE_SEAT_FP=${st.seatFingerprint}`);
     await context.close();
     return;
   }
@@ -183,19 +265,138 @@ async function main() {
     assert(denied.lastResult.status === "denied", `app.uninstall was not denied: ${JSON.stringify(denied.lastResult)}`);
     const stateText = (await page.textContent('[data-testid="state-block"]')) || "";
     assert(stateText.includes('"') || stateText.length > 2, "state block is empty");
+
+    // ---- D96: video stream evidence (real canvas pixels, not log lines)
+    out("video_wait", { note: "waiting for video.config and the first decoded frame" });
+    const firstVideo = await waitFor(
+      page,
+      (s) => s.video.configured && s.video.framesDecoded >= 1,
+      45000,
+      "first decoded video frame",
+    );
+    assert(firstVideo.video.captureSource === "scrcpy", `capture source is ${firstVideo.video.captureSource}`);
+    assert(firstVideo.video.codec === "h264", `codec is ${firstVideo.video.codec}`);
+    const bindToFirstFrameMs = firstVideo.video.firstFrameAtMs - firstVideo.boundMs;
+    out("video_first_frame", {
+      bind_to_first_frame_ms: bindToFirstFrameMs,
+      first_frame_at_ms: firstVideo.video.firstFrameAtMs,
+      width: firstVideo.video.width,
+      height: firstVideo.video.height,
+      device_width: firstVideo.video.deviceWidth,
+      device_height: firstVideo.video.deviceHeight,
+      codec_string: firstVideo.video.codecString,
+      csd_bytes: firstVideo.video.firstConfigAtMs,
+    });
+    const nonUniform = await waitFor(page, (s) => s.video.canvasNonUniform, 12000, "non-uniform canvas pixels");
+    assert(nonUniform.video.canvasNonUniform === true, "canvas pixels are uniform (no picture)");
+
+    // 10 s window: frames decoded, bytes, average bitrate, dropped frames, decoder queue depth.
+    const snap0 = await stateOf(page);
+    const sampleStart = Date.now();
+    await page.waitForTimeout(10000);
+    const snap1 = await stateOf(page);
+    const sampleSec = (Date.now() - sampleStart) / 1000;
+    const frames10 = snap1.video.framesDecoded - snap0.video.framesDecoded;
+    const bytes10 = snap1.video.bytesReceived - snap0.video.bytesReceived;
+    const avgBitrateBps = Math.round((bytes10 * 8) / sampleSec);
+    const fps10 = Math.round((frames10 / sampleSec) * 10) / 10;
+    const dropped10 = snap1.video.framesDroppedPage - snap0.video.framesDroppedPage;
+    const statsText = (await page.textContent('[data-testid="video-stats"]')) || "";
+    assert(frames10 >= 3, `only ${frames10} frames decoded in ${sampleSec}s`);
+    assert(/fps\s+\d/.test(statsText), `stats line has no fps: ${statsText}`);
+    out("video_sample", {
+      frames_10s: frames10,
+      bytes_10s: bytes10,
+      avg_bitrate_bps: avgBitrateBps,
+      fps_10s: fps10,
+      dropped_10s: dropped10,
+      decoder_queue_depth: snap1.video.decoderQueueSize,
+      frames_decoded_total: snap1.video.framesDecoded,
+      bytes_total: snap1.video.bytesReceived,
+      canvas_non_uniform: snap1.video.canvasNonUniform,
+      canvas_range: snap1.video.canvasRange,
+      canvas_variance: snap1.video.canvasVariance,
+      overlay_os_indicator: snap1.video.osIndicator,
+      stats_text: statsText,
+    });
+
+    // ---- D96: input round trip through the canvas -> existing input.tap command -> device
+    const beforeXml = uiDump();
+    const target = pickInputTarget(beforeXml);
+    assert(target, "no benign input target found on the device screen");
+    const beforeText = nodeText(beforeXml, "seat_result") || "";
+    const point = await page.evaluate(
+      ([dx, dy]) => window.__ldahConsole.deviceToCanvas(dx, dy),
+      [target.center.x, target.center.y],
+    );
+    assert(point && point.inside, `device point ${target.center.x},${target.center.y} is not on the canvas: ${JSON.stringify(point)}`);
+    const inputBefore = (await stateOf(page)).input.count;
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await page.waitForTimeout(70);
+    await page.mouse.up();
+    const sentInput = await waitFor(
+      page,
+      (s) => s.input.count > inputBefore && s.input.lastCommand === "input.tap",
+      20000,
+      "input.tap result",
+    );
+    assert(sentInput.input.lastStatus === "ok", `input.tap was not ok: ${JSON.stringify(sentInput.input)}`);
+    let afterText = beforeText;
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(600);
+      const xml = uiDump();
+      const t = nodeText(xml, "seat_result");
+      if (t !== null && t !== beforeText) {
+        afterText = t;
+        break;
+      }
+    }
+    assert(afterText !== beforeText, `device UI did not change after the tap (still ${beforeText})`);
+    out("input_round_trip", {
+      target: target.desc,
+      device_x: target.center.x,
+      device_y: target.center.y,
+      canvas_client_x: Math.round(point.x),
+      canvas_client_y: Math.round(point.y),
+      status: sentInput.input.lastStatus,
+      device_text_before: beforeText,
+      device_text_after: afterText,
+      device_state_changed: true,
+    });
+
+    // ---- D97: campaign commands over P2P in the CI emulator (not JVM-only)
+    await page.click('[data-testid="campaign-hold"]');
+    const held = await waitFor(page, (s) => s.campaign.holdStatus !== null, 20000, "campaign.hold result");
+    assert(held.campaign.holdStatus === "ok", `campaign.hold: ${JSON.stringify(held.campaign)}`);
+    await page.click('[data-testid="campaign-resume"]');
+    const resumed = await waitFor(page, (s) => s.campaign.resumeStatus !== null, 20000, "campaign.resume result");
+    assert(resumed.campaign.resumeStatus === "ok", `campaign.resume: ${JSON.stringify(resumed.campaign)}`);
+    out("campaign_commands", { hold: resumed.campaign.holdStatus, resume: resumed.campaign.resumeStatus });
+
     const auditTail = await page.$$eval('[data-testid="audit-tail"] li', (els) => els.map((e) => e.textContent));
     assert(auditTail.some((l) => l.includes("binding.verified")), "audit tail has no binding event");
     assert(auditTail.some((l) => l.includes("state.get") && l.includes("ok")), "audit tail has no state.get result");
     assert(auditTail.some((l) => l.includes("app.uninstall") && l.includes("denied")), "audit tail has no denied result");
+    assert(auditTail.some((l) => l.includes("video.first_frame")), "audit tail has no video.first_frame event");
 
+    // ---- End session from the page: window closes (session_ended), stream stops, no frames after.
+    const framesBeforeEnd = (await stateOf(page)).video.framesDecoded;
     const tEnd = Date.now();
     await page.click('[data-testid="end-session"]');
     const ended = await waitFor(page, (s) => s.channelState === "ended" || s.pageState === "ended", 8000, "session ended");
-    out("session_ended", { wall_ms: Date.now() - tEnd, page_state: ended.pageState });
+    await page.waitForTimeout(2500);
+    const afterEnd = await stateOf(page);
+    assert(afterEnd.video.framesDecoded === framesBeforeEnd, `frames decoded after session end: ${afterEnd.video.framesDecoded - framesBeforeEnd}`);
+    assert(afterEnd.video.framesAfterClose === 0, `chunks after close: ${afterEnd.video.framesAfterClose}`);
+    out("session_ended", { wall_ms: Date.now() - tEnd, page_state: ended.pageState, frames_after_close: afterEnd.video.framesAfterClose });
+    out("window_aftersession_end", { frames_after_end: afterEnd.video.framesDecoded - framesBeforeEnd });
 
     const result = {
-      chromium_version: chromiumVersion,
+      chromium_version: version,
       seat_id: st.seatId,
+      seat_fingerprint: st.seatFingerprint,
       device_id: bound.deviceId,
       campaign_id: bound.campaignId,
       bound_seat_id: bound.boundSeatId,
@@ -206,7 +407,43 @@ async function main() {
       state_get_status: withState.lastResult.status,
       denied_status: denied.lastResult.status,
       denied_error_code: denied.lastResult.error_code,
+      bind_to_first_frame_ms: bindToFirstFrameMs,
+      video_width: snap1.video.width,
+      video_height: snap1.video.height,
+      device_width: snap1.video.deviceWidth,
+      device_height: snap1.video.deviceHeight,
+      codec_string: snap1.video.codecString,
+      capture_source: snap1.video.captureSource,
+      overlay_os_indicator: snap1.video.osIndicator,
+      frames_10s: frames10,
+      bytes_10s: bytes10,
+      sample_seconds: sampleSec,
+      avg_bitrate_bps: avgBitrateBps,
+      fps_10s: fps10,
+      dropped_10s: dropped10,
+      decoder_queue_depth: snap1.video.decoderQueueSize,
+      frames_decoded_total: snap1.video.framesDecoded,
+      bytes_total: snap1.video.bytesReceived,
+      frames_sent_page_total: snap1.video.framesSubmitted,
+      chunks_received: snap1.video.chunksReceived,
+      canvas_non_uniform: snap1.video.canvasNonUniform,
+      canvas_range: snap1.video.canvasRange,
+      canvas_variance: snap1.video.canvasVariance,
+      video_stats_text: statsText,
+      input_target: target.desc,
+      input_device_x: target.center.x,
+      input_device_y: target.center.y,
+      input_status: sentInput.input.lastStatus,
+      device_state_before: beforeText,
+      device_state_after: afterText,
+      device_state_changed: true,
+      campaign_hold_status: resumed.campaign.holdStatus,
+      campaign_resume_status: resumed.campaign.resumeStatus,
+      frames_at_end: framesBeforeEnd,
+      frames_after_end: afterEnd.video.framesDecoded - framesBeforeEnd,
+      frames_after_close: afterEnd.video.framesAfterClose,
       session_end_wall_ms: Date.now() - tEnd,
+      notice_after_end: afterEnd.video.notice,
       audit_tail: auditTail,
       csp_violations: cspViolations.length,
     };
@@ -214,10 +451,86 @@ async function main() {
     out("connect_summary", {
       arm_code_entry_to_channel_ms: boundWallMs,
       first_state_ms: withState.firstStateMs,
+      bind_to_first_frame_ms: bindToFirstFrameMs,
+      frames_10s: frames10,
+      avg_bitrate_bps: avgBitrateBps,
+      canvas_non_uniform: snap1.video.canvasNonUniform,
+      device_state_changed: true,
       denied: `${result.denied_status} ${result.denied_error_code}`,
     });
     console.log(
-      `CONSOLE_RESULT bound_ms=${boundWallMs} first_state_ms=${withState.firstStateMs} denied=${result.denied_status} ${result.denied_error_code} session_end_ms=${result.session_end_wall_ms}`,
+      `CONSOLE_RESULT bound_ms=${boundWallMs} first_state_ms=${withState.firstStateMs} bind_to_first_frame_ms=${bindToFirstFrameMs} ` +
+        `frames_10s=${frames10} avg_bps=${avgBitrateBps} canvas_non_uniform=${snap1.video.canvasNonUniform} device_changed=true ` +
+        `denied=${result.denied_status} ${result.denied_error_code} session_end_ms=${result.session_end_wall_ms}`,
+    );
+    await context.close();
+    return;
+  }
+
+  if (PHASE === "expiry") {
+    // D93/D97: a short armed window expires mid-stream: the harness pushes window.closing, the
+    // stream stops, the page says expired and needs re-arming, no frames after the close.
+    assert(ARM_CODE_FILE, "--arm-code-file is required");
+    const armCode = fs.readFileSync(ARM_CODE_FILE, "utf8").trim();
+    assert(/^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/.test(armCode), "arm code file has the wrong format");
+    assert(SIGNAL, "--signal is required");
+    const st = await waitFor(page, (s) => !!s.seatDisplay, 8000, "seat key loaded");
+    await page.fill('[data-testid="signal-url"]', SIGNAL);
+    await page.fill('[data-testid="arm-code"]', armCode);
+    await page.click('[data-testid="connect"]');
+    const bound = await waitFor(page, (s) => s.channelState === "bound", 30000, "channel bound (expiry window)");
+    out("expiry_bound", { bound_ms_page: bound.boundMs, device_id: bound.deviceId });
+    const closed = await waitFor(
+      page,
+      (s) => s.video.windowClosing !== null && s.pageState === "window_expired",
+      45000,
+      "window.closing push (window_expired)",
+    );
+    const notice = (await page.textContent('[data-testid="mirror-notice"]')) || "";
+    assert(/expired/i.test(notice), `page notice does not say expired: ${notice}`);
+    assert(/re-arm/i.test(notice), `page notice does not say re-arm: ${notice}`);
+    assert(closed.video.windowClosing.reason === "window_expired", `closing reason ${closed.video.windowClosing.reason}`);
+    const atClose = closed.video.framesAtClose;
+    const bytesAtClose = closed.video.bytesAtClose;
+    await page.waitForTimeout(3000);
+    const after = await stateOf(page);
+    assert(after.pageState === "window_expired", `page state after close: ${after.pageState}`);
+    assert(after.video.framesAfterClose === 0, `chunks after window close: ${after.video.framesAfterClose}`);
+    assert(after.video.framesDecoded === atClose, `frames decoded after close: ${after.video.framesDecoded - atClose}`);
+    assert(after.video.decoderState === "closed", `decoder state after close: ${after.video.decoderState}`);
+    assert(after.channelState !== "bound", "channel still bound after window close");
+    out("expiry_closed", {
+      window_closing_epoch_ms: closed.video.windowClosing.atEpochMs,
+      window_closing_page_ms: closed.video.windowClosing.atMs,
+      frames_at_close: atClose,
+      bytes_at_close: bytesAtClose,
+      frames_after_close: after.video.framesAfterClose,
+      notice,
+    });
+    const result = {
+      chromium_version: version,
+      seat_id: st.seatId,
+      device_id: bound.deviceId,
+      page_bound_ms: bound.boundMs,
+      window_closing_reason: closed.video.windowClosing.reason,
+      window_closing_at_epoch_ms: closed.video.windowClosing.atEpochMs,
+      window_closing_at_page_ms: closed.video.windowClosing.atMs,
+      frames_decoded_at_close: atClose,
+      bytes_at_close: bytesAtClose,
+      frames_after_close: after.video.framesAfterClose,
+      frames_decoded_after_close: after.video.framesDecoded - atClose,
+      page_state: after.pageState,
+      decoder_state: after.video.decoderState,
+      channel_state: after.channelState,
+      notice,
+      video_configured: after.video.configured,
+      capture_source: after.video.captureSource,
+      csp_violations: cspViolations.length,
+    };
+    fs.writeFileSync(OUT, JSON.stringify(result, null, 2));
+    console.log(
+      `CONSOLE_EXPIRY_RESULT reason=${result.window_closing_reason} at_epoch_ms=${result.window_closing_at_epoch_ms} ` +
+        `frames_at_close=${atClose} frames_after_close=${after.video.framesAfterClose} page_state=${result.page_state}`,
     );
     await context.close();
     return;
@@ -234,7 +547,7 @@ async function main() {
     const refused = await waitFor(page, (s) => s.pageState === "error" && !!s.lastError, 15000, "second arm refused");
     assert(/no offer|refused/.test(refused.lastError), `unexpected reconnect error: ${refused.lastError}`);
     const result = {
-      chromium_version: chromiumVersion,
+      chromium_version: version,
       second_arm_on_consumed_arm_refused: true,
       reason: refused.lastError,
     };

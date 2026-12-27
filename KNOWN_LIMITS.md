@@ -161,3 +161,41 @@ All three jobs passed: `build`, `emulator-smoke` (relay regression) and `p2p-con
   dialog/app-op, but the status-bar cast/recording chip is a SystemUI indicator that this
   app-op does not remove; verify on the API 35 image before relying on it. Recorded as an
   open GAP; no capture code was added.
+
+## 6. Slice 19 limits (D91-D98): mirroring and input over P2P
+
+- **scrcpy version and source.** Pinned `scrcpy-server-v5.2.jar` (SHA-256 in
+  `tools/scrcpy/SHA256SUMS`, Apache-2.0), version string `5.2` in one constant. The stream
+  parser in `ScrcpyV52Parser.kt` is matched to the v5.2 sources; upgrading the server means
+  re-reading the source and updating the parser and `tools/scrcpy/`.
+- **Video budget (D94).** `max_size = 720` px (longest edge), `video_bit_rate = 1,500,000`
+  bps ceiling, `max_fps = 15`. Frames over the fps ceiling are dropped, never queued;
+  non-keyframes are dropped when the channel `bufferedAmount` is high. At the 1.5 Mbit/s
+  ceiling the stream is about 675 MB per hour; 20 GB lasts about 29.6 hours of continuous
+  mirroring at that ceiling. **Observed** numbers from CI (avg bitrate, MB/hour and hours in
+  20 GB) are recorded after the CI run in the Slice 19 report. This is a screen stream, not
+  a metered-cost estimate; the display content (mostly static UI) usually gives a much
+  lower average than the ceiling.
+- **No keyframe request path.** If the decoder errors, the page sends `video.restart` and
+  the harness restarts the stream (one automatic restart on stall after 8 s without a
+  frame, then stop with `stop_reason = stalled`).
+- **Not included:** audio, clipboard, pinch, long press; no per-ABI split APK.
+- **MediaProjection fallback is not active.** `MediaProjectionVideoSource` (VirtualDisplay +
+  MediaCodec, `os_indicator = true`) exists behind `VideoSource` and compiles, but the
+  harness does not select it in this slice and the consent flow is not wired. It is used
+  only if scrcpy cannot deliver a first frame; if both fail, the harness stops and reports the
+  blocker. Untested on the emulator: treating it as available would be wrong.
+- **Chrome-for-Android manual checklist (D97).** Not automated in CI (headless desktop
+  Chromium only). On a real Android phone with Chrome:
+  1. Enroll the browser seat from the phone, open the console page in Chrome for Android.
+  2. Confirm the seat fingerprint on the harness Settings screen equals the fingerprint on
+     the page before entering the arm code.
+  3. Connect, confirm a live picture in the canvas (letterboxed, no stretch) and the stats
+     line (fps, bitrate, dropped, decoder queue depth).
+  4. Tap and swipe on the canvas and confirm the device reacts at the mapped point.
+  5. Wait for the armed window to expire during a live stream: the page must say the window
+     expired and needs re-arming within about 1 s, and no further frames may appear.
+  6. Close the tab mid-stream; the harness must log `video_stream_stopped` and leave no
+     `app_process` behind.
+  7. Optional: deny/disable WebCodecs or use an old Chrome; the page must show a clear
+     "no VideoDecoder" message instead of a blank canvas.

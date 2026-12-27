@@ -7,10 +7,11 @@
   const C = window.LdahCore;
   const els = {};
   const ids = [
-    "pageState", "seatKey", "seatChecksum", "seatDisplay", "seatId", "seatExportOut", "seatMsg",
+    "pageState", "seatKey", "seatChecksum", "seatDisplay", "seatId", "seatFingerprint", "seatExportOut", "seatMsg",
     "signalUrl", "armCode", "connectMsg", "channelStatus", "stateBlock", "resultBlock", "auditTail",
     "seatGenerateBtn", "seatExportBtn", "seatHideExportBtn", "seatImportBtn", "seatImportIn",
-    "connectBtn", "stateBtn", "deniedBtn", "endSessionBtn",
+    "connectBtn", "stateBtn", "deniedBtn", "campaignHoldBtn", "campaignResumeBtn", "endSessionBtn",
+    "mirrorCanvas", "mirrorNotice", "videoStats", "mirrorWrap",
   ];
   for (const id of ids) els[id] = document.getElementById(id);
 
@@ -18,6 +19,7 @@
   let publicKey = null;
   let seatDisplayText = "";
   let seatIdText = "";
+  let seatFingerprintText = "";
   let pageState = "idle";
   let channelState = "closed";
   let lastError = null;
@@ -43,6 +45,62 @@
   let stateRequestedAt = 0;
   let audit = [];
 
+  // D91/D95/D97 (Slice 19): video mirror state (WebCodecs), input, campaign buttons.
+  const CANVAS_W = 360;
+  const CANVAS_H = 640;
+  let ctx = null;
+  let decoder = null;
+  const streamFrames = new Map();
+  let video = newVideoState();
+  const lastFrameTimes = [];
+  let statsTimer = null;
+  let statsLastBytes = 0;
+  let statsLastAt = 0;
+  let inputState = { lastCommand: null, lastStatus: null, lastError: null, lastAtMs: null, count: 0 };
+  let campaignState = { holdStatus: null, holdError: null, resumeStatus: null, resumeError: null };
+
+  function newVideoState() {
+    const supported = typeof window.VideoDecoder === "function" && typeof window.EncodedVideoChunk === "function";
+    return {
+      supported,
+      configured: false,
+      captureSource: null,
+      codec: null,
+      codecString: null,
+      width: 0,
+      height: 0,
+      deviceWidth: 0,
+      deviceHeight: 0,
+      osIndicator: false,
+      maxFps: 0,
+      maxBitrateBps: 0,
+      chunksReceived: 0,
+      bytesReceived: 0,
+      framesSubmitted: 0,
+      framesDecoded: 0,
+      framesDroppedPage: 0,
+      framesAfterClose: 0,
+      framesAtClose: null,
+      bytesAtClose: null,
+      firstConfigAtMs: null,
+      firstFrameAtMs: null,
+      lastFrameAtMs: null,
+      lastConfigAtMs: null,
+      configChanges: 0,
+      decoderState: "unconfigured",
+      decoderQueueSize: 0,
+      canvasNonUniform: false,
+      canvasRange: 0,
+      canvasVariance: 0,
+      canvasChecked: 0,
+      windowClosing: null,
+      notice: supported ? "no video yet" : "This browser has no WebCodecs VideoDecoder, so screen mirroring is not available here. Use Chrome or Chromium 94+ with WebCodecs (video). Everything else on this page still works.",
+      error: null,
+      fps: 0,
+      avgBitrateBps: 0,
+    };
+  }
+
   function setState(next) {
     pageState = next;
     els.pageState.textContent = next;
@@ -63,6 +121,8 @@
     const bound = channelState === "bound";
     els.stateBtn.disabled = !bound;
     els.deniedBtn.disabled = !bound;
+    els.campaignHoldBtn.disabled = !bound;
+    els.campaignResumeBtn.disabled = !bound;
     els.endSessionBtn.disabled = !(bound || channelState === "open");
   }
 
@@ -102,11 +162,13 @@
     publicKey = kp.publicKey;
     seatDisplayText = await C.seatDisplay(publicKey);
     seatIdText = await C.seatId(publicKey);
+    seatFingerprintText = await C.seatFingerprint(publicKey);
     const key = C.seatKeyBase32(publicKey);
     els.seatKey.textContent = key;
     els.seatChecksum.textContent = seatDisplayText.split("-")[1];
     els.seatDisplay.textContent = seatDisplayText;
     els.seatId.textContent = seatIdText;
+    els.seatFingerprint.textContent = seatFingerprintText;
     els.seatExportOut.value = "";
     if (persist) await dbPut("seat_seed", Array.from(seed));
   }
@@ -183,15 +245,18 @@
   class Framed {
     constructor(sendBytes) {
       this.sendBytes = sendBytes;
-      this.nextId = 1;
+      // D91 (contract v0.16): control message ids start at 0x100; kind 0x02 tags 1..255 are
+      // stream chunks (substream id 1 = video).
+      this.nextId = 0x100;
       this.reasm = null;
       this.lastId = -1;
       this.onJson = () => {};
+      this.onStreamChunk = () => {};
     }
     sendJson(text) {
       const payload = C.utf8(text);
       const id = this.nextId;
-      this.nextId = this.nextId >= 0xffff ? 1 : this.nextId + 1;
+      this.nextId = this.nextId >= 0xffff ? 0x100 : this.nextId + 1;
       if (payload.length <= 16384) {
         this.sendBytes(frameBytes(0x01, id, payload));
         return;
@@ -217,6 +282,10 @@
         return;
       }
       if (kind === 0x02) {
+        if (id >= 1 && id <= 255) {
+          this.onStreamChunk(id, payload);
+          return;
+        }
         if (!this.reasm) {
           if (id === this.lastId || payload.length === 0) return;
           this.reasm = { id, chunks: [payload.slice()], size: payload.length };
@@ -234,6 +303,415 @@
         this.reasm.size += payload.length;
         if (this.reasm.size > 1048576) this.reasm = null;
       }
+    }
+  }
+
+
+  // ---------------------------------------------------------------- video mirror (D91-D98)
+
+  function msgOf(e) {
+    return String(e && e.message ? e.message : e);
+  }
+
+  function canvasCtx() {
+    if (!ctx && els.mirrorCanvas) ctx = els.mirrorCanvas.getContext("2d", { willReadFrequently: true });
+    return ctx;
+  }
+
+  function layoutContent() {
+    if (!video.width || !video.height) return null;
+    const scale = Math.min(CANVAS_W / video.width, CANVAS_H / video.height);
+    const w = video.width * scale;
+    const h = video.height * scale;
+    return { x: (CANVAS_W - w) / 2, y: (CANVAS_H - h) / 2, w, h, scale };
+  }
+
+  function clearCanvas() {
+    const c = canvasCtx();
+    if (!c) return;
+    c.fillStyle = "#000";
+    c.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  }
+
+  function stopDecoder() {
+    if (decoder) {
+      try {
+        if (decoder.state !== "closed") decoder.close();
+      } catch {}
+      decoder = null;
+    }
+    video.decoderState = "closed";
+  }
+
+  function resetVideo() {
+    stopDecoder();
+    streamFrames.clear();
+    lastFrameTimes.length = 0;
+    statsLastBytes = 0;
+    statsLastAt = 0;
+    video = newVideoState();
+    clearCanvas();
+    if (els.mirrorNotice) els.mirrorNotice.textContent = video.notice;
+    if (els.videoStats) els.videoStats.textContent = video.supported ? "video: idle" : "video: WebCodecs VideoDecoder missing";
+  }
+
+  function ensureDecoder() {
+    if (!video.supported) {
+      if (els.mirrorNotice) els.mirrorNotice.textContent = video.notice;
+      return false;
+    }
+    if (decoder) return true;
+    try {
+      decoder = new VideoDecoder({
+        output: onDecodedFrame,
+        error: (e) => {
+          video.error = "decoder error: " + msgOf(e);
+          event("video.decoder_error " + video.error);
+          // D98: no keyframe request path; a lost decoder asks the harness to restart the stream.
+          if (channelState === "bound" && framed && !video.windowClosing) {
+            try {
+              framed.sendJson(C.canonicalize({ type: "video.restart" }));
+              event("video.restart_requested");
+            } catch {}
+          }
+        },
+      });
+      return true;
+    } catch (e) {
+      video.supported = false;
+      video.notice = "WebCodecs VideoDecoder could not be created: " + msgOf(e);
+      if (els.mirrorNotice) els.mirrorNotice.textContent = video.notice;
+      return false;
+    }
+  }
+
+  function onVideoConfig(msg) {
+    if (channelState === "ended" || channelState === "window_expired" || channelState === "window_closed") return;
+    if (!video.supported) {
+      video.notice = "This browser has no WebCodecs VideoDecoder, so screen mirroring is not available here. Use Chrome or Chromium 94+ with WebCodecs (video).";
+      if (els.mirrorNotice) els.mirrorNotice.textContent = video.notice;
+      return;
+    }
+    let desc;
+    try {
+      desc = C.unb64(String(msg.csd || ""));
+    } catch {
+      desc = null;
+    }
+    if (!desc || desc.length < 7) {
+      video.error = "video.config has no usable csd";
+      event("video.config_error no_csd");
+      return;
+    }
+    const rel = Math.round(performance.now() - connectStartedAt);
+    const wasConfigured = video.configured;
+    video.captureSource = msg.capture_source || "unknown";
+    video.osIndicator = !!msg.os_indicator;
+    video.deviceWidth = Number(msg.device_width) || 0;
+    video.deviceHeight = Number(msg.device_height) || 0;
+    video.maxFps = Number(msg.max_fps) || 0;
+    video.maxBitrateBps = Number(msg.max_bitrate_bps) || 0;
+    video.codec = msg.codec || "h264";
+    video.codecString = msg.codec_string || "";
+    video.width = Number(msg.width) || 0;
+    video.height = Number(msg.height) || 0;
+    if (wasConfigured) video.configChanges += 1;
+    else video.firstConfigAtMs = rel;
+    video.lastConfigAtMs = rel;
+    if (!ensureDecoder()) return;
+    try {
+      // D95: a video.config change mid-session reconfigures the decoder (no reconnect).
+      decoder.configure({
+        codec: video.codecString,
+        description: desc,
+        optimizeForLatency: true,
+        hardwareAcceleration: "no-preference",
+      });
+    } catch (e) {
+      video.error = "decoder configure failed: " + msgOf(e);
+      event("video.configure_error " + video.error);
+      return;
+    }
+    streamFrames.clear();
+    video.configured = true;
+    video.decoderState = decoder.state;
+    video.notice = wasConfigured
+      ? "reconfigured " + video.width + "x" + video.height + " · " + video.codecString
+      : "waiting for first frame (" + video.width + "x" + video.height + ")";
+    if (els.mirrorNotice) els.mirrorNotice.textContent = video.notice;
+    event(
+      "video.config " + video.captureSource + " " + video.width + "x" + video.height + " " +
+        video.codecString + " csd_bytes=" + desc.length + " device=" + video.deviceWidth + "x" + video.deviceHeight,
+    );
+    updateVideoStats();
+  }
+
+  function onStreamChunk(substreamId, payload) {
+    if (substreamId !== 1) return;
+    if (channelState !== "bound") {
+      // D96: frames that arrive after the window/session closed are counted, never drawn.
+      video.framesAfterClose += 1;
+      return;
+    }
+    if (!video.supported || !video.configured) return;
+    if (payload.length < 17) {
+      video.framesDroppedPage += 1;
+      return;
+    }
+    const flags = payload[0] & 0xff;
+    let ptsBig = 0n;
+    for (let i = 1; i <= 8; i++) ptsBig = (ptsBig << 8n) | BigInt(payload[i]);
+    const ptsUs = Number(ptsBig & 0x1fffffffffffffffn);
+    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    const frameLen = view.getUint32(9);
+    const offset = view.getUint32(13);
+    const data = payload.subarray(17);
+    video.chunksReceived += 1;
+    video.bytesReceived += data.length;
+    if (frameLen <= 0 || frameLen > 8 * 1024 * 1024) {
+      video.framesDroppedPage += 1;
+      return;
+    }
+    let acc = streamFrames.get(1);
+    if (offset === 0) {
+      acc = { buf: new Uint8Array(frameLen), got: 0, key: (flags & 1) === 1, ptsUs };
+      streamFrames.set(1, acc);
+    }
+    if (!acc || offset !== acc.got || offset + data.length > frameLen) {
+      streamFrames.delete(1);
+      video.framesDroppedPage += 1;
+      return;
+    }
+    acc.buf.set(data, offset);
+    acc.got += data.length;
+    if (acc.got === frameLen) {
+      streamFrames.delete(1);
+      decodeFrame(acc.buf, acc.key, acc.ptsUs);
+    }
+  }
+
+  function decodeFrame(data, key, ptsUs) {
+    if (!decoder || decoder.state !== "configured") {
+      video.framesDroppedPage += 1;
+      return;
+    }
+    try {
+      decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: ptsUs, data }));
+      video.framesSubmitted += 1;
+    } catch (e) {
+      video.framesDroppedPage += 1;
+      video.error = "decode submit failed: " + msgOf(e);
+    }
+  }
+
+  function pushFrameTime(now) {
+    lastFrameTimes.push(now);
+    const cutoff = now - 1000;
+    while (lastFrameTimes.length && lastFrameTimes[0] < cutoff) lastFrameTimes.shift();
+    video.fps = lastFrameTimes.length;
+  }
+
+  function onDecodedFrame(frame) {
+    video.framesDecoded += 1;
+    const now = performance.now();
+    const rel = Math.round(now - connectStartedAt);
+    if (video.firstFrameAtMs === null) {
+      video.firstFrameAtMs = rel;
+      event("video.first_frame ms=" + rel + " " + video.width + "x" + video.height + " " + video.codecString);
+    }
+    video.lastFrameAtMs = rel;
+    pushFrameTime(now);
+    const c = canvasCtx();
+    const r = layoutContent();
+    if (c && r) {
+      c.fillStyle = "#000";
+      c.fillRect(0, 0, CANVAS_W, CANVAS_H);
+      try {
+        c.drawImage(frame, r.x, r.y, r.w, r.h);
+      } catch (e) {
+        video.error = "draw failed: " + msgOf(e);
+      }
+    }
+    try {
+      frame.close();
+    } catch {}
+    if (!video.canvasNonUniform && (video.framesDecoded <= 30 || video.framesDecoded % 10 === 0)) checkCanvas();
+    if (video.notice !== "live") {
+      video.notice = "live";
+      if (els.mirrorNotice) {
+        els.mirrorNotice.textContent =
+          "live " + video.width + "x" + video.height + " · " + video.codecString + " · " + video.captureSource;
+      }
+    }
+    updateVideoStats();
+  }
+
+  function checkCanvas() {
+    const c = canvasCtx();
+    const r = layoutContent();
+    if (!c || !r) return;
+    video.canvasChecked += 1;
+    const x = Math.max(0, Math.floor(r.x));
+    const y = Math.max(0, Math.floor(r.y));
+    const w = Math.max(1, Math.floor(r.w));
+    const h = Math.max(1, Math.floor(r.h));
+    let d;
+    try {
+      d = c.getImageData(x, y, w, h).data;
+    } catch (e) {
+      return;
+    }
+    const step = Math.max(1, Math.floor(d.length / 4 / 4096)) * 4;
+    let min = 255;
+    let max = 0;
+    let n = 0;
+    let sum = 0;
+    let sum2 = 0;
+    for (let i = 0; i + 2 < d.length; i += step) {
+      const lum = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+      if (lum < min) min = lum;
+      if (lum > max) max = lum;
+      sum += lum;
+      sum2 += lum * lum;
+      n += 1;
+    }
+    if (n < 20) return;
+    const mean = sum / n;
+    const variance = sum2 / n - mean * mean;
+    if (max - min > video.canvasRange) video.canvasRange = max - min;
+    if (variance > video.canvasVariance) video.canvasVariance = Math.round(variance * 10) / 10;
+    if (max - min > 24 && variance > 12) video.canvasNonUniform = true;
+  }
+
+  function updateVideoStats() {
+    if (decoder) {
+      video.decoderState = decoder.state;
+      video.decoderQueueSize = decoder.decodeQueueSize || 0;
+    }
+    if (!els.videoStats) return;
+    let text;
+    if (!video.supported) {
+      text = "video: WebCodecs VideoDecoder missing (no mirror in this browser)";
+    } else if (!video.configured) {
+      text = "video: waiting for video.config";
+    } else {
+      text = "fps " + video.fps + " · " + (video.avgBitrateBps / 1e6).toFixed(2) + " Mbit/s · frames " +
+        video.framesDecoded + " · dropped " + video.framesDroppedPage + " · decoder queue " + video.decoderQueueSize +
+        " · " + video.width + "x" + video.height + " " + video.codecString;
+    }
+    els.videoStats.textContent = text;
+  }
+
+  function statsTick() {
+    const now = performance.now();
+    if (video.configured) {
+      const dt = statsLastAt > 0 ? (now - statsLastAt) / 1000 : 0.5;
+      const dBytes = Math.max(0, video.bytesReceived - statsLastBytes);
+      if (statsLastAt > 0 && dt > 0) {
+        const inst = (dBytes * 8) / dt;
+        video.avgBitrateBps = video.avgBitrateBps === 0 ? inst : Math.round(video.avgBitrateBps * 0.6 + inst * 0.4);
+      }
+      statsLastBytes = video.bytesReceived;
+      statsLastAt = now;
+      const cutoff = now - 1000;
+      while (lastFrameTimes.length && lastFrameTimes[0] < cutoff) lastFrameTimes.shift();
+      video.fps = lastFrameTimes.length;
+      updateVideoStats();
+    }
+  }
+
+  function onWindowClosing(reason) {
+    if (video.windowClosing) return;
+    const rel = Math.round(performance.now() - connectStartedAt);
+    video.windowClosing = { reason, atMs: rel, atEpochMs: Date.now(), perfMs: performance.now() };
+    video.framesAtClose = video.framesDecoded;
+    video.bytesAtClose = video.bytesReceived;
+    streamFrames.clear();
+    stopDecoder();
+    const text =
+      reason === "window_expired"
+        ? "The arm window expired. The stream stopped. Re-arm the harness to continue."
+        : "The arm window closed (" + reason + "). The stream stopped. Re-arm the harness to continue.";
+    video.notice = text;
+    if (els.mirrorNotice) els.mirrorNotice.textContent = text;
+    channelState = reason === "window_expired" ? "window_expired" : "window_closed";
+    els.channelStatus.textContent = "channel: closed (" + reason + ")";
+    setState(channelState);
+    updateVideoStats();
+    event("window.closing reason=" + reason + " ms=" + rel);
+  }
+
+  function canvasToDevice(clientX, clientY) {
+    const rect = els.mirrorCanvas.getBoundingClientRect();
+    const content = layoutContent();
+    if (!rect.width || !rect.height || !content || !video.deviceWidth || !video.deviceHeight) return null;
+    const px = (clientX - rect.left) * (CANVAS_W / rect.width);
+    const py = (clientY - rect.top) * (CANVAS_H / rect.height);
+    const vx = (px - content.x) / content.scale;
+    const vy = (py - content.y) / content.scale;
+    if (vx < 0 || vy < 0 || vx > video.width || vy > video.height) return null;
+    const dx = Math.round((vx / video.width) * video.deviceWidth);
+    const dy = Math.round((vy / video.height) * video.deviceHeight);
+    return {
+      x: Math.max(0, Math.min(video.deviceWidth - 1, dx)),
+      y: Math.max(0, Math.min(video.deviceHeight - 1, dy)),
+    };
+  }
+
+  function deviceToCanvas(dx, dy) {
+    const content = layoutContent();
+    const rect = els.mirrorCanvas.getBoundingClientRect();
+    if (!content || !rect.width || !video.deviceWidth || !video.deviceHeight) return null;
+    const px = content.x + (dx / video.deviceWidth) * video.width * content.scale;
+    const py = content.y + (dy / video.deviceHeight) * video.height * content.scale;
+    return {
+      x: rect.left + px * (rect.width / CANVAS_W),
+      y: rect.top + py * (rect.height / CANVAS_H),
+      inside: px >= content.x && px <= content.x + content.w && py >= content.y && py <= content.y + content.h,
+    };
+  }
+
+  async function sendInput(command, params) {
+    if (channelState !== "bound") return;
+    inputState.lastCommand = command;
+    try {
+      const res = await sendCommand(command, "input_automation", params, 20000);
+      inputState.lastStatus = res.status;
+      inputState.lastError = res.error_code || null;
+      inputState.lastAtMs = Math.round(performance.now() - connectStartedAt);
+      inputState.count += 1;
+      event("input.sent " + command + " status=" + res.status + " error=" + (res.error_code || "none"));
+    } catch (e) {
+      inputState.lastStatus = "timeout";
+      inputState.lastError = msgOf(e);
+      event("input.error " + command + " " + inputState.lastError);
+    }
+  }
+
+  let pointerDown = null;
+
+  async function sendCampaign(which) {
+    if (channelState !== "bound") return;
+    const command = which === "hold" ? "campaign.hold" : "campaign.resume";
+    try {
+      const res = await sendCommand(command, "campaign", {}, 20000);
+      if (which === "hold") {
+        campaignState.holdStatus = res.status;
+        campaignState.holdError = res.error_code || null;
+      } else {
+        campaignState.resumeStatus = res.status;
+        campaignState.resumeError = res.error_code || null;
+      }
+      event("command.result " + command + " status=" + res.status + " error=" + (res.error_code || "none"));
+    } catch (e) {
+      if (which === "hold") {
+        campaignState.holdStatus = "timeout";
+        campaignState.holdError = msgOf(e);
+      } else {
+        campaignState.resumeStatus = "timeout";
+        campaignState.resumeError = msgOf(e);
+      }
+      fail(msgOf(e));
     }
   }
 
@@ -301,6 +779,9 @@
     offerHandled = false;
     offerWaiters = [];
     pendingResults = new Map();
+    resetVideo();
+    inputState = { lastCommand: null, lastStatus: null, lastError: null, lastAtMs: null, count: 0 };
+    campaignState = { holdStatus: null, holdError: null, resumeStatus: null, resumeError: null };
     setState("connecting");
     els.connectMsg.textContent = "connecting";
     if (!seed || !publicKey) {
@@ -418,6 +899,7 @@
         if (dc && dc.readyState === "open") dc.send(bytes);
       });
       framed.onJson = (text) => onControl(text);
+      framed.onStreamChunk = (id, payload) => onStreamChunk(id, payload);
       dc.onmessage = (m) => {
         const data = m.data instanceof ArrayBuffer ? new Uint8Array(m.data) : new Uint8Array(m.data.buffer);
         framed.onFrame(data);
@@ -461,6 +943,11 @@
   }
 
   function onChannelClosed() {
+    if (video.windowClosing) {
+      els.channelStatus.textContent = "channel: closed (" + video.windowClosing.reason + ")";
+      updateButtons();
+      return;
+    }
     if (channelState === "ended") return;
     channelState = "closed";
     els.channelStatus.textContent = "channel: closed";
@@ -502,6 +989,14 @@
       updateButtons();
       return;
     }
+    if (msg.type === "video.config") {
+      onVideoConfig(msg);
+      return;
+    }
+    if (msg.type === "window.closing") {
+      onWindowClosing(msg.reason || "window_closed");
+      return;
+    }
     if (msg.type === "command_result") {
       lastResult = msg;
       const waiter = pendingResults.get(msg.command_id);
@@ -513,7 +1008,7 @@
     }
   }
 
-  function sendCommand(command, family, params) {
+  function sendCommand(command, family, params, timeoutMs) {
     return C.makeEnvelope({
       seed,
       seatId: boundSeatId || seatIdText,
@@ -529,7 +1024,7 @@
         const timer = setTimeout(() => {
           pendingResults.delete(commandId);
           reject(new Error("timeout waiting for command_result " + command));
-        }, 10000);
+        }, timeoutMs || 10000);
         pendingResults.set(commandId, (result) => {
           clearTimeout(timer);
           resolve(result);
@@ -570,6 +1065,13 @@
     sendSignal({ type: "bye", room: currentRoom, reason: "controller_closed" });
     channelState = "ended";
     event("session.end controller_closed");
+    video.framesAtClose = video.framesDecoded;
+    video.bytesAtClose = video.bytesReceived;
+    streamFrames.clear();
+    stopDecoder();
+    video.notice = "Session ended. The stream stopped.";
+    if (els.mirrorNotice) els.mirrorNotice.textContent = video.notice;
+    updateVideoStats();
     closeTransport();
     els.channelStatus.textContent = "channel: ended";
     els.connectMsg.textContent = "session ended";
@@ -586,7 +1088,42 @@
   els.connectBtn.addEventListener("click", () => connect().catch((e) => fail(String(e))));
   els.stateBtn.addEventListener("click", () => readState());
   els.deniedBtn.addEventListener("click", () => runDenied());
+  els.campaignHoldBtn.addEventListener("click", () => sendCampaign("hold"));
+  els.campaignResumeBtn.addEventListener("click", () => sendCampaign("resume"));
   els.endSessionBtn.addEventListener("click", endSession);
+  els.mirrorCanvas.addEventListener("pointerdown", (ev) => {
+    if (channelState !== "bound") return;
+    pointerDown = { x: ev.clientX, y: ev.clientY, t: performance.now() };
+    try {
+      els.mirrorCanvas.setPointerCapture(ev.pointerId);
+    } catch {}
+    ev.preventDefault();
+  });
+  els.mirrorCanvas.addEventListener("pointermove", (ev) => {
+    if (pointerDown) ev.preventDefault();
+  });
+  els.mirrorCanvas.addEventListener("pointerup", (ev) => {
+    if (!pointerDown) return;
+    const p = pointerDown;
+    pointerDown = null;
+    const a = canvasToDevice(p.x, p.y);
+    const b = canvasToDevice(ev.clientX, ev.clientY);
+    if (!a || !b) {
+      event("input.outside");
+      return;
+    }
+    const dist = Math.hypot(ev.clientX - p.x, ev.clientY - p.y);
+    if (dist < 8) {
+      sendInput("input.tap", { x: a.x, y: a.y });
+    } else {
+      const dur = Math.max(50, Math.min(2000, Math.round(performance.now() - p.t)));
+      sendInput("input.swipe", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, duration_ms: dur });
+    }
+    ev.preventDefault();
+  });
+  els.mirrorCanvas.addEventListener("pointercancel", () => {
+    pointerDown = null;
+  });
 
   const params = new URLSearchParams(location.search);
   const preset = params.get("signal");
@@ -597,8 +1134,12 @@
     els.signalUrl.value = scheme + "://" + location.host + "/signal";
   }
   updateButtons();
+  clearCanvas();
+  els.mirrorNotice.textContent = video.notice;
+  updateVideoStats();
+  statsTimer = setInterval(statsTick, 500);
 
-  // Test hooks (D89): read-only view of non-secret state for Playwright assertions.
+  // Test hooks (D89/D96): read-only view of non-secret state for Playwright assertions.
   window.__ldahConsole = {
     getState() {
       return {
@@ -608,6 +1149,7 @@
         seatKey: publicKey ? C.seatKeyBase32(publicKey) : null,
         seatChecksum: seatDisplayText ? seatDisplayText.split("-")[1] : null,
         seatId: seatIdText || null,
+        seatFingerprint: seatFingerprintText || null,
         deviceId,
         campaignId,
         boundSeatId,
@@ -617,8 +1159,51 @@
           ? { command_id: lastResult.command_id, status: lastResult.status, error_code: lastResult.error_code || null }
           : null,
         lastError,
+        video: {
+          supported: video.supported,
+          configured: video.configured,
+          captureSource: video.captureSource,
+          codec: video.codec,
+          codecString: video.codecString,
+          width: video.width,
+          height: video.height,
+          deviceWidth: video.deviceWidth,
+          deviceHeight: video.deviceHeight,
+          osIndicator: video.osIndicator,
+          maxFps: video.maxFps,
+          maxBitrateBps: video.maxBitrateBps,
+          chunksReceived: video.chunksReceived,
+          bytesReceived: video.bytesReceived,
+          framesSubmitted: video.framesSubmitted,
+          framesDecoded: video.framesDecoded,
+          framesDroppedPage: video.framesDroppedPage,
+          framesAfterClose: video.framesAfterClose,
+          framesAtClose: video.framesAtClose,
+          bytesAtClose: video.bytesAtClose,
+          firstConfigAtMs: video.firstConfigAtMs,
+          firstFrameAtMs: video.firstFrameAtMs,
+          lastFrameAtMs: video.lastFrameAtMs,
+          lastConfigAtMs: video.lastConfigAtMs,
+          configChanges: video.configChanges,
+          decoderState: video.decoderState,
+          decoderQueueSize: video.decoderQueueSize,
+          canvasNonUniform: video.canvasNonUniform,
+          canvasRange: video.canvasRange,
+          canvasVariance: video.canvasVariance,
+          canvasChecked: video.canvasChecked,
+          windowClosing: video.windowClosing,
+          notice: video.notice,
+          error: video.error,
+          fps: video.fps,
+          avgBitrateBps: video.avgBitrateBps,
+        },
+        input: inputState,
+        campaign: campaignState,
         audit,
       };
+    },
+    deviceToCanvas(dx, dy) {
+      return deviceToCanvas(dx, dy);
     },
   };
 

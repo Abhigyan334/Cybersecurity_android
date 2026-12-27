@@ -84,6 +84,9 @@ class P2pSession(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val onSink: (dev.ldah.harness.transport.EnvelopeSink?) -> Unit = {},
     private val onIndicatorState: (String, String?) -> Unit = { _, _ -> },
+    private val onSessionBound: (dev.ldah.harness.transport.StreamSink?) -> Unit = {},
+    private val onSessionEnded: (String) -> Unit = {},
+    private val onVideoRestart: () -> Unit = {},
     private val log: (String) -> Unit = {},
 ) {
     private enum class State { WAITING, OFFERED, ACTIVE }
@@ -118,7 +121,26 @@ class P2pSession(
 
     /** Requests the loop to stop (used by an explicit disarm). The armed window is not closed here. */
     fun stop(reason: String) {
+        if (state == State.ACTIVE) sendWindowClosing("disarmed")
         stopped.set(true)
+    }
+
+    /** D97: pushes `window.closing` to the page so a window close reaches it without polling. */
+    private fun sendWindowClosing(reason: String) {
+        val ch = framed ?: return
+        runCatching {
+            ch.sendJson(
+                Rfc8785.canonicalize(
+                    JsonValue.Obj(
+                        linkedMapOf(
+                            "type" to JsonValue.Str("window.closing"),
+                            "reason" to JsonValue.Str(reason),
+                        ),
+                    ),
+                ),
+            )
+            log("LDAH_P2P_WINDOW_CLOSING_SENT reason=$reason")
+        }
     }
 
     /**
@@ -129,7 +151,12 @@ class P2pSession(
         try {
             while (!stopped.get() && !left) {
                 if (window.checkExpiry(sessionWasOpen = state == State.ACTIVE)) {
-                    if (state == State.ACTIVE) endSession("window_closed", peerInitiated = true, armAlreadyClosed = true)
+                    if (state == State.ACTIVE) {
+                        // D93/D97: window expiry mid-stream is a normal, visible stop: tell the
+                        // page with window.closing, then end the session (which stops the stream).
+                        sendWindowClosing("window_expired")
+                        endSession("window_closed", peerInitiated = true, armAlreadyClosed = true)
+                    }
                     onIndicatorState("DOWN", null)
                     left = true
                     break
@@ -380,6 +407,7 @@ class P2pSession(
         )
         log("LDAH_P2P_BINDING_SENT")
         onSink(ch)
+        runCatching { onSessionBound(ch) }
         opened.onClose { if (state == State.ACTIVE) onPeerClosed() }
     }
 
@@ -394,6 +422,11 @@ class P2pSession(
                 handler.handleCommand(ch, obj)
             }
             "binding" -> log("LDAH_P2P_CONTROL_BINDING_IGNORED")
+            "video.restart" -> {
+                // D98: no keyframe request path; the page asks for a stream restart after a decoder error.
+                log("LDAH_P2P_CONTROL_VIDEO_RESTART")
+                runCatching { onVideoRestart() }
+            }
             "command_result" -> log("LDAH_P2P_CONTROL_COMMAND_RESULT_UNEXPECTED")
             else -> log("LDAH_P2P_CONTROL_UNKNOWN")
         }
@@ -460,6 +493,9 @@ class P2pSession(
         framed = null
         val p = port
         port = null
+        // D93: stop the stream before the channel closes (audit row, capture source killed).
+        runCatching { onSessionBound(null) }
+        runCatching { onSessionEnded(reason) }
         runCatching { onSink(null) }
         runCatching { p?.close() }
         handler.endActiveSessionsLocally(reason)

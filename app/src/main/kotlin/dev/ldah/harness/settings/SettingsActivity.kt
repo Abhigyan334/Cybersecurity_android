@@ -290,7 +290,8 @@ class SettingsActivity : Activity() {
         )
         val pending = enrollment.loadPending()
         pendingView.text = if (pending == null) "PENDING=none" else
-            "PENDING=${pending.action} seat=${pending.seatId} approvals=${pending.approvers.size}/2 id=${pending.approvalId}"
+            "PENDING=${pending.action} seat=${pending.seatId} fp=${pending.keyFingerprint ?: ""} " +
+                "checksum=${pending.keyChecksum ?: ""} approvals=${pending.approvers.size}/2 id=${pending.approvalId}"
     }
 
     private fun androidxAudit(): RelayAudit {
@@ -356,7 +357,8 @@ class SettingsActivity : Activity() {
             runOnUiThread {
                 seatResult.text = when (outcome) {
                     is SeatEnrollment.RequestResult.Pending ->
-                        "RESULT=approval_requested id=${outcome.pending.approvalId} seat=${outcome.pending.seatId} checksum=${outcome.pending.keyChecksum}"
+                        "RESULT=approval_requested id=${outcome.pending.approvalId} seat=${outcome.pending.seatId} " +
+                            "checksum=${outcome.pending.keyChecksum} fp=${outcome.pending.keyFingerprint ?: ""}"
                     is SeatEnrollment.RequestResult.Rejected ->
                         "RESULT=refused:${outcome.code} ${outcome.message}"
                     null -> "RESULT=refused:request_failed"

@@ -34,6 +34,20 @@ interface MessagePort {
     fun onOpen(handler: () -> Unit)
     fun onClose(handler: (reason: String) -> Unit)
     fun close()
+
+    /** D94: bytes buffered inside the transport (data channel buffered amount), 0 when unknown. */
+    fun bufferedAmount(): Long = 0L
+}
+
+/**
+ * D91 (Slice 19): sink for our own video stream format over the P2P data channel: JSON
+ * control text (`video.config`, `window.closing`) and `0x02` stream chunks tagged with a
+ * substream id (1 = video). [bufferedAmount] drives D94 backpressure.
+ */
+interface StreamSink {
+    fun sendJson(text: String)
+    fun sendStreamChunk(substreamId: Int, payload: ByteArray)
+    fun bufferedAmount(): Long
 }
 
 /** D74: sink for JSON control text and (later slices) binary stream bytes over a transport. */
