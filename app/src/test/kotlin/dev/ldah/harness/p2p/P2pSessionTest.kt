@@ -456,6 +456,10 @@ class P2pSessionTest {
         assertEquals(DEVICE_ID, str(binding, "device_id"))
         assertEquals(CAMPAIGN_ID, str(binding, "campaign_id"))
         assertEquals(SEAT_ID, str(binding, "seat_id"))
+        // D99: binding carries the remaining armed-window time for the page countdown.
+        val remaining = (binding.fields["window_remaining_ms"] as? JsonValue.Num)?.value ?: -1.0
+        assertTrue("window_remaining_ms must be positive inside an open window: $remaining", remaining > 0.0)
+        assertTrue("window_remaining_ms must not exceed the 5-minute cap: $remaining", remaining <= 300_000.0)
         return offer to b64(offerNonce)
     }
 

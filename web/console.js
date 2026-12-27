@@ -12,6 +12,7 @@
     "seatGenerateBtn", "seatExportBtn", "seatHideExportBtn", "seatImportBtn", "seatImportIn",
     "connectBtn", "stateBtn", "deniedBtn", "campaignHoldBtn", "campaignResumeBtn", "endSessionBtn",
     "mirrorCanvas", "mirrorNotice", "videoStats", "mirrorWrap",
+    "diagConn", "diagPath", "diagPair", "diagBytes", "diagRtt", "diagArm",
   ];
   for (const id of ids) els[id] = document.getElementById(id);
 
@@ -56,8 +57,28 @@
   let statsTimer = null;
   let statsLastBytes = 0;
   let statsLastAt = 0;
-  let inputState = { lastCommand: null, lastStatus: null, lastError: null, lastAtMs: null, count: 0 };
+  let inputState = { lastCommand: null, lastStatus: null, lastError: null, lastAtMs: null, lastRoundTripMs: null, count: 0 };
   let campaignState = { holdStatus: null, holdError: null, resumeStatus: null, resumeError: null };
+
+  // D99 (Slice 20): live connection diagnostics for a human operator.
+  let diag = newDiagState();
+  let armDeadlinePerf = null;
+  let diagBusy = false;
+
+  function newDiagState() {
+    return {
+      connState: "not connected",
+      pairType: "unknown",
+      localType: null,
+      remoteType: null,
+      path: "unknown",
+      bytesSent: 0,
+      bytesReceived: 0,
+      rttMs: null,
+      statsReads: 0,
+      updatedAtMs: null,
+    };
+  }
 
   function newVideoState() {
     const supported = typeof window.VideoDecoder === "function" && typeof window.EncodedVideoChunk === "function";
@@ -630,6 +651,7 @@
 
   function onWindowClosing(reason) {
     if (video.windowClosing) return;
+    armDeadlinePerf = 0;
     const rel = Math.round(performance.now() - connectStartedAt);
     video.windowClosing = { reason, atMs: rel, atEpochMs: Date.now(), perfMs: performance.now() };
     video.framesAtClose = video.framesDecoded;
@@ -646,7 +668,102 @@
     els.channelStatus.textContent = "channel: closed (" + reason + ")";
     setState(channelState);
     updateVideoStats();
+    renderDiagnostics();
     event("window.closing reason=" + reason + " ms=" + rel);
+  }
+
+  // ---------------------------------------------------------------- diagnostics (D99)
+
+  function diagConnState() {
+    if (pageState === "connecting") return "connecting";
+    if (channelState === "bound") return "bound";
+    if (channelState === "open") return "open, not bound";
+    if (channelState === "ended") return "ended";
+    if (channelState === "window_expired") return "window expired";
+    if (channelState === "window_closed") return "window closed";
+    return "not connected";
+  }
+
+  function armSecondsLeftNow() {
+    if (armDeadlinePerf === null) return null;
+    return Math.max(0, Math.ceil((armDeadlinePerf - performance.now()) / 1000));
+  }
+
+  function renderDiagnostics() {
+    diag.connState = diagConnState();
+    const armLeft = armSecondsLeftNow();
+    if (els.diagConn) els.diagConn.textContent = diag.connState;
+    if (els.diagPath) els.diagPath.textContent = diag.path === "unknown" ? "no path yet" : diag.path;
+    if (els.diagPair) {
+      els.diagPair.textContent =
+        diag.pairType === "unknown"
+          ? "none"
+          : diag.pairType + " (local " + (diag.localType || "?") + ", remote " + (diag.remoteType || "?") + ")";
+    }
+    if (els.diagBytes) els.diagBytes.textContent = diag.bytesSent + " / " + diag.bytesReceived;
+    if (els.diagRtt) els.diagRtt.textContent = diag.rttMs === null ? "n/a" : diag.rttMs + " ms";
+    if (els.diagArm) els.diagArm.textContent = armLeft === null ? "no window" : armLeft + " s";
+  }
+
+  async function refreshDiagnostics() {
+    if (!pc || diagBusy) return;
+    diagBusy = true;
+    try {
+      const stats = await pc.getStats();
+      if (!stats || typeof stats.forEach !== "function") return;
+      let transport = null;
+      let pair = null;
+      stats.forEach((s) => {
+        if (s.type === "transport") transport = s;
+      });
+      const get = (id) => (typeof stats.get === "function" ? stats.get(id) : null);
+      if (transport && transport.selectedCandidatePairId) pair = get(transport.selectedCandidatePairId) || null;
+      if (!pair) {
+        stats.forEach((s) => {
+          if (pair || s.type !== "candidate-pair") return;
+          if ((s.nominated === true || s.selected === true) && (s.state === "succeeded" || !s.state)) pair = s;
+        });
+      }
+      if (!pair) {
+        stats.forEach((s) => {
+          if (pair || s.type !== "candidate-pair") return;
+          if (s.state === "succeeded") pair = s;
+        });
+      }
+      if (!pair) return;
+      const local = pair.localCandidateId ? get(pair.localCandidateId) : null;
+      const remote = pair.remoteCandidateId ? get(pair.remoteCandidateId) : null;
+      const localType = local && local.candidateType ? local.candidateType : null;
+      const remoteType = remote && remote.candidateType ? remote.candidateType : null;
+      const types = [localType, remoteType].filter(Boolean);
+      let pairType = "unknown";
+      if (types.length) {
+        if (types.includes("relay")) pairType = "relay";
+        else if (types.includes("srflx")) pairType = "srflx";
+        else if (types.includes("prflx")) pairType = "prflx";
+        else if (types.every((t) => t === "host")) pairType = "host";
+      }
+      diag.pairType = pairType;
+      diag.localType = localType;
+      diag.remoteType = remoteType;
+      diag.path = pairType === "relay" ? "RELAYED" : pairType === "unknown" ? "unknown" : "DIRECT";
+      if (typeof pair.bytesSent === "number") diag.bytesSent = pair.bytesSent;
+      if (typeof pair.bytesReceived === "number") diag.bytesReceived = pair.bytesReceived;
+      if (typeof pair.currentRoundTripTime === "number" && isFinite(pair.currentRoundTripTime)) {
+        diag.rttMs = Math.round(pair.currentRoundTripTime * 1000);
+      }
+      diag.statsReads += 1;
+      diag.updatedAtMs = Math.round(performance.now() - connectStartedAt);
+    } catch {
+      // stats are best effort; keep the last values
+    } finally {
+      diagBusy = false;
+    }
+  }
+
+  function diagTick() {
+    renderDiagnostics();
+    refreshDiagnostics();
   }
 
   function canvasToDevice(clientX, clientY) {
@@ -682,16 +799,19 @@
   async function sendInput(command, params) {
     if (channelState !== "bound") return;
     inputState.lastCommand = command;
+    const inputStartedAt = performance.now();
     try {
       const res = await sendCommand(command, "input_automation", params, 20000);
       inputState.lastStatus = res.status;
       inputState.lastError = res.error_code || null;
       inputState.lastAtMs = Math.round(performance.now() - connectStartedAt);
+      inputState.lastRoundTripMs = Math.round(performance.now() - inputStartedAt);
       inputState.count += 1;
-      event("input.sent " + command + " status=" + res.status + " error=" + (res.error_code || "none"));
+      event("input.sent " + command + " status=" + res.status + " error=" + (res.error_code || "none") + " rtt_ms=" + inputState.lastRoundTripMs);
     } catch (e) {
       inputState.lastStatus = "timeout";
       inputState.lastError = msgOf(e);
+      inputState.lastRoundTripMs = Math.round(performance.now() - inputStartedAt);
       event("input.error " + command + " " + inputState.lastError);
     }
   }
@@ -788,7 +908,10 @@
     offerWaiters = [];
     pendingResults = new Map();
     resetVideo();
-    inputState = { lastCommand: null, lastStatus: null, lastError: null, lastAtMs: null, count: 0 };
+    inputState = { lastCommand: null, lastStatus: null, lastError: null, lastAtMs: null, lastRoundTripMs: null, count: 0 };
+    diag = newDiagState();
+    armDeadlinePerf = null;
+    renderDiagnostics();
     campaignState = { holdStatus: null, holdError: null, resumeStatus: null, resumeError: null };
     setState("connecting");
     els.connectMsg.textContent = "connecting";
@@ -947,6 +1070,7 @@
     channelState = "open";
     els.channelStatus.textContent = "channel: open, waiting for harness binding";
     event("channel.open label=ldah/ctrl");
+    renderDiagnostics();
     updateButtons();
   }
 
@@ -961,6 +1085,7 @@
     els.channelStatus.textContent = "channel: closed";
     event("channel.closed");
     setState("ended");
+    renderDiagnostics();
     updateButtons();
   }
 
@@ -994,6 +1119,15 @@
       els.connectMsg.textContent = "connected";
       setState("bound");
       event("binding.verified ms=" + boundMs);
+      // D99: the harness sends the remaining armed-window time; the page counts down locally.
+      const remaining = Number(msg.window_remaining_ms);
+      if (isFinite(remaining) && remaining > 0) {
+        armDeadlinePerf = performance.now() + remaining;
+        event("window.arm remaining_ms=" + Math.round(remaining));
+      } else {
+        armDeadlinePerf = null;
+      }
+      renderDiagnostics();
       updateButtons();
       return;
     }
@@ -1072,7 +1206,9 @@
     if (!ws && !dc) return;
     sendSignal({ type: "bye", room: currentRoom, reason: "controller_closed" });
     channelState = "ended";
+    armDeadlinePerf = 0;
     event("session.end controller_closed");
+    renderDiagnostics();
     video.framesAtClose = video.framesDecoded;
     video.bytesAtClose = video.bytesReceived;
     streamFrames.clear();
@@ -1145,7 +1281,9 @@
   clearCanvas();
   els.mirrorNotice.textContent = video.notice;
   updateVideoStats();
+  renderDiagnostics();
   statsTimer = setInterval(statsTick, 500);
+  setInterval(diagTick, 500);
 
   // Test hooks (D89/D96): read-only view of non-secret state for Playwright assertions.
   window.__ldahConsole = {
@@ -1204,6 +1342,19 @@
           error: video.error,
           fps: video.fps,
           avgBitrateBps: video.avgBitrateBps,
+        },
+        diagnostics: {
+          connState: diagConnState(),
+          pairType: diag.pairType,
+          localType: diag.localType,
+          remoteType: diag.remoteType,
+          path: diag.path,
+          bytesSent: diag.bytesSent,
+          bytesReceived: diag.bytesReceived,
+          rttMs: diag.rttMs,
+          armSecondsLeft: armSecondsLeftNow(),
+          statsReads: diag.statsReads,
+          updatedAtMs: diag.updatedAtMs,
         },
         input: inputState,
         campaign: campaignState,

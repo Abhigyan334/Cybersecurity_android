@@ -178,6 +178,12 @@ fi
 echo "primary emulator serial: $PRIMARY"
 ADB="adb -s $PRIMARY"
 
+# D102 (Slice 20): dismiss a system "isn't responding" dialog before UI steps (same ANR
+# retry the p2p driver has). Best effort: never fails the run.
+dismiss_anr() {
+  python3 .github/scripts/anr_dismiss.py "$PRIMARY" 2>/dev/null | grep -q dismissed && echo "dismissed a system ANR dialog" || true
+}
+
 say "relay: build check and self-signed certificate for this run (D55 B)"
 if [ ! -f relay/dist/main.js ]; then
   echo "relay/dist/main.js is missing; the workflow builds the relay before the emulator step"
@@ -460,6 +466,7 @@ echo "harness accessibility logcat: $($ADB logcat -d -s LdahAccessibility:I 2>/d
 # The target is the debug activity button LDAH_TAP_TARGET with the counter label TAPS=<n>;
 # the harness stays in the foreground, so the relay channel is never backgrounded.
 sleep 1
+dismiss_anr
 $ADB shell uiautomator dump /sdcard/ldah-ui-before.xml >/dev/null 2>&1 || true
 $ADB shell cat /sdcard/ldah-ui-before.xml > artifacts/input-before.xml 2>/dev/null || true
 TARGET="$(python3 tools/relay/ui.py pick artifacts/input-before.xml LDAH_TAP_TARGET 2>/dev/null || true)"
@@ -671,6 +678,7 @@ if [ -n "$CTL_TUNNEL_PORT" ] && [ -f "$WSSW_DIR/dist/index.js" ]; then
   done
   echo "relay tunnel opened for the controller stream: $(grep '^RELAY_TUNNEL_OPENED ' "$RELAY_STDOUT" | tail -1)"
   sleep 1
+  dismiss_anr
   $ADB shell uiautomator dump /sdcard/ldah-ctl-before.xml >/dev/null 2>&1 || true
   $ADB shell cat /sdcard/ldah-ctl-before.xml > artifacts/controller-before.xml 2>/dev/null || true
   CTL_TARGET="$(python3 tools/relay/ui.py pick artifacts/controller-before.xml LDAH_TAP_TARGET 2>/dev/null || true)"

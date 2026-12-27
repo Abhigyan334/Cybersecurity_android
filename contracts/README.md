@@ -4,7 +4,7 @@ Shared schemas for the harness (`app/`), the operator app (`controller/`), and t
 
 Slice 1a revises the two schemas from slice 1. Draft 3 adds the C1-C7 and R1-R3 items from attachment01 and attachment02. Draft 4 adds D21-D29 from attachment 03. Draft 4 (baseline tag `v0.4-contracts`) adds D28-D33 from attachment04. D34-D37 (attachment05) are build fixes for the `app/` skeleton. D39-D41 (attachment06) move the Gradle build to the repo root, add dependency verification, and add the slice 4 audit ledger (pure Kotlin in `app/`). D49/D50 (attachment09, attachment10) add the `onboarding_step` audit event type, `step` and `step_name` fields, `asset_tag` in the enrollment record, and the `audit_chain_broken` event type; draft 5 is tagged `v0.5-contracts`. D52 (attachment10, slice 7) adds the guardrail core in `app/`: enrollment, persistent ledger verify, scope gate and dispatcher stub. D53/D54/D55 (attachment11, slice 8) add the `command-envelope`, `seat` and `approval` schemas, the audit event type `command_rejected`, and `relay/` (Node + TypeScript relay, signed harness channel, ADB tunnel); draft 6 is tagged `v0.6-contracts`. D56 (attachment12A, review notes on slice 8) tightens `Ed25519Pure` (torsion/identity key rejection, `S < L`, constant-time final compare, negative tests), adds WebSocket client tests (fragmentation, interleaved ping, close handshake, 70 KB binary), refuses a second concurrent tunnel with a relay log row, and records the relay-authority gap. D57 (attachment12B, slice 9) runs ws-scrcpy-web behind the relay tunnel with the LDAH reduced profile (mirror-only, no ADB shell, no file manager, no mDNS scan, login on, HTTPS, `frame-ancestors`, one operator session per device, loopback bind; D33 fallback patch under `tools/ws-scrcpy-web/`). D58 (attachment13, review follow-up on slice 9) emits `scrcpy_server_started` / `scrcpy_server_stopped` from harness polling while a tunnel is open, keeps the `frame-ancestors` placeholder for slice 11 and records the four slice 9 CI findings. D59 (attachment13, slice 10) adds the relay operator command API (`POST /v1/devices/{device_id}/commands`), the harness command path (`CommandDispatcher` -> scope gate -> input executor), the input family (`input.tap`, `input.swipe`, `input.key`) and the audit event types `command_received` and `command_finished`; draft 7 is tagged `v0.7-contracts`. `relay/` exists now; no `controller/` code exists yet. D60/D61 (attachment14, slice 11) add the relay web controller page (`relay/web/`), stream sessions (`session_started`/`session_ended`), ws-scrcpy-web behind the tunnel and the harness launcher; draft 8 is tagged `v0.8-contracts`. D62/D63 (attachment15, slice 12) add the controller Tools panel (state, apps, app/perm actions), the disconnect-session flow and the D63 tool commands; draft 9 is tagged `v0.9-contracts`. D66 (attachment16, slice 13) adds the seat registry and the two-approver destructive-action flow (`seat.schema.json` draft 10, `audit.schema.json` draft 10); tag `v0.10-contracts`. D67/D68 (attachment17, slice 14) gate `--test-hooks` behind an explicit off-by-default flag (D67), add the campaign state machine (`hold_campaign`/`resume_campaign`/`campaign_ended`), the D13 release-code flow (two approvals -> 6-digit one-time code -> typed on the harness Settings screen -> release effect set) and the CI acceptance for both (D68); `audit.schema.json` draft 11 adds the D68 row rules (no new event types) and is tagged `v0.11-contracts`. D69 (review notes on slice 14) makes the CI run the `campaign.ends_at` automatic path for real (second relay run with `--campaign-ends-at` in the past) and adds "0 numeric release codes across artifacts" to acceptance. D70 (attachment18, slice 15) adds APK install/update over the relay (upload, one-time HTTPS download, signed `app.install` with url/sha256/size, harness hash/package check, `pm install -r` via the UID-2000 shell, self-update recovery) and the offline command queue with replay and TTL expiry; `audit.schema.json` draft 12 adds the D70 row rules (no new harness event types) and is tagged `v0.12-contracts`.
 
-Terms (D26): "console" is retired D71 (attachment19, slice 16) adds the persistence and guards layer: privileges through the UID-2000 shell (device admin, WRITE_SECURE_SETTINGS), the relay channel from a specialUse keep-alive foreground service (deviceidle whitelist, standby bucket, watchdog, `keepalive_activated`), accessibility self-heal (`self_heal_activated`), the D22 uninstall-dialog and device-admin guards with a configurable block budget (`block_budget_armed` / `uninstall_prompt_blocked` / `block_budget_expired` / `block_budget_exhausted` / `device_admin_back_intercepted`), `app.display_mode` (`launcher_visibility_changed`) and the D8 destructive `persistence.disarm` (`disarm_persistence`); the scope gate allows the `persistence` family on enrolled lab devices; `audit.schema.json` draft 13 adds the D71 row rules (no new event types) and is tagged `v0.13-contracts`.. attachment20 (D72, D74-D82, slice 17) adds a second transport behind one interface: every audit row and command envelope now carries `transport: "relay" | "p2p"` (required), event types `p2p_arm_opened`, `p2p_arm_closed`, `p2p_handshake_rejected` and `p2p_session_established` are added, relay behaviour is unchanged and P2P is off by default; `audit.schema.json` and `command-envelope.schema.json` draft 14 are tagged `v0.14-contracts`. Controller = operator app. Relay = server. This rename applies to all text. JSON field names and enum values from draft 3 are unchanged.
+Terms (D26): "console" is retired D71 (attachment19, slice 16) adds the persistence and guards layer: privileges through the UID-2000 shell (device admin, WRITE_SECURE_SETTINGS), the relay channel from a specialUse keep-alive foreground service (deviceidle whitelist, standby bucket, watchdog, `keepalive_activated`), accessibility self-heal (`self_heal_activated`), the D22 uninstall-dialog and device-admin guards with a configurable block budget (`block_budget_armed` / `uninstall_prompt_blocked` / `block_budget_expired` / `block_budget_exhausted` / `device_admin_back_intercepted`), `app.display_mode` (`launcher_visibility_changed`) and the D8 destructive `persistence.disarm` (`disarm_persistence`); the scope gate allows the `persistence` family on enrolled lab devices; `audit.schema.json` draft 13 adds the D71 row rules (no new event types) and is tagged `v0.13-contracts`.. attachment20 (D72, D74-D82, slice 17) adds a second transport behind one interface: every audit row and command envelope now carries `transport: "relay" | "p2p"` (required), event types `p2p_arm_opened`, `p2p_arm_closed`, `p2p_handshake_rejected` and `p2p_session_established` are added, relay behaviour is unchanged and P2P is off by default; `audit.schema.json` and `command-envelope.schema.json` draft 14 are tagged `v0.14-contracts`. Slice 19 (attachment22, D91-D98) adds P2P screen mirroring and input over the data channel: pinned scrcpy-server v5.2 as `VideoSource`, framing v0.16 substream 1, WebCodecs canvas, input mapping, `video.config` reconfiguration, `window.closing` push, seat fingerprint on both, campaign hold/resume over P2P, tagged `v0.16-contracts`. Slice 20 (attachment23, D99-D103) adds the live connection diagnostics panel, the single compile-time capture selection, the v1.0 documents (`THREAT_MODEL.md`, `RUNBOOK.md`, `ROADMAP.md`, `KNOWN_LIMITS.md` final read), the blocking `v1-gate` job plus relay ANR retry, and a D1..D103 compliance table; tagged `v1.0-contracts` (contracts) and `v1.0.0` (repo). Controller = operator app. Relay = server. This rename applies to all text. JSON field names and enum values from draft 3 are unchanged.
 
 ## Scope
 
@@ -1126,6 +1126,247 @@ draft 14 add the `transport` field and four event types, and are tagged `v0.14-c
   `app_process`, 37 ledger rows chain OK (`video_stream_stopped` reasons `session_ended`,
   `window_expired`), 0 arm codes leaked, budget 29.5 MB/hour and 678.0 hours in 20 GB at
   the observed rate.
+
+## Slice 20 (D99-D103): hardening, closeout, v1.0.0 — contract tag `v1.0-contracts`, repo tag `v1.0.0`
+
+### D99 connection diagnostics and real-network rehearsal
+
+- The static console page has a fourth panel, **Connection diagnostics**, live from the
+  browser's own `pc.getStats()`: connection state (`connecting` / `bound` / `open, not
+  bound` / `ended` / `window expired` / `window closed` / `not connected`), selected
+  candidate pair type (`host` / `srflx` / `prflx` / `relay`, with local and remote
+  candidate types), a clear path word **DIRECT** or **RELAYED** (`RELAYED` only when a
+  candidate type is `relay`, otherwise `DIRECT` for host/srflx/prflx), bytes sent and
+  received on the selected pair, round-trip figure from the pair's
+  `currentRoundTripTime`, and seconds left in the armed window.
+- The binding frame carries `window_remaining_ms` (remaining armed-window time at bind,
+  relative so the page needs no clock sync; `P2pSessionTest` asserts it is positive and
+  within the 5-minute cap). The page computes the countdown locally; `window.closing` and
+  session end show `0 s`.
+- `RUNBOOK.md` section 10 is the numbered real-network rehearsal: lab phone on mobile
+  data, operator phone on Wi-Fi, console page served over HTTPS, a real `wss://`
+  signalling URL, what to record for each outcome, and what to report back if it fails.
+  It requires no terminal. CI (`p2p-control`) asserts the diagnostics panel in the headless
+  Chromium run (pair type, DIRECT/RELAYED, bytes, RTT, arm window left > 0, DOM matches
+  state, `0 s` after window expiry) and records the numbers.
+
+### D100 dormant capture source
+
+- `capture/CaptureSelection.kt`: selection is one compile-time constant,
+  `CaptureSelection.SELECTED = "scrcpy"`; `P2pTransport` builds the source only through
+  `CaptureSelection.create`. There is no UI, no setting and no config key that can choose
+  `MediaProjectionVideoSource` in a release build (it stays in the tree and compiles).
+- Unit test `CaptureSelectionTest`: default selection is `scrcpy`; MediaProjection is not
+  the default; a developer-options debug config naming `capture_source` /
+  `video_source = media_projection` still leaves the selection at `scrcpy`; no
+  `P2pConfig` / `P2pConfigStore` field names a capture source.
+- `KNOWN_LIMITS.md` states: dormant, compiles, never exercised on a device, consent flow
+  not wired.
+
+### D101 documents
+
+- `THREAT_MODEL.md` (adversary set: hostile signalling service, hostile TURN operator,
+  passive network observer, stolen seat key in browser storage, stolen lab phone, ledger
+  tampering, arms the harness does not have), `RUNBOOK.md` (enroll a seat, arm a window,
+  connect, end a session, window expiry, revoke a seat, rotate a seat key, recover from a
+  stuck capture process, verify the ledger by hand, real-network rehearsal),
+  `KNOWN_LIMITS.md` (final read: numbers from Slices 17-19, TURN budget math observed vs
+  ceiling, dormant source, untested paths), `ROADMAP.md` (v1.1 queue in order, and
+  "cloud sync" = the console pulls state and ledger during a session, no background sync).
+
+### D102 one gate job and relay ANR retry
+
+- `v1-gate` job in `.github/workflows/app-build.yml`: blocking (no `continue-on-error`),
+  needs `p2p-control`, downloads its artifacts and runs `.github/scripts/v1_gate.py`,
+  which reads the single lifecycle run and prints ONE line:
+  `RESULT: V1.0 GATE enroll=ok ... arm=ok ... bind_ms=... first_frame_ms=...
+  frames_10s=... tap_round_trip_ms=... end=ok ledger_chain_ok=1 leftover_processes=0 ...`.
+  Exit 0 only when every element holds.
+- Relay ANR retry: `.github/scripts/anr_dismiss.py` dismisses a system "isn't responding"
+  dialog (tap Wait). `emulator-all.sh` gives the ANR-prone scripts one retry after a
+  dismissal; `emulator-onboarding.sh` dismisses during its logcat poll; `emulator-relay.sh`
+  dismisses before its UI steps. The informational job (`emulator-smoke`) keeps
+  `continue-on-error: true` and its display name says a red run does not block a release;
+  it is the only job marked `continue-on-error`. `p2p-control` stays blocking.
+
+### D103 release
+
+- Compliance table below lists D1..D103 with status and evidence, plus the explicit
+  done-but-not-exercised list. Tags: `v1.0-contracts` (contracts) and `v1.0.0` (repo),
+  both on the CI-green commit.
+
+### v1.0.0 release note
+
+**In:** harness with onboarding, enrollment, P2P transport over WebRTC data channels
+(one transport interface shared with the relay path), bounded armed windows (max 5
+minutes, end with the session), single-use 60-bit arm codes, local seat enrollment and
+removal with two distinct approver ids, scrcpy-server v5.2 video over the data channel
+(framing v0.16 substream 1, WebCodecs mirror canvas, input tap/swipe/key/text), campaign
+hold/resume over P2P, on-device audit ledger with SHA-256 hash chain, static console page
+with seat key, connect, live mirror, input, audit tail and the new connection diagnostics
+panel (CSP `default-src 'self'`), relay path and ws-scrcpy-web reduced profile unchanged,
+blocking v1.0 gate and informational relay regression in CI.
+
+**Deliberately not in:** audio, clipboard streaming, pinch / multi-pointer gestures, long
+press, multi-device / device list, doorbell / remote arming, media browser, background
+cloud sync (there is no server; "cloud sync" means the console pulls state and ledger
+during a session), per-ABI split APK, WASM decoder fallback, production signalling
+service, TURN/STUN configuration, MediaProjection fallback (dormant).
+
+**Verified in CI** (API 35 emulator + desktop Chromium headless + Node peer): seat key
+generation in IndexedDB, enrollment with two approvers and fingerprint match, arm, bind,
+first decoded frame, 10 s video sample, canvas pixels non-uniform, input tap round trip
+through the device accessibility tree, campaign hold/resume over P2P, end session with no
+frames after, window expiry mid-stream (`window.closing` push, page says expired and
+re-arm), diagnostics panel values, ledger hash chain and P2P checks, no leftover scrcpy
+`app_process`, arm code redaction, relay regression stages (informational job).
+
+**Verified by a human:** none recorded yet. The Chrome-for-Android checklist
+(`KNOWN_LIMITS.md` section 6) and the real-network rehearsal (`RUNBOOK.md` section 10) are
+written for a human; a real mobile-data/Wi-Fi session, real `wss://` signalling, and
+Chrome for Android have not been tried.
+
+**Not verified at all:** real network / NAT / mobile data / TURN-relayed path, Chrome for
+Android, MediaProjection fallback (dormant, consent flow not wired), production
+signalling service, audio / clipboard / pinch / long press (not built), per-ABI split APK
+(measured only), and behaviour after phone reboot beyond app-private file persistence.
+
+### Final compliance read: D1..D103
+
+Status values: **Done** (implemented and exercised where CI or unit tests can), **Done
+(not exercised)** (implemented, compiles or schema-only; see list below), **Contract**
+(contract or schema rule kept; not all of it built), **Recorded** (decision recorded in
+its attachment; no standalone repo change), **Superseded** (replaced by a later decision).
+
+| Decision | Subject | Status | Evidence |
+| --- | --- | --- | --- |
+| D1 | Early brief decision (attachment01; no standalone repo line) | Recorded | `contracts/README.md` Scope; attachment01 |
+| D2 | Session indicator at the initiator; `os_indicator` for fallback | Done | Scope; overlay indicator; `KNOWN_LIMITS.md` §6 |
+| D3 | Early brief decision (attachment01; no standalone repo line) | Recorded | attachment01 |
+| D4 | Every observing operation is a session | Done | Scope; P2P window/session rows |
+| D5 | Early brief decision (attachment01; no standalone repo line) | Recorded | attachment01 |
+| D6 | `fixture_fidelity` default watermarked; fixture session types | Contract | `schemas/session.schema.json` |
+| D7 | Launch-fired fixtures are sessions | Contract | `schemas/session.schema.json` |
+| D8 | Destructive actions need two approvals | Done | D66 approval flow; `emulator-relay.sh` |
+| D9 | Early brief decision (no standalone repo line) | Recorded | attachment01 |
+| D10 | Media write/delete retired in v1 (see D17) | Superseded | Open points (D17) |
+| D11 | `operator_seats` separate registry; seat is not a target | Done | Seat store; D87 |
+| D12 | MediaProjection fallback only per `fallback_mode`, `os_indicator: true` | Done (not exercised) | Scope; `MediaProjectionVideoSource` dormant (D100) |
+| D13 | Release: two approvals -> 6-digit one-time code on harness | Done | D68; `emulator-relay.sh` |
+| D14 | Early brief decision (no standalone repo line) | Recorded | attachment01 |
+| D15 | Input via Accessibility node action or UID-2000 `input tap` | Done | `InputExecutor`; relay CI; P2P input CI |
+| D16 | `indicator_location` single-valued; status labels are not indicators | Done | Scope; P2P indicator |
+| D17 | Retire media write/delete in v1 | Done | Open points (D17) |
+| D18 | Every session and audit row carries `campaign_id` | Done | `audit.schema.json`; ledger CI checks |
+| D19 | `fixture_fidelity` valid only for fixture types | Contract | `schemas/session.schema.json` |
+| D20 | Contract baseline (see D20b-D20d) | Done | `contracts/README.md` |
+| D20b | Relay signs envelopes; harness verifies pinned relay key | Done | Signing section; `EnvelopeCommands` |
+| D20c | Append-only audit ledger with SHA-256 hash chain | Done | Hash chain section; `verify_ledger.py` CI |
+| D20d | Ingest validation; `validation_rejected` | Done | Ingest validation section; relay |
+| D21 | One ADB entry (harness); ws-scrcpy-web reduced profile | Done | Platform decisions; Slice 9 patch |
+| D22 | Block rules (§0 addition verbatim) | Done | §0 addition; D71 guards |
+| D23 | Credential hygiene; Keystore-sealed container; backup rules | Done | Platform decisions; manifest tests |
+| D24 | No persistent open ADB port (session/window only) | Done | §12 addition; D32 pin/unpin |
+| D25 | UID-2000 helper: binder-only, audited, idle exit | Contract | Helper auditing section |
+| D26 | Terms: "console" retired; controller = operator app | Done | Terms; `web/` |
+| D27 | ws-scrcpy-web deployment HTTPS/CSP/login | Done | Slice 9; `emulator-relay.sh` |
+| D28 | `options_hash` rule | Done | `options_hash` section; D55 hash vector |
+| D29 | Block audit rows | Done | §0 addition; D71 ledger checks |
+| D30 | `options_hash` events + helper auditing details | Done | `options_hash`; Helper auditing |
+| D31 | Credential rows carry `credential_id` only | Contract | Credential audit fields |
+| D32 | Lab network allow-list; 5555 pinned only on allow-listed SSID | Done | Lab network allow-list; D71 |
+| D33 | Phase 0 checks (PHASE0-01..04) | Done | Phase 0 checks; `tools/ws-scrcpy-web/` |
+| D34 | Foreground service types (`specialUse`, `mediaProjection`) | Done | Platform decisions; manifest tests |
+| D35 | Toolchain pin (AGP 9.5.0, Gradle 9.6.0, JDK 17, SDK 37) | Done | Platform decisions; CI `build` job |
+| D36 | `minSdk` 24; Conscrypt Android artifact | Done | Platform decisions; `app/build.gradle.kts` |
+| D37 | Manifest hygiene (no `QUERY_ALL_PACKAGES`, backup excludes) | Done | Platform decisions; `ManifestAssertionsTest` |
+| D38 | Early decision (attachment06; no standalone repo line) | Recorded | attachment06 |
+| D39 | Root Gradle build (`settings.gradle.kts` at root) | Done | Root Gradle build; CI |
+| D40 | Early decision (attachment06; no standalone repo line) | Recorded | attachment06 |
+| D41 | Dependency verification on (pins in D41b) | Done | Dependency verification |
+| D41b | SHA-256 pins in `gradle/verification-metadata.xml` | Done | Dependency verification; Slice 19 pins |
+| D42 | Test ladder rungs 1a/1b/1c/2 | Done | Test ladder; CI jobs |
+| D43 | Third-party actions pinned to full commit SHA | Done | Supply chain; workflow |
+| D44 | CI traps (emulator-runner line-per-shell; Conscrypt test exclude) | Done | CI traps; `.github/scripts/` |
+| D45 | Early decision (no standalone repo line) | Recorded | attachment document set |
+| D46 | Pairing spike code and CI findings | Done (superseded by D49) | Pairing spike |
+| D47 | Self-pairing hard rule (no Activity while pairing dialog open) | Done | Self-pairing findings; onboarding |
+| D47b | Node-lookup rules from `pairing-ui-03-wireless.xml` | Done | Self-pairing findings |
+| D47c | Paired name `ldah-admin@<asset>` from enrollment | Done | Pairing spike; onboarding CI |
+| D48 | Gradle shell retry for transient Maven errors | Done | Hardening; CI `build` job |
+| D49 | In-app onboarding; Accessibility service; CI onboarding script | Done | Onboarding; `emulator-onboarding.sh` |
+| D50 | `onboarding_step` rows; ledger read; tag `v0.5-contracts` | Done | D50 cleanups; `verify_ledger.py --expect-onboarding` |
+| D51 | Required Accessibility capability bits (hard list) | Done | D51; `accessibility_service.xml` |
+| D52 | Guardrail core: enrollment, ledger, scope gate, off-device verify | Done | Slice 7; `ScopeGate`; ledger CI |
+| D53 | Facts from D50/D52 CI runs | Done | D53 facts |
+| D54 | Contract schemas draft 6 (envelope, seat, approval) | Done | Files; `contracts/schemas/` |
+| D55 | Relay + signed channel + ADB tunnel (Slice 8) | Done | Slice 8; `emulator-relay.sh` |
+| D56 | Ed25519Pure tightening, WS tests, second tunnel refused | Done | D56 section; relay tests |
+| D57 | ws-scrcpy-web behind relay tunnel (Slice 9) | Done | Slice 9; `emulator-relay.sh` |
+| D58 | scrcpy rows emitted from relay polling | Done | D58; relay CI |
+| D59 | Operator command channel and input family (Slice 10) | Done | Slice 10; relay CI |
+| D60 | Channel drop diagnostics; Kadb shell fallback | Done | D60; relay CI |
+| D61 | Controller page v0, sessions, overlay touch (Slice 11) | Done | Slice 11; `controller.mjs` |
+| D62 | Tunnel/device disconnect ends session | Done | D62; relay CI |
+| D63 | Device state and app management (Slice 12) | Done | Slice 12; relay CI |
+| D64 | Two small additions | Done | D64 section |
+| D65 | Review notes | Done | D65 section |
+| D66 | Seat registry, two-admin approval, `app.uninstall` (Slice 13) | Done | D66; relay CI |
+| D67 | `--test-hooks` off by default | Done | D67; relay CLI |
+| D68 | Release code + campaign lifecycle (Slice 14) | Done | D68; `emulator-relay.sh` |
+| D69 | `campaign.ends_at` automatic end; 0 numeric release codes | Done | D69; relay CI |
+| D70 | APK install/update + offline queue replay (Slice 15) | Done | D70; relay CI |
+| D71 | Persistence and guards layer (Slice 16), tag `v0.13-contracts` | Done | D71; relay CI |
+| D72 | Slice 17 P2P seam with D74-D82, tag `v0.14-contracts` | Done | Slice 17 section |
+| D73 | Review note between Slice 17 and 18 (no standalone repo line) | Recorded | attachment20/21 |
+| D74 | One `Transport` interface, relay + P2P | Done | D74; `Transport.kt` |
+| D75 | Harness offerer; controller knocks; verified knock before SDP | Done | D75; `P2pSessionTest`; CI negatives |
+| D76 | Signalling client (one WebSocket; config only; no provider) | Done | D76; `SignallingClient` |
+| D77 | Session binding (fingerprints + nonce, Ed25519 both sides) | Done | D77; `P2pSessionTest`; CI |
+| D78 | Framing v1 (now v0.16 ids; see D91) | Done | D78; `Framing.kt`; `TransportCoreTest` |
+| D79 | Signalling is untrusted infrastructure | Done | D79; signal-stub leak check |
+| D80 | Armed window (explicit arm, 5-minute clamp, indicator) | Done | D80; `ArmedWindowTest` |
+| D81 | WebRTC dependency pinned, ABIs limited | Done | D81; `gradle/verification-metadata.xml` |
+| D82 | CI acceptance `p2p-control` | Done | D82; CI run 52011376002 |
+| D83 | Armed window ends with the session | Done | D83; CI window closed `session_ended` |
+| D84 | Per-arm code (60 bits, single use, room v2, arm proof) | Done | D84; `ArmCodeTest`; CI |
+| D85 | Failed knocks, arm consumption, knock flood cap 5 | Done | D85; peer negatives in CI |
+| D86 | Normal path, developer-options gate, signalling URL validation | Done | D86; Settings; `p2p_ui.py` |
+| D87 | Browser seat key, local seat enrollment, fingerprint | Done | D87; `console-run.mjs`; CI |
+| D88 | Static console page, CSP `default-src 'self'` | Done | D88; `web/`; CI |
+| D89 | `p2p-control` CI (Node peer negatives + headless Chromium) | Done | D89; CI run 52060311652 |
+| D90 | Campaign hooks over P2P; srflx answer; per-ABI measured | Done | D90; CI campaign rows; `KNOWN_LIMITS.md` §2 |
+| D91 | `VideoSource`, our format, framing v0.16 substream 1 | Done | D91; `VideoStreamTest`; CI video |
+| D92 | Pinned scrcpy v5.2, Kadb launch, no adb forward, kill | Done | D92; `tools/scrcpy/`; leftover check 0 |
+| D93 | Video lifecycle, audit rows, window expiry stops stream | Done | D93; CI expiry window; ledger |
+| D94 | Budget caps, backpressure, stall, MB/hour report | Done | D94; CI 10 s sample; budget line |
+| D95 | WebCodecs canvas, input mapping, stats, no-decoder message | Done | D95; CI canvas + input round trip |
+| D96 | CI video evidence (bind -> frame, pixels, tap, stop, relay) | Done | D96; CI run 52072474709 |
+| D97 | Seat fingerprint on both, `window.closing` push, campaign over P2P | Done | D97; CI push 383 ms; Chrome-for-Android checklist |
+| D98 | Limits: no keyframe request, no audio/clipboard/pinch/long-press, no split | Done | D98; `KNOWN_LIMITS.md` §6 |
+| D99 | Page diagnostics panel; RUNBOOK real-network rehearsal | Done | `web/` diagnostics panel; `RUNBOOK.md` §10; CI diagnostics line |
+| D100 | Single compile-time capture selection, default scrcpy; unit test | Done | `CaptureSelection.kt`; `CaptureSelectionTest`; `KNOWN_LIMITS.md` §8 |
+| D101 | `THREAT_MODEL.md`, `RUNBOOK.md`, `ROADMAP.md`, `KNOWN_LIMITS.md` final read | Done | Repository root documents |
+| D102 | One blocking gate job; relay ANR retry; unambiguous informational job | Done | `v1-gate` job; `v1_gate.py`; `anr_dismiss.py`; workflow |
+| D103 | Compliance read, tags `v1.0-contracts` / `v1.0.0`, release note | Done | This section; tags |
+
+### Done but not exercised (explicit list)
+
+- `MediaProjectionVideoSource` (D12/D100): compiles, never exercised on a device, consent
+  flow not wired, selection fixed at `scrcpy` (unit-tested only).
+- Real-network / NAT / mobile-data / `wss://` signalling / relayed (RELAYED) path: code
+  present (diagnostics classifies `relay` as `RELAYED`), no TURN/STUN configured, not run
+  in CI or by a human; rehearsal in `RUNBOOK.md` section 10.
+- Chrome for Android: page targeted at it, CI runs desktop Chromium headless only;
+  manual checklist in `KNOWN_LIMITS.md` section 6.
+- Relay path family features (relay operator API, ws-scrcpy-web, persistence/guards, APK
+  install, offline queue, campaign lifecycle) are exercised only by the informational
+  `emulator-smoke` job, not by a blocking gate; the blocking gate covers the P2P operator
+  story.
+- `D25` UID-2000 binder helper and `D31` credential capture: contract/audit schema rules
+  exist; the full helper and credential capture are not exercised in v1.0.0.
+- `srflx` candidate pair: code path exists; with `iceServers: []` no STUN is configured,
+  so only `host`/`prflx` occur in CI.
 
 ## CI traps (D44)
 

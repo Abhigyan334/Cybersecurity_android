@@ -401,6 +401,9 @@ class P2pSession(
                         "device_id" to JsonValue.Str(deviceId),
                         "campaign_id" to JsonValue.Str(campaignId),
                         "seat_id" to JsonValue.Str(seatId),
+                        // D99 (Slice 20): seconds left in the armed window, relative to now so
+                        // the page needs no clock sync with the harness for the countdown.
+                        "window_remaining_ms" to JsonValue.Num(window.remainingMs().toDouble()),
                     ),
                 ),
             ),

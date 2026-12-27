@@ -1,0 +1,245 @@
+# LDAH operator runbook (v1.0.0)
+
+This runbook is for a person who has never seen the repository. It covers: enroll a seat,
+arm a window, connect, end a session, what happens when the window expires, revoke a
+seat, rotate a seat key, recover from a stuck capture process, verify the ledger by hand,
+and the real-network rehearsal (no terminal needed for the rehearsal).
+
+## 0. What you need
+
+- **Lab phone** (phone A): Android phone with the LDAH harness app installed and onboarded
+  (enrollment record present, Accessibility service enabled, overlay permission granted),
+  connected to the lab network. The harness Settings screen is the control surface.
+- **Operator browser** (phone B or a laptop): Chrome or Chromium 94+ (needs WebCodecs
+  `VideoDecoder`; if it is missing the page says so and mirroring is off).
+- **Operator console page**: the static files in `web/` (`index.html`, `console.css`,
+  `console-core.js`, `console.js`, `vendor/tweetnacl.min.js`) served over HTTPS from the
+  **same origin** as the signalling WebSocket. The page has CSP `default-src 'self'`, so
+  the WebSocket must be same-origin. For lab/CI loopback tests, plain `http://127.0.0.1`
+  with `ws://127.0.0.1` is allowed.
+- **Signalling service**: a `wss://` WebSocket endpoint that forwards JSON frames between
+  the two sockets in one room path `/room/<room_id>` (`knock`, `offer`, `answer`, `bye`).
+  LDAH does not host one; the operator provides it. The page defaults its signalling URL
+  to `wss://<page-host>/signal` (the harness joins `<signalling-url>/room/<room_id>`).
+
+## 1. Enroll a seat
+
+The seat key is generated in the operator browser and kept there (IndexedDB). Its private
+seed never leaves the browser.
+
+1. Open the console page over HTTPS in the operator browser.
+2. In panel **Seat**, tap **Generate seat key**. The page shows the public key (base32),
+   a checksum, a seat id, and the **Key fingerprint** (8 hex characters). Keep this page
+   (or the same browser profile) for the rest of the flow.
+3. Tap **Enroll string (paste on harness)** / copy the value shown in **Enroll string
+   (paste on harness)**. It is 52 base32 characters, a dash, and 4 checksum characters.
+4. On the lab phone, open the harness Settings screen and go to **Seats**.
+5. Paste the enroll string into **Browser seat public key** and tap **Request seat
+   enrollment**. The result line reads `RESULT=approval_requested id=... seat=... ... fp=<8 hex>`.
+6. Compare the `fp=` value with the **Key fingerprint** shown on the page. They must be
+   equal. If they differ, stop: a wrong key is being enrolled.
+7. In **Pending approval**, type an approver id (for example `approver-a`) and tap
+   **Approve**. Result: `RESULT=approved_1_of_2 by=approver-a`.
+8. Type a second, **different** approver id and tap **Approve** again. Result:
+   `RESULT=seat_enrolled seat=seat-...`. The same approver id twice is refused.
+9. Repeat for each operator who needs access. The **Seat list** shows enrolled seats.
+
+## 2. Arm a window
+
+Only an explicit arm opens P2P reachability, for at most 5 minutes. The window ends with
+the session; a new session needs a new window and a new arm code.
+
+1. On the lab phone, open the harness Settings screen and go to **P2P signalling**.
+2. Enter the signalling URL (for example `wss://signal.example/signal`; `ws://127.0.0.1`
+   is accepted for local tests only) and tap **Save signalling URL**. Wait for
+   `RESULT=saved`. An invalid URL is refused (`RESULT=refused:...`).
+3. Under **P2P armed window**, enter the window length in seconds (default 60; clamped to
+   300) and, if several seats are enrolled, the seat id to bind. Tap **Arm P2P window**.
+4. Wait for `RESULT=armed seat=seat-...`. The on-device indicator appears (bound to the
+   controller) and shows the **arm code** `XXXX-XXXX-XXXX`; the same code is on the
+   Settings screen. The code is single use and is never written to disk or logs.
+5. If you must cancel, tap **Disarm**. The indicator goes down and the window closes.
+
+## 3. Connect
+
+1. In the console page, panel **Connect**, check the **Signalling URL** (it defaults to
+   `wss://<page-host>/signal`; `?signal=` in the page URL presets it).
+2. Type the arm code from the lab phone into **Arm code** and tap **Connect**. The arm
+   code field clears after binding.
+3. Watch the **Session** panel: `channel: open, bound to <seat-id>`. Then the mirror
+   starts: `video: waiting for video.config` → live picture in the letterboxed canvas,
+   and the stats line shows fps, bitrate, frames, dropped, decoder queue, resolution and
+   codec.
+4. Watch the **Connection diagnostics** panel (live):
+   - **Connection**: `connecting` → `bound` (or `not connected`).
+   - **Path**: `DIRECT` or `RELAYED` (clear word).
+   - **Candidate pair**: type `host` / `srflx` / `prflx` / `relay` with local and remote
+     candidate types.
+   - **Bytes sent / received** on the selected pair.
+   - **Round-trip**: current round-trip time in ms (or `n/a`).
+   - **Arm window left**: seconds left in the armed window, counting down.
+5. Tap or drag on the canvas to send a tap or swipe to the device (mapped through the
+   video letterbox to device coordinates). The result shows in the device and in **Last
+   result** / **Audit tail**.
+6. Use **Read device state**, **Campaign hold**, **Campaign resume** as needed. The denied
+   command button shows a destructive command is refused without approvals.
+
+If Connect fails, the page **Connect** panel shows the reason (`no offer: harness did not
+answer in time (arm code consumed or window closed)`, `harness_proof_invalid`, `ice
+failed`, `refused: ...`). Check that the window is still armed, the URL is right and the
+arm code was read correctly; a consumed or expired arm code needs a new window.
+
+## 4. End a session
+
+1. Tap **End session** on the console page. The page state becomes `ended`, the channel
+   closes, the decoder closes, the mirror notice says the session ended and the stream
+   stopped.
+2. On the lab phone the indicator goes down and the Settings result changes to
+   `RESULT=window closed` (the window closed with the session, reason `session_ended`).
+3. No video frames arrive after the end; the harness writes `video_stream_stopped` with
+   `stop_reason = session_ended` and leaves no scrcpy `app_process` behind.
+
+## 5. When the window expires
+
+Windows auto-close at their deadline (max 5 minutes). If a session is live, the harness
+pushes `window.closing` about one second before the close:
+
+1. The page state becomes `window_expired`; the notice says the arm window expired, the
+   stream stopped, and to re-arm the harness to continue. The decoder closes; no frames
+   appear after the close.
+2. The diagnostics panel shows **Arm window left** `0 s`.
+3. On the phone the indicator goes down and the Settings result reads
+   `RESULT=window closed`. The stream stop row says `stop_reason = window_expired`.
+4. To continue, arm a **new** window (new arm code) and connect again. The old arm code is
+   refused.
+
+## 6. Revoke a seat
+
+Seat changes need two distinct approver ids on the harness; there is no remote revoke.
+
+1. On the lab phone Settings screen, under **Seats**, find **Remove a seat**.
+2. Enter the seat id to remove (shown on the page and in the seat list) and tap
+   **Request seat removal**.
+3. Enter approver id 1 and tap **Approve** (`RESULT=approved_1_of_2`).
+4. Enter a different approver id 2 and tap **Approve** (`RESULT=seat_revoked seat=...`).
+   The audit ledger records `p2p_seat_revoked` with both approvers.
+5. On the old operator browser, clear the site data for the console page (removes the
+   seat seed from IndexedDB) or use **Generate seat key** to replace it.
+6. A removed seat's knock is refused (`unknown_knocker`); the device does not need a
+   restart.
+
+## 7. Rotate a seat key
+
+There is no in-place rotation: rotate by enrolling a new key and removing the old one.
+
+1. If you need the old seed, tap **Export seed (show once)**, copy it, then **Hide
+   export**; otherwise skip.
+2. Tap **Generate seat key** on the console page. It creates a new keypair and stores the
+   new seed in IndexedDB (the old seed is replaced in this browser). Note the new public
+   key, seat id and 8-hex fingerprint.
+3. Enroll the new seat on the harness with two approvers as in section 1. Confirm the
+   `fp=` on the harness matches the new page fingerprint.
+4. Remove the old seat id as in section 6 (two approvers). Do this after the new seat is
+   enrolled so you do not lock yourself out.
+5. End any open session and check the ledger (section 9). Remove the old seat id from
+   operator records.
+
+## 8. Recover from a stuck capture process
+
+The scrcpy server runs on the phone as `app_process` launched over the harness's shell
+entry. The harness kills it on stream stop, session end, window close and stream failure.
+
+1. If the mirror freezes: a stall of 8 seconds without a frame restarts the stream once
+   automatically; a second stall stops the stream (`stop_reason = stalled`) and the page
+   stops decoding. **End session** (page) or **Disarm** (harness Settings) and arm a new
+   window.
+2. If the page is gone or unresponsive: on the lab phone tap **Disarm** in the P2P armed
+   window section, or wait for the window to expire (max 5 minutes). The window close
+   stops the stream and kills the server.
+3. If the harness itself is stuck: force-stop the LDAH harness app from Android Settings
+   → Apps → LDAH → Force stop, then open the harness Settings screen again. A new arm
+   window creates a new server process; the old one is killed with the old session.
+4. If a `com.genymobile.scrcpy.Server` process still runs after the window closed (rare),
+   reboot the lab phone. Do not use adb root; none is needed.
+5. Never leave the phone armed without an operator watching: the arm code is readable on
+   screen while the window is open.
+
+## 9. Verify the ledger
+
+The harness writes one JSON row per line to its app-private file
+`files/audit/ledger.jsonl` and never updates or deletes rows. Every row is linked by a
+SHA-256 hash chain.
+
+### With the script (off-device copy)
+
+1. Copy the ledger off the phone (in CI this is `adb shell run-as dev.ldah.harness cat
+   files/audit/ledger.jsonl > ledger.jsonl`).
+2. Run `python3 .github/scripts/verify_ledger.py ledger.jsonl` (add `--expect-p2p` after
+   a P2P session to check the P2P rows; the CI script uses it). It prints `chain: OK - N
+   rows verified` and `LEDGER VERIFY OK`.
+
+### By hand (no app code)
+
+1. Read the file line by line; each line is one row. `seq` starts at 1 and increases by 1.
+2. `prev_hash` is `null` on row 1; on every later row it equals the previous row's
+   `this_hash`.
+3. For each row, build the canonical row: the row object **without** `this_hash` (and
+   without the relay-only fields `relay_chain` and `ingest_status`), serialized as RFC 8785
+   canonical JSON (keys sorted, no whitespace, UTF-8).
+4. Compute `SHA-256(prev_material || canonical_row)` where `prev_material` is the 32 raw
+   bytes of the previous row's `this_hash`, or 32 zero bytes for row 1, and `||` is byte
+   concatenation. The lowercase hex result must equal the row's `this_hash`.
+5. A changed, reordered or missing middle row breaks the chain. Trailing rows deleted from
+   the file are found by comparing with an earlier off-device copy (a gap in `seq`).
+6. Keep the verified copy; it is the off-device record of the session.
+
+## 10. Real-network rehearsal (D99)
+
+Goal: connect over a real network (not the CI loopback) and record what happened. **No
+step here needs a terminal.** Everything is visible on the phone screens and the console
+page.
+
+Setup:
+
+1. Prepare phone A (lab phone) with the harness installed and onboarded. Turn **Wi-Fi
+   off** and **mobile data on**. Note the carrier/network name.
+2. Prepare phone B (operator) on **Wi-Fi** (a different network from phone A's mobile
+   data). Open Chrome (or Chromium 94+) and go to the console page over **HTTPS** at the
+   same host as the signalling service (for example `https://<host>/`). The page
+   **Connect** panel should show `wss://<host>/signal`.
+3. On phone A, harness Settings → **P2P signalling**: enter the real `wss://` signalling
+   URL and tap **Save signalling URL** → `RESULT=saved`.
+4. On phone B, generate the seat key, enroll it on phone A with two approvers (section 1),
+   and compare the fingerprints (`fp=` on phone A vs **Key fingerprint** on the page).
+5. On phone A, arm a window for 120 seconds for that seat (section 2). Note the arm code
+   shown on screen / indicator.
+6. On phone B, type the arm code and tap **Connect**. Watch the **Connection diagnostics**
+   panel and the mirror.
+
+Record, on paper or a note, for the outcome:
+
+- **Outcome** (pick one): connected **DIRECT**; connected **RELAYED**; no offer; ICE
+  failed; video missing; input failed; other (write the page message).
+- **Diagnostics panel at the time the picture is live**: Connection, Path (`DIRECT` /
+  `RELAYED`), Candidate pair (type with local/remote), Bytes sent / received, Round-trip
+  ms, Arm window left seconds.
+- **Environment**: phone A model and Android version, phone B model and Android version,
+  Chrome version, carrier/network on phone A, Wi-Fi network on phone B, date and time.
+- **Result checks**: is the picture live in the canvas (not stretched)? Does a tap on the
+  canvas change the device screen? Does the stats line show fps and frames? Does the
+  **Arm window left** count down? After **End session**, does the harness Settings show
+  `RESULT=window closed` and the indicator go down?
+
+If it fails to connect, report back (no secrets):
+
+- the exact page error message in the **Connect** panel and the page state;
+- the **Connection diagnostics** values (Connection, Path, Candidate pair, Bytes,
+  Round-trip, Arm window left);
+- the harness Settings `RESULT=` line (`armed`, `window closed`, or `refused:<code>
+  <message>`), and whether the indicator showed ARMED or ACTIVE;
+- phone A network (Wi-Fi off / mobile data on, carrier) and phone B network;
+- the host and scheme used for the page and signalling (`https://` + `wss://`), and the
+  Chrome version;
+- screenshots of the diagnostics panel and the harness Settings result line.
+
+Never report the arm code, the seat seed (52-character export) or any private key.

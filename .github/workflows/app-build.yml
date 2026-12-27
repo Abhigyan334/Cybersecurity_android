@@ -16,6 +16,8 @@ on:
       - "relay/**"
       - "tools/**"
       - "web/**"
+      - "contracts/**"
+      - "*.md"
       - ".github/workflows/app-build.yml"
       - ".github/scripts/**"
   pull_request:
@@ -29,6 +31,8 @@ on:
       - "relay/**"
       - "tools/**"
       - "web/**"
+      - "contracts/**"
+      - "*.md"
       - ".github/workflows/app-build.yml"
       - ".github/scripts/**"
   workflow_dispatch:
@@ -106,9 +110,13 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-  # D42 rung 2: informational only. NOT a required gate yet. The runner image has known
-  # UiAutomator/input-injection flakiness, so treat a red run as "investigate", not "blocked".
+  # D42 rung 2 / D102: the informational relay regression job. NOT a release gate:
+  # `continue-on-error: true` means a red run here never blocks a release. The only
+  # blocking lifecycle gate is `v1-gate` (reads the p2p-control artifacts). D102: the
+  # emulator scripts dismiss system ANR dialogs (anr_dismiss.py) and retry the ANR-prone
+  # ones once, so the launcher ANR no longer fails this job.
   emulator-smoke:
+    name: relay regression (informational — a red run does not block a release)
     runs-on: ubuntu-latest
     needs: build
     continue-on-error: true
@@ -441,3 +449,24 @@ jobs:
             artifacts/p2p-console-headers.txt
             artifacts/p2p-console-transfer.txt
           if-no-files-found: warn
+
+  # D102 (Slice 20): the v1.0 release gate. The blocking lifecycle run `p2p-control` runs
+  # the whole operator story once (enroll, arm, bind, first video frame, 10 s sample, input
+  # tap round trip, end, ledger chain check, leftover process check). This job reads that
+  # single run's artifacts and prints ONE summary line: `RESULT: V1.0 GATE ...`. It is a
+  # blocking gate (no continue-on-error).
+  v1-gate:
+    runs-on: ubuntu-latest
+    needs: [p2p-control]
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download p2p-control artifacts (the single lifecycle run)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: p2p-control
+          path: artifacts
+
+      - name: v1.0 gate summary line
+        run: python3 .github/scripts/v1_gate.py artifacts | tee artifacts/v1-gate.txt

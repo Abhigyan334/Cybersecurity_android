@@ -19,7 +19,7 @@ import dev.ldah.harness.commands.InputExecutor
 import dev.ldah.harness.commands.KadbShell
 import dev.ldah.harness.commands.KadbShellInput
 import dev.ldah.harness.commands.PendingInstallStore
-import dev.ldah.harness.capture.ScrcpyVideoSource
+import dev.ldah.harness.capture.CaptureSelection
 import dev.ldah.harness.capture.VideoStreamSink
 import dev.ldah.harness.capture.VideoStreamer
 import dev.ldah.harness.enrollment.EnrollmentLoad
@@ -224,7 +224,7 @@ class P2pTransport(
         log("LDAH_VIDEO_DEVICE width=${screen.first} height=${screen.second}")
         val streamer = VideoStreamer(
             sourceFactory = {
-                ScrcpyVideoSource(
+                CaptureSelection.create(
                     app = app,
                     shell = shell,
                     port = DEVICE_PORT,
@@ -234,7 +234,7 @@ class P2pTransport(
                     bitRate = VIDEO_BITRATE_BPS,
                     maxFps = VIDEO_MAX_FPS,
                     log = log,
-                ).also { it.start() }
+                )?.also { it.start() } ?: throw IllegalStateException("capture_source_not_selected")
             },
             sink = object : VideoStreamSink {
                 override fun sendJson(text: String) { streamSinkRef.get()?.sendJson(text) }

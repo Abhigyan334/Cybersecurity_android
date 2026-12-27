@@ -73,6 +73,18 @@
   <div class="kv"><span class="k">Audit tail (observed on this page)</span><ol id="auditTail" data-testid="audit-tail"></ol></div>
 </section>
 
+<!-- Panel 4: connection diagnostics (D99) -->
+<section id="diagPanel" class="card" data-testid="diag-panel">
+  <h2>Connection diagnostics</h2>
+  <p class="muted">Live from the browser connection. Nothing here needs a terminal.</p>
+  <div class="kv"><span class="k">Connection</span><code id="diagConn" data-testid="diag-conn">not connected</code></div>
+  <div class="kv"><span class="k">Path</span><code id="diagPath" data-testid="diag-path">no path yet</code></div>
+  <div class="kv"><span class="k">Candidate pair</span><code id="diagPair" data-testid="diag-pair">none</code></div>
+  <div class="kv"><span class="k">Bytes sent / received</span><code id="diagBytes" data-testid="diag-bytes">0 / 0</code></div>
+  <div class="kv"><span class="k">Round-trip</span><code id="diagRtt" data-testid="diag-rtt">n/a</code></div>
+  <div class="kv"><span class="k">Arm window left</span><code id="diagArm" data-testid="diag-arm">no window</code></div>
+</section>
+
 <script src="vendor/tweetnacl.min.js"></script>
 <script src="console-core.js"></script>
 <script src="console.js"></script>

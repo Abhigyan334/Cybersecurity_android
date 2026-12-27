@@ -416,6 +416,30 @@ exp_after_close = int(e.get("frames_after_close", -1))
 exp_after_decode = int(e.get("frames_decoded_after_close", -1))
 exp_notice = str(e.get("notice") or "")
 
+# D99: connection diagnostics panel on the page.
+diag_pair = str(c.get("diagnostics_pair_type") or "none")
+diag_path = str(c.get("diagnostics_path") or "none")
+diag_conn = str(c.get("diagnostics_conn_state") or "")
+diag_dom_path = str(c.get("diagnostics_dom_path") or "")
+diag_bytes_tx = int(c.get("diagnostics_bytes_sent") or 0)
+diag_bytes_rx = int(c.get("diagnostics_bytes_received") or 0)
+try:
+    diag_rtt = int(c.get("diagnostics_rtt_ms"))
+except Exception:
+    diag_rtt = -1
+try:
+    diag_arm_left = int(c.get("diagnostics_arm_seconds_left"))
+except Exception:
+    diag_arm_left = 0
+try:
+    tap_rtt = int(c.get("tap_round_trip_ms"))
+except Exception:
+    tap_rtt = -1
+try:
+    exp_arm_left = int(e.get("diagnostics_arm_seconds_left"))
+except Exception:
+    exp_arm_left = -1
+
 video_ok = (
     bind_first >= 0
     and frames_10s >= 3
@@ -436,6 +460,16 @@ video_ok = (
     and "window_expired" in stop_reasons
     and campaign_rows >= 2
     and max_frames >= 3
+    and diag_pair in ("host", "srflx", "prflx", "relay")
+    and diag_path in ("DIRECT", "RELAYED")
+    and diag_path == ("RELAYED" if diag_pair == "relay" else "DIRECT")
+    and diag_conn == "bound"
+    and diag_dom_path == diag_path
+    and diag_bytes_rx > 0
+    and diag_rtt >= 0
+    and diag_arm_left > 0
+    and tap_rtt >= 0
+    and exp_arm_left == 0
 )
 
 print(f"CAPTURE_SOURCE={c.get('capture_source', 'none')}")
@@ -469,6 +503,16 @@ print(f"VIDEO_MAX_FRAMES_SENT={max_frames}")
 print(f"CAMPAIGN_ROWS={campaign_rows}")
 print(f"MB_PER_HOUR={mb_per_hour}")
 print(f"HOURS_IN_20GB={hours_20gb}")
+print(f"DIAG_CONN_STATE={diag_conn}")
+print(f"DIAG_PAIR_TYPE={diag_pair}")
+print(f"DIAG_PATH={diag_path}")
+print(f"DIAG_DOM_PATH={diag_dom_path}")
+print(f"DIAG_BYTES_SENT={diag_bytes_tx}")
+print(f"DIAG_BYTES_RECEIVED={diag_bytes_rx}")
+print(f"DIAG_RTT_MS={diag_rtt}")
+print(f"DIAG_ARM_SECONDS_LEFT={diag_arm_left}")
+print(f"TAP_ROUND_TRIP_MS={tap_rtt}")
+print(f"EXPIRY_ARM_SECONDS_LEFT={exp_arm_left}")
 print(f"VIDEO_OK={1 if video_ok else 0}")
 PY
 cat "$VIDEO_SUMMARY"
@@ -488,8 +532,14 @@ V_MAX_FRAMES="$(vget VIDEO_MAX_FRAMES_SENT)"
 V_CAMPAIGN_ROWS="$(vget CAMPAIGN_ROWS)"
 V_MB_HOUR="$(vget MB_PER_HOUR)"
 V_HOURS_20GB="$(vget HOURS_IN_20GB)"
+V_DIAG_PATH="$(vget DIAG_PATH)"
+V_DIAG_PAIR="$(vget DIAG_PAIR_TYPE)"
+V_DIAG_RTT="$(vget DIAG_RTT_MS)"
+V_DIAG_ARM="$(vget DIAG_ARM_SECONDS_LEFT)"
+V_TAP_RTT="$(vget TAP_ROUND_TRIP_MS)"
 V_OK="$(vget VIDEO_OK)"
 echo "video evidence: bind_to_first_frame_ms=$V_BIND frames_10s=$V_FRAMES_10S avg_bitrate_bps=$V_AVG_BPS dropped=$V_DROPPED canvas_non_uniform=$V_NON_UNIFORM device_changed=$V_DEVICE_CHANGED frames_after_end=$V_FRAMES_AFTER_END window_closing_push_ms=$V_PUSH_MS expiry_frames_after_close=$V_EXP_AFTER expiry_page_state=$V_EXP_STATE leftover_app_process=$LEFTOVER_APP_PROCESS"
+echo "diagnostics evidence: path=$V_DIAG_PATH pair_type=$V_DIAG_PAIR rtt_ms=$V_DIAG_RTT arm_seconds_left=$V_DIAG_ARM tap_round_trip_ms=$V_TAP_RTT"
 [ "$V_OK" = "1" ] || fail "video evidence (D91-D97): see p2p-video.txt"
 [ "$LEFTOVER_APP_PROCESS" = "0" ] || fail "scrcpy app_process left running"
 [ "$V_NON_UNIFORM" = "1" ] || fail "canvas pixels uniform (no picture)"
@@ -640,6 +690,7 @@ echo "RESULT: P2P arm_opened_2x=$ARM_OPENED arm_off_session=$ARM_OFF_SESSION arm
 echo "RESULT: VIDEO bind_to_first_frame_ms=${V_BIND:-none} frames_10s=${V_FRAMES_10S:-none} avg_bitrate_bps=${V_AVG_BPS:-none} dropped_10s=${V_DROPPED:-none} canvas_non_uniform=${V_NON_UNIFORM:-none} device_state_changed=${V_DEVICE_CHANGED:-none} frames_after_close=${V_FRAMES_AFTER_END:-none}"
 echo "RESULT: VIDEO window_closing_push_ms=${V_PUSH_MS:-none} window_closing_reason=$(vget WINDOW_CLOSING_REASON) expiry_page_state=${V_EXP_STATE:-none} leftover_app_process=${LEFTOVER_APP_PROCESS:-none} video_started=$(vget VIDEO_STARTED_ROWS) video_stopped=$(vget VIDEO_STOPPED_ROWS) stop_reasons=${V_STOP_REASONS:-none} max_frames_sent=${V_MAX_FRAMES:-none}"
 echo "RESULT: BUDGET mb_per_hour=${V_MB_HOUR:-none} hours_in_20gb=${V_HOURS_20GB:-none}"
+echo "RESULT: DIAG path=${V_DIAG_PATH:-none} pair_type=${V_DIAG_PAIR:-none} rtt_ms=${V_DIAG_RTT:-none} arm_seconds_left=${V_DIAG_ARM:-none} tap_round_trip_ms=${V_TAP_RTT:-none}"
 echo "RESULT: CAMPAIGN over_p2p_rows=${V_CAMPAIGN_ROWS:-none} hold=$(python3 -c "import json;print(json.load(open('$CONSOLE_CONNECT')).get('campaign_hold_status','none'))" 2>/dev/null || echo none) resume=$(python3 -c "import json;print(json.load(open('$CONSOLE_CONNECT')).get('campaign_resume_status','none'))" 2>/dev/null || echo none)"
 
 if [ "$RESULT_FAIL" = "0" ] && [ "$PEER_OK" = "1" ] && [ "${LEDGER_OK:-0}" = "1" ] && [ "$ARM_OPENED" = "1" ] && [ "$ARM_OFF_SESSION" = "1" ] && [ "$ARM_OFF_FLOOD" = "1" ] && [ "$ESTABLISHED" = "1" ] && [ "$KNOCK_FLOOD" = "1" ] && [ "$SESSION_ENDED" = "1" ] && [ "$ARM_LEAK" = "0" ] && [ "${WINDOW_CLOSE_MS:--1}" != "-1" ] && [ "${V_OK:-0}" = "1" ] && [ "${LEFTOVER_APP_PROCESS:-0}" = "0" ]; then

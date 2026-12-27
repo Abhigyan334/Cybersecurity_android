@@ -1,13 +1,17 @@
 # Known limits and open gaps (LDAH)
 
-Current state: Slice 19 (attachment22, D91-D98) — P2P screen mirroring and input over
-the data channel: pinned scrcpy-server v5.2 as the primary `VideoSource` (pushed and
-started over the existing Kadb ADB entry, no adb forward), H.264 stream chunks on framing
-v0.16 substream 1, WebCodecs decoding to a letterboxed canvas in the static browser
-console, pointer-to-device input mapping, `video.config` reconfiguration, `window.closing`
-push, seat fingerprint confirmation and campaign hold/resume over P2P. Relay behaviour is
-unchanged. This file lists what the slice does not do, what it costs, and what was not
-verified.
+Current state: **v1.0.0** (Slice 20, attachment23, D99-D103) — release hardening and
+closeout. Slice 19 added P2P screen mirroring and input over the data channel (pinned
+scrcpy-server v5.2 as the primary `VideoSource` pushed and started over the existing Kadb
+ADB entry, no adb forward; H.264 stream chunks on framing v0.16 substream 1; WebCodecs
+decoding to a letterboxed canvas in the static browser console; pointer-to-device input;
+`video.config` reconfiguration; `window.closing` push; seat fingerprint confirmation;
+campaign hold/resume over P2P). Slice 20 adds: a live connection diagnostics panel on the
+page (D99), a single compile-time capture source constant (D100), the v1.0 documents
+(`THREAT_MODEL.md`, `RUNBOOK.md`, `ROADMAP.md`, this file, contracts compliance read;
+D101), a blocking v1.0 gate job plus relay-job ANR retry (D102), and release tags
+`v1.0-contracts` / `v1.0.0` (D103). Relay behaviour is unchanged. This file lists what the
+release does not do, what it costs, and what was not verified.
 
 ## 1. New third-party code
 
@@ -51,7 +55,7 @@ verified.
   0.5 MB). A per-ABI split would recover about 15.4 MB per device compared with the
   two-ABI debug APK; `x86_64` is only needed for the CI emulator.
 
-## 3. P2P scope limits (by design in this slice)
+## 3. P2P scope limits (by design in v1.0.0)
 
 - **Data channel only, now with our own stream format.** The data channel carries framed
   control JSON (envelopes, results, binding, `video.config`, `window.closing`) and kind
@@ -190,11 +194,16 @@ All three jobs passed: `build`, `emulator-smoke` (relay regression) and `p2p-con
   the harness restarts the stream (one automatic restart on stall after 8 s without a
   frame, then stop with `stop_reason = stalled`).
 - **Not included:** audio, clipboard, pinch, long press; no per-ABI split APK.
-- **MediaProjection fallback is not active.** `MediaProjectionVideoSource` (VirtualDisplay +
-  MediaCodec, `os_indicator = true`) exists behind `VideoSource` and compiles, but the
-  harness does not select it in this slice and the consent flow is not wired. It is used
-  only if scrcpy cannot deliver a first frame; if both fail, the harness stops and reports the
-  blocker. Untested on the emulator: treating it as available would be wrong.
+- **MediaProjection fallback is dormant (D100).** `MediaProjectionVideoSource`
+  (VirtualDisplay + MediaCodec, `os_indicator = true`) stays in the tree and compiles, but
+  it is **never exercised on a device and the consent flow is not wired**. Selection is
+  one compile-time constant, `CaptureSelection.SELECTED = "scrcpy"`
+  (`app/src/main/kotlin/dev/ldah/harness/capture/CaptureSelection.kt`); there is no UI,
+  no settings key and no config field that can choose MediaProjection in a release build.
+  A unit test (`CaptureSelectionTest`) asserts the default and that no config path selects
+  it; `P2pTransport` builds the source only through `CaptureSelection.create`. If scrcpy
+  cannot deliver a first frame the harness stops and reports the blocker; treating the
+  dormant source as available would be wrong.
 - **Chrome-for-Android manual checklist (D97).** Not automated in CI (headless desktop
   Chromium only). On a real Android phone with Chrome:
   1. Enroll the browser seat from the phone, open the console page in Chrome for Android.
@@ -240,3 +249,64 @@ run (not caused by this slice; Slice 18's run had the same class of ANR flake).
 | Console page | Chromium 161.0.8219.4; CSP `default-src 'self'`; transfer 92,439 bytes; candidate pair `prflx` |
 | Debug APK size (CI, both ABIs) | 36,663,871 bytes (34.97 MiB); arm64-only local measurement 21,327,380 bytes (20.34 MiB) |
 | Negatives (Node peer) | unchanged: `unknown_knocker` x5 refused, `signature_invalid`, `replayed_nonce`, `expired_nonce`, knock flood -> window closed `knock_flood` |
+
+## 8. v1.0.0 limits and untested paths (D99-D103)
+
+- **Connection diagnostics (D99).** The page reads the browser's own `getStats()`
+  (selected candidate pair, local/remote candidate types, bytes sent/received, the pair's
+  `currentRoundTripTime`) and counts down the armed window from `window_remaining_ms` in
+  the harness binding frame. The round-trip figure is the browser's candidate-pair RTT;
+  the harness shows no separate RTT. Path word: `RELAYED` only when a candidate type is
+  `relay`, otherwise `DIRECT` for host/srflx/prflx. With `iceServers: []` no `relay` pair
+  can occur, so the `RELAYED` word is not exercised in CI.
+- **Real-network rehearsal is human-only.** RUNBOOK.md section 10 is the numbered
+  procedure (lab phone on mobile data, operator on Wi-Fi, page over HTTPS, real `wss://`
+  signalling URL). No human run is recorded in this repository. CI still uses loopback
+  `ws://127.0.0.1:8787`, `iceServers: []` and desktop Chromium headless. No Chrome for
+  Android run yet (checklist in section 6).
+- **Dormant capture source (D100).** `MediaProjectionVideoSource` stays in the tree and
+  compiles, is never exercised on a device, and the consent flow is not wired. Selection is
+  one compile-time constant `CaptureSelection.SELECTED = "scrcpy"`; there is no UI, no
+  setting and no config key that can choose MediaProjection in a release build.
+  `CaptureSelectionTest` asserts the default selection and that no config path selects
+  MediaProjection.
+- **Gate and informational job (D102).** The blocking `v1-gate` job reads the artifacts of
+  the single blocking lifecycle run (`p2p-control`) and prints one
+  `RESULT: V1.0 GATE ...` line; it does not start a second emulator. `emulator-smoke` is
+  the only job marked `continue-on-error: true`, with a display name that says a red run
+  does not block a release. ANR retry: `anr_dismiss.py` dismisses a system "isn't
+  responding" dialog (tap Wait); the smoke/a11y/onboarding scripts get one retry after a
+  dismissal; `emulator-relay.sh` dismisses ANR dialogs before its UI steps. This is a
+  best-effort retry, not a guarantee: the emulator job stays informational.
+- **Verified in CI vs by a human vs not at all (D103).**
+  - CI (API 35 emulator + desktop Chromium headless): seat generation and enrollment with
+    two approvers and fingerprint match, arm, bind, first frame, 10 s video sample, canvas
+    pixels non-uniform, input tap round trip (device text change), campaign hold/resume
+    over P2P, end session (no frames after), window expiry push (page says expired,
+    re-arm), diagnostics panel (path, pair, bytes, RTT, arm window left), ledger chain and
+    P2P checks, no leftover `app_process`, arm code redaction, relay regression stages.
+  - By a human: **none recorded yet** — the Chrome-for-Android checklist (section 6) and
+    the real-network rehearsal (RUNBOOK.md section 10) are written for a human, not run.
+  - Not at all: real network / NAT / mobile data / TURN-relayed path, Chrome for Android,
+    MediaProjection fallback, production signalling service, audio / clipboard / pinch /
+    long press (not built), per-ABI split APK (measured only, not shipped), and behaviour
+    after a phone reboot beyond app-private file persistence.
+- **Earlier numbers (Slices 17-19) still stand.** Slice 17 CI reported candidate pair
+  `srflx`; that was a `prflx` mislabelled by `WebRtcLink.pairType` and fixed in Slice 18
+  (CI now reports `prflx` with `iceServers: []`). Slice 18: arm code entry -> channel
+  451 ms, entry -> first `state.get` 994 ms, session end -> window closed 3 ms (UI observed
+  4125 ms), 25 ledger rows. Slice 19: bind -> first frame 1,144 ms, 10 s sample 99 frames /
+  81,917 bytes / 65,507 bit/s / 9.9 fps / 0 dropped, `window.closing` push 383 ms, 37
+  ledger rows, observed 29.5 MB/hour and 678.0 hours in 20 GB (ceiling 675 MB/hour and
+  29.6 hours at the 1.5 Mbit/s cap).
+- **TURN budget math.** No TURN or STUN server is configured (`iceServers: []`), so there
+  is no TURN cost in v1.0.0. If a TURN server is added later, the video stream is bounded
+  by `video_bit_rate = 1,500,000` bps per session: ceiling 1.5 Mbit/s = 675 MB/hour, so
+  20 GB of TURN-relayed traffic lasts about 29.6 hours of continuous mirroring. Observed
+  on the CI Settings screen: 65,507 bit/s = 29.5 MB/hour, about 678 hours in 20 GB. A busy
+  screen (video, scrolling) will be higher and closer to the ceiling; both figures are
+  measurements on a mostly static screen.
+
+## 9. v1.0.0 CI results
+
+Filled after the v1.0.0 CI run.

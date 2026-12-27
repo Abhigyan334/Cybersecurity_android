@@ -166,7 +166,7 @@ async function main() {
     assert(pageInfo.metaCsp === "default-src 'self'", `meta CSP is ${pageInfo.metaCsp}`);
     assert(pageInfo.inlineScripts === 0, "inline script present");
     assert(pageInfo.inlineHandlers === 0, "inline event handler present");
-    assert(pageInfo.panels === 3, `expected 3 panels, found ${pageInfo.panels}`);
+    assert(pageInfo.panels === 4, `expected 4 panels (seat, connect, session, diagnostics), found ${pageInfo.panels}`);
     assert(pageInfo.canvas, "mirror canvas missing");
     assert(pageInfo.notice.trim().length > 0, "mirror notice is empty");
 
@@ -320,6 +320,56 @@ async function main() {
       stats_text: statsText,
     });
 
+    // ---- D99: live connection diagnostics panel (pair type, DIRECT/RELAYED, bytes, RTT, arm window)
+    const diagState = await waitFor(
+      page,
+      (s) =>
+        s.diagnostics.pairType !== "unknown" &&
+        s.diagnostics.path !== "unknown" &&
+        s.diagnostics.bytesReceived > 0 &&
+        s.diagnostics.rttMs !== null &&
+        s.diagnostics.armSecondsLeft !== null,
+      15000,
+      "connection diagnostics (pair type, path, bytes, rtt, arm window left)",
+    );
+    const diagDom = await page.evaluate(() => ({
+      conn: document.querySelector('[data-testid="diag-conn"]')?.textContent || "",
+      path: document.querySelector('[data-testid="diag-path"]')?.textContent || "",
+      pair: document.querySelector('[data-testid="diag-pair"]')?.textContent || "",
+      bytes: document.querySelector('[data-testid="diag-bytes"]')?.textContent || "",
+      rtt: document.querySelector('[data-testid="diag-rtt"]')?.textContent || "",
+      arm: document.querySelector('[data-testid="diag-arm"]')?.textContent || "",
+    }));
+    assert(
+      ["host", "srflx", "prflx", "relay"].includes(diagState.diagnostics.pairType),
+      `diagnostics pair type is ${diagState.diagnostics.pairType}`,
+    );
+    assert(diagState.diagnostics.path === "DIRECT" || diagState.diagnostics.path === "RELAYED", `diagnostics path is ${diagState.diagnostics.path}`);
+    assert(
+      diagState.diagnostics.path === (diagState.diagnostics.pairType === "relay" ? "RELAYED" : "DIRECT"),
+      "diagnostics path label does not match the candidate pair type",
+    );
+    assert(diagDom.conn === "bound", `diagnostics connection DOM is '${diagDom.conn}'`);
+    assert(diagDom.path === diagState.diagnostics.path, `diagnostics path DOM is '${diagDom.path}'`);
+    assert(/\d+ \/ \d+/.test(diagDom.bytes), `diagnostics bytes DOM is '${diagDom.bytes}'`);
+    assert(/\d+ ms/.test(diagDom.rtt), `diagnostics round-trip DOM is '${diagDom.rtt}'`);
+    assert(/\d+ s/.test(diagDom.arm), `diagnostics arm window DOM is '${diagDom.arm}'`);
+    assert(diagState.diagnostics.armSecondsLeft > 0, `arm window left is ${diagState.diagnostics.armSecondsLeft}`);
+    out("diagnostics", {
+      pair_type: diagState.diagnostics.pairType,
+      local_type: diagState.diagnostics.localType,
+      remote_type: diagState.diagnostics.remoteType,
+      path: diagState.diagnostics.path,
+      bytes_sent: diagState.diagnostics.bytesSent,
+      bytes_received: diagState.diagnostics.bytesReceived,
+      rtt_ms: diagState.diagnostics.rttMs,
+      arm_seconds_left: diagState.diagnostics.armSecondsLeft,
+      dom_path: diagDom.path,
+      dom_pair: diagDom.pair,
+      dom_rtt: diagDom.rtt,
+      dom_arm: diagDom.arm,
+    });
+
     // ---- D96: input round trip through the canvas -> existing input.tap command -> device
     const beforeXml = uiDump();
     const target = pickInputTarget(beforeXml);
@@ -342,6 +392,8 @@ async function main() {
       "input.tap result",
     );
     assert(sentInput.input.lastStatus === "ok", `input.tap was not ok: ${JSON.stringify(sentInput.input)}`);
+    const tapRoundTripMs = sentInput.input.lastRoundTripMs;
+    assert(typeof tapRoundTripMs === "number" && tapRoundTripMs >= 0, `tap round-trip is ${tapRoundTripMs}`);
     let afterText = beforeText;
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
@@ -364,6 +416,7 @@ async function main() {
       device_text_before: beforeText,
       device_text_after: afterText,
       device_state_changed: true,
+      round_trip_ms: tapRoundTripMs,
     });
 
     // ---- D97: campaign commands over P2P in the CI emulator (not JVM-only)
@@ -434,6 +487,21 @@ async function main() {
       input_device_x: target.center.x,
       input_device_y: target.center.y,
       input_status: sentInput.input.lastStatus,
+      tap_round_trip_ms: tapRoundTripMs,
+      diagnostics_conn_state: diagState.diagnostics.connState,
+      diagnostics_pair_type: diagState.diagnostics.pairType,
+      diagnostics_local_type: diagState.diagnostics.localType,
+      diagnostics_remote_type: diagState.diagnostics.remoteType,
+      diagnostics_path: diagState.diagnostics.path,
+      diagnostics_bytes_sent: diagState.diagnostics.bytesSent,
+      diagnostics_bytes_received: diagState.diagnostics.bytesReceived,
+      diagnostics_rtt_ms: diagState.diagnostics.rttMs,
+      diagnostics_arm_seconds_left: diagState.diagnostics.armSecondsLeft,
+      diagnostics_dom_path: diagDom.path,
+      diagnostics_dom_pair: diagDom.pair,
+      diagnostics_dom_bytes: diagDom.bytes,
+      diagnostics_dom_rtt: diagDom.rtt,
+      diagnostics_dom_arm: diagDom.arm,
       device_state_before: beforeText,
       device_state_after: afterText,
       device_state_changed: true,
@@ -461,7 +529,9 @@ async function main() {
     console.log(
       `CONSOLE_RESULT bound_ms=${boundWallMs} first_state_ms=${withState.firstStateMs} bind_to_first_frame_ms=${bindToFirstFrameMs} ` +
         `frames_10s=${frames10} avg_bps=${avgBitrateBps} canvas_non_uniform=${snap1.video.canvasNonUniform} device_changed=true ` +
-        `denied=${result.denied_status} ${result.denied_error_code} session_end_ms=${result.session_end_wall_ms}`,
+        `denied=${result.denied_status} ${result.denied_error_code} session_end_ms=${result.session_end_wall_ms} ` +
+        `diag_path=${result.diagnostics_path} diag_pair=${result.diagnostics_pair_type} diag_rtt_ms=${result.diagnostics_rtt_ms} ` +
+        `tap_roundtrip_ms=${tapRoundTripMs} arm_left_s=${result.diagnostics_arm_seconds_left}`,
     );
     await context.close();
     return;
@@ -499,12 +569,16 @@ async function main() {
     assert(after.video.framesDecoded === atClose, `frames decoded after close: ${after.video.framesDecoded - atClose}`);
     assert(after.video.decoderState === "closed", `decoder state after close: ${after.video.decoderState}`);
     assert(after.channelState !== "bound", "channel still bound after window close");
+    assert(after.diagnostics.armSecondsLeft === 0, `arm window seconds left after close: ${after.diagnostics.armSecondsLeft}`);
+    const armDomAfter = (await page.textContent('[data-testid="diag-arm"]')) || "";
+    assert(/^0 s$/.test(armDomAfter.trim()), `arm window DOM after close is '${armDomAfter}'`);
     out("expiry_closed", {
       window_closing_epoch_ms: closed.video.windowClosing.atEpochMs,
       window_closing_page_ms: closed.video.windowClosing.atMs,
       frames_at_close: atClose,
       bytes_at_close: bytesAtClose,
       frames_after_close: after.video.framesAfterClose,
+      arm_seconds_left: after.diagnostics.armSecondsLeft,
       notice,
     });
     const result = {
@@ -519,6 +593,8 @@ async function main() {
       bytes_at_close: bytesAtClose,
       frames_after_close: after.video.framesAfterClose,
       frames_decoded_after_close: after.video.framesDecoded - atClose,
+      diagnostics_arm_seconds_left: after.diagnostics.armSecondsLeft,
+      diagnostics_dom_arm: armDomAfter,
       page_state: after.pageState,
       decoder_state: after.video.decoderState,
       channel_state: after.channelState,
