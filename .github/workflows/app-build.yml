@@ -15,6 +15,7 @@ on:
       - "gradlew.bat"
       - "relay/**"
       - "tools/**"
+      - "web/**"
       - ".github/workflows/app-build.yml"
       - ".github/scripts/**"
   pull_request:
@@ -27,6 +28,7 @@ on:
       - "gradlew.bat"
       - "relay/**"
       - "tools/**"
+      - "web/**"
       - ".github/workflows/app-build.yml"
       - ".github/scripts/**"
   workflow_dispatch:
