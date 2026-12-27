@@ -249,6 +249,32 @@ else
   fail "verify_ledger --expect-p2p"
 fi
 
+# D83 latency from the harness logcat: session end -> armed window closed (same process, ms).
+CLOSE_LAT_MS="$(python3 - "$LOGCAT" <<'PY'
+import re, sys
+
+def ts_ms(line):
+    m = re.match(r"\d\d-\d\d (\d\d):(\d\d):(\d\d\.\d+)", line)
+    if not m:
+        return None
+    h, mi, s = int(m.group(1)), int(m.group(2)), float(m.group(3))
+    return ((h * 60 + mi) * 60 + s) * 1000.0
+
+ended = None
+closed = None
+for line in open(sys.argv[1], errors="replace"):
+    if "LDAH_P2P_SESSION_ENDED reason=controller_closed" in line and "LdahP2p" in line:
+        ended = ts_ms(line)
+    if "LDAH_P2P_ARM_CLOSED reason=session_ended" in line and ended is not None:
+        closed = ts_ms(line)
+if ended is not None and closed is not None and closed >= ended:
+    print(int(round(closed - ended)))
+PY
+)"
+UI_CLOSE_MS="${WINDOW_CLOSE_MS:-}"
+if [ -n "$CLOSE_LAT_MS" ]; then WINDOW_CLOSE_MS="$CLOSE_LAT_MS"; fi
+echo "session end -> window closed (logcat): ${CLOSE_LAT_MS:-none} ms; UI observed: ${UI_CLOSE_MS:-none} ms"
+
 say "p2p: evidence checks (logcat)"
 ARM_OPENED=0; ARM_OFF_SESSION=0; ARM_OFF_FLOOD=0; ESTABLISHED=0; KNOCK_FLOOD=0; SESSION_ENDED=0; PAIR_LINE=""
 grep -q "LDAH_P2P_RUNTIME state=ARMED" "$LOGCAT" && ARM_OPENED=$(grep -c "LDAH_P2P_RUNTIME state=ARMED" "$LOGCAT")

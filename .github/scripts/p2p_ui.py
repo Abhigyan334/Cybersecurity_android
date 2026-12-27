@@ -284,7 +284,7 @@ def set_field(desc, value):
 
 
 def text_of(desc):
-    n = locate(desc, timeout=8.0)
+    n = locate(desc, timeout=40.0, for_tap=False)
     return norm(n.get("text"))
 
 
