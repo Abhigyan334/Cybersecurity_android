@@ -1115,6 +1115,17 @@ draft 14 add the `transport` field and four event types, and are tagged `v0.14-c
   emulator (not JVM-only). The manual Chrome-for-Android checklist is in KNOWN_LIMITS.md.
 - D98 limits: no keyframe request path (a decode error restarts the stream); no audio,
   clipboard, pinch or long press; no per-ABI split.
+- Result: CI run 52072474709 on commit `20b3059` (tag `v0.16-contracts`) has workflow
+  conclusion success (`build` and `p2p-control` green; `emulator-smoke` is the
+  informational `continue-on-error` job and its relay script passed, while the onboarding
+  sub-script hit a system ANR dialog). `p2p-control` printed `RESULT: P2P OK`: bind ->
+  first decoded frame 1,144 ms, 324x720 `avc1.42C029` from scrcpy, 10 s sample 99 frames /
+  81,917 bytes / 65,507 bit/s / 0 dropped, canvas non-uniform (range 232, variance 4362.3),
+  canvas tap -> device text change, campaign hold/resume ok over P2P, end session frames
+  after end 0, expiry window `window.closing` push 383 ms, 0 frames after close, 0 leftover
+  `app_process`, 37 ledger rows chain OK (`video_stream_stopped` reasons `session_ended`,
+  `window_expired`), 0 arm codes leaked, budget 29.5 MB/hour and 678.0 hours in 20 GB at
+  the observed rate.
 
 ## CI traps (D44)
 

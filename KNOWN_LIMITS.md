@@ -1,11 +1,13 @@
 # Known limits and open gaps (LDAH)
 
-Current state: Slice 18 (attachment21, D83-D90) — P2P is the real path (normal Settings
-flow, foreground service, system-overlay indicator, per-arm code, local seat enrollment),
-a static browser console (`web/`), campaign hooks over P2P, and the `p2p-control` CI job
-with the Node peer (negative cases) plus headless Chromium (console). Relay behaviour is
-unchanged and stays the default. This file lists what the slice does not do, what it
-costs, and what was not verified.
+Current state: Slice 19 (attachment22, D91-D98) — P2P screen mirroring and input over
+the data channel: pinned scrcpy-server v5.2 as the primary `VideoSource` (pushed and
+started over the existing Kadb ADB entry, no adb forward), H.264 stream chunks on framing
+v0.16 substream 1, WebCodecs decoding to a letterboxed canvas in the static browser
+console, pointer-to-device input mapping, `video.config` reconfiguration, `window.closing`
+push, seat fingerprint confirmation and campaign hold/resume over P2P. Relay behaviour is
+unchanged. This file lists what the slice does not do, what it costs, and what was not
+verified.
 
 ## 1. New third-party code
 
@@ -17,6 +19,7 @@ costs, and what was not verified.
 | `@roamhq/wrtc` | 0.10.0 | BSD-2-Clause | CI test tool `tools/p2p-peer/` only | Not shipped in the APK. |
 | Playwright | 1.66.1 | Apache-2.0 | CI test tool `tools/p2p-console/` only | Pinned in `package-lock.json`; Chromium downloaded by the CI job; not shipped. |
 | `tools/signal-stub/server.mjs` | n/a | in-repo | CI test tool | Zero npm dependencies (hand-rolled WebSocket framing + static server), loopback only. |
+| scrcpy-server (`scrcpy-server-v5.2.jar`) | 5.2 | Apache-2.0 | Vendored in `tools/scrcpy/` and packaged as `assets/scrcpy-server-v5.2.jar` | SHA-256 `24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56`, 734,678 bytes; licence in `tools/scrcpy/LICENSE`. Pushed to the device and launched as `app_process`; not an app dependency. The version string lives in one constant (`ScrcpyVideoSource.SERVER_VERSION`). |
 
 - ABIs shipped: `arm64-v8a` and `x86_64` only (`ndk.abiFilters` in `app/build.gradle.kts`);
   `armeabi-v7a` and `x86` native WebRTC libraries are excluded from the APK.
@@ -32,7 +35,12 @@ costs, and what was not verified.
 | Slice 17 (`v0.14-contracts`), `:app:assembleDebug` (both ABIs) | 35,863,640 | 34.20 | +21,147,754 (+20.17 MiB) |
 | Slice 18 (this tree), `:app:assembleDebug` (both ABIs, local) | 35,911,330 | 34.25 | +21,195,444 (+20.21 MiB) |
 | Slice 18, measured arm64-v8a-only debug build | 20,548,394 | 19.60 | +5,832,508 (+5.56 MiB) |
+| Slice 19 (tag `v0.16-contracts`), CI debug APK (both ABIs) | 36,663,871 | 34.97 | +21,947,985 (+20.93 MiB) |
+| Slice 19, measured arm64-v8a-only debug build (local) | 21,327,380 | 20.34 | +6,611,494 (+6.31 MiB) |
 
+- Slice 19 delta against Slice 18: both-ABI CI APK 36,663,871 vs 35,884,885 = +778,986
+  bytes; arm64-v8a-only 21,327,380 vs 20,548,394 = +778,986 bytes. The delta is almost
+  entirely the bundled `scrcpy-server-v5.2.jar` (734,678 bytes uncompressed).
 - The arm64-v8a-only number is a measurement only (D90: do not change release
   packaging): `app/build.gradle.kts` was temporarily changed to
   `abiFilters += listOf("arm64-v8a")`, `:app:assembleDebug` was run, the APK size was
@@ -45,12 +53,13 @@ costs, and what was not verified.
 
 ## 3. P2P scope limits (by design in this slice)
 
-- **Control plane only.** The data channel carries framed control JSON (envelopes,
-  results, binding). `tunnel.open` / `tunnel.close` envelopes are routed to the same
-  `EnvelopeCommands` handler, but binary tunnel piping over P2P has not been exercised.
-  The mirror is a placeholder in the console ("mirror not wired yet (Slice 19)").
-- **No media.** No audio/video tracks, camera or microphone permission. WebRTC is used
-  only for an ordered, reliable data channel labelled `ldah/ctrl` with no compression.
+- **Data channel only, now with our own stream format.** The data channel carries framed
+  control JSON (envelopes, results, binding, `video.config`, `window.closing`) and kind
+  `0x02` stream chunks tagged with substream id 1 = video (contract v0.16). WebRTC media
+  tracks are still not used; no camera or microphone permission is requested. Audio,
+  clipboard streaming, pinch and long-press input are not in this slice.
+- **Binary tunnel piping over P2P** (`tunnel.open` / `tunnel.close` envelopes) is routed to
+  the same `EnvelopeCommands` handler but still not exercised over P2P.
 - **Normal path needs three preconditions.** Arming is refused (fail closed, on-device
   message, `LDAH_P2P_ARM_REFUSED reason=...`) when: no signalling URL is configured (no
   default exists; `wss://host[:port][/path]`, or `ws://127.0.0.1[:port][/path]` only),
@@ -172,10 +181,11 @@ All three jobs passed: `build`, `emulator-smoke` (relay regression) and `p2p-con
   bps ceiling, `max_fps = 15`. Frames over the fps ceiling are dropped, never queued;
   non-keyframes are dropped when the channel `bufferedAmount` is high. At the 1.5 Mbit/s
   ceiling the stream is about 675 MB per hour; 20 GB lasts about 29.6 hours of continuous
-  mirroring at that ceiling. **Observed** numbers from CI (avg bitrate, MB/hour and hours in
-  20 GB) are recorded after the CI run in the Slice 19 report. This is a screen stream, not
-  a metered-cost estimate; the display content (mostly static UI) usually gives a much
-  lower average than the ceiling.
+  mirroring at that ceiling. **Observed in CI** (run 52072474709, 10 s sample on the
+  Settings screen, 324x720 H.264): average 65,507 bit/s = 29.5 MB/hour, so 20 GB lasts
+  about 678 hours at this screen's rate. The expiry window sent 162,421 bytes in ~17.8 s
+  (about 32.8 MB/hour). A busy screen (video, scrolling) will be higher and closer to the
+  ceiling; these numbers are a measurement on a mostly static screen, not a guarantee.
 - **No keyframe request path.** If the decoder errors, the page sends `video.restart` and
   the harness restarts the stream (one automatic restart on stall after 8 s without a
   frame, then stop with `stop_reason = stalled`).
@@ -199,3 +209,34 @@ All three jobs passed: `build`, `emulator-smoke` (relay regression) and `p2p-con
      `app_process` behind.
   7. Optional: deny/disable WebCodecs or use an old Chrome; the page must show a clear
      "no VideoDecoder" message instead of a blank canvas.
+
+## 7. Slice 19 CI results (run 52072474709, commit `20b3059`, tag `v0.16-contracts`)
+
+Workflow conclusion: **success**. `build` passed, `p2p-control` passed (`RESULT: P2P OK`).
+`emulator-smoke` is the informational job (`continue-on-error: true`); in this run its
+relay script (`emulator-relay.sh`) printed its final all-checks-passed line, but the
+earlier onboarding sub-script hit a system "Pixel Launcher isn't responding" dialog on the
+slow emulator and returned nonzero, so that informational job is shown as failed on this
+run (not caused by this slice; Slice 18's run had the same class of ANR flake).
+
+| Check | Result |
+| --- | --- |
+| `p2p-control` | `RESULT: P2P OK`; 37 ledger rows, chain OK, every row `transport=p2p`; `RESULT: 0 arm codes across artifacts` |
+| Seat fingerprint confirmation (D97) | harness `fp=b05ec946`, page `fp=b05ec946` (match); peer request also shows `fp=d09646e3` |
+| Arm code entry -> channel bound | 468 ms (page-side 401 ms) |
+| Arm code entry -> first `state.get` | 770 ms (first `state.get` 222 ms) |
+| Bind -> first decoded frame | 1,144 ms (frame at page time 1,545 ms) |
+| Video config | `capture_source=scrcpy`, 324x720 (device 1080x2400), `avc1.42C029`, avcC 1,531 bytes, `os_indicator=false` |
+| 10 s video sample | 99 frames decoded, 81,917 bytes, fps 9.9, average 65,507 bit/s, dropped 0, decoder queue depth 0, canvas range 232, variance 4362.3 (non-uniform) |
+| Stats line (page) | `fps 11 · 0.06 Mbit/s · frames 101 · dropped 0 · decoder queue 0 · 324x720 avc1.42C029` |
+| Input round trip (D96) | canvas tap mapped to device (540, 1360), `input.tap` `ok` (accessibility), device text changed `RESULT=seat_enrolled ...` -> `RESULT=refused:invalid_key ...` via uiautomator dump |
+| Campaign over P2P (D97) | `campaign.hold` `ok`, `campaign.resume` `ok`; 2 `p2p` ledger rows (`hold_campaign`, `resume_campaign`) |
+| End session from page | 2,542 ms; `session_ended` reason `controller_closed`; frames after end 0; chunks after close 0; audit row `video_stream_stopped` `stop_reason=session_ended` |
+| Window expiry mid-stream (25 s window) | `window.closing` reason `window_expired`; page state `window_expired`; notice "The arm window expired. The stream stopped. Re-arm the harness to continue."; 169 frames decoded at close, 0 frames/chunks after close; decoder closed; audit row `video_stream_stopped` `stop_reason=window_expired`, `p2p_arm_closed` `window_expired`, `session_ended` `window_closed` |
+| `window.closing` push latency (D97) | 383 ms (harness `LDAH_P2P_WINDOW_CLOSING_SENT` vs page receipt epoch ms) |
+| Leftover `app_process` (D96) | 0 (`ps -A` for `com.genymobile.scrcpy.Server` after the windows closed) |
+| Video audit rows | 2 `video_stream_started` + 2 `video_stream_stopped`, `capture_source=scrcpy`, `codec=h264`, `transport=p2p`, `command_family=screen`; stop reasons `session_ended,window_expired`; max `frames_sent` 169 |
+| Budget (D94) | 29.5 MB/hour observed, 678.0 hours in 20 GB at the observed rate (ceiling: 675 MB/hour, 29.6 hours) |
+| Console page | Chromium 161.0.8219.4; CSP `default-src 'self'`; transfer 92,439 bytes; candidate pair `prflx` |
+| Debug APK size (CI, both ABIs) | 36,663,871 bytes (34.97 MiB); arm64-only local measurement 21,327,380 bytes (20.34 MiB) |
+| Negatives (Node peer) | unchanged: `unknown_knocker` x5 refused, `signature_invalid`, `replayed_nonce`, `expired_nonce`, knock flood -> window closed `knock_flood` |
