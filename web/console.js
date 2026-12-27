@@ -112,14 +112,22 @@
   }
 
   async function loadSeat() {
-    const stored = await dbGet("seat_seed");
-    if (Array.isArray(stored) && stored.length === 32) {
-      await applySeed(new Uint8Array(stored), false);
-      els.seatMsg.textContent = "seat key loaded from IndexedDB";
-      event("seat.loaded");
-    } else {
-      els.seatMsg.textContent = "no seat key yet";
+    // IndexedDB can be briefly busy right after a reload; retry before giving up.
+    for (let attempt = 0; attempt < 12; attempt++) {
+      try {
+        const stored = await dbGet("seat_seed");
+        if (Array.isArray(stored) && stored.length === 32) {
+          await applySeed(new Uint8Array(stored), false);
+          els.seatMsg.textContent = "seat key loaded from IndexedDB";
+          event("seat.loaded");
+          return;
+        }
+      } catch (e) {
+        // retry
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
+    els.seatMsg.textContent = "no seat key yet";
   }
 
   async function generateSeat() {

@@ -121,7 +121,7 @@ async function main() {
     // Reload: the key comes back from IndexedDB.
     await page.reload({ waitUntil: "load" });
     await page.waitForFunction(() => window.__ldahConsole && typeof window.__ldahConsole.getState === "function", null, { timeout: 10000 });
-    const st3 = await waitFor(page, (s) => !!s.seatDisplay, 8000, "seat key loaded from IndexedDB after reload");
+    const st3 = await waitFor(page, (s) => !!s.seatDisplay, 15000, "seat key loaded from IndexedDB after reload");
     assert(st3.seatDisplay === st.seatDisplay && st3.seatId === st.seatId, "seat key not persisted in IndexedDB");
     assert(cspViolations.length === 0, `CSP violations: ${cspViolations.join(" | ")}`);
     const result = {
