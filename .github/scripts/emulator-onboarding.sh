@@ -11,7 +11,7 @@ POLL=artifacts/onboarding-poll.txt
 : > "$POLL"
 exec > >(tee -a "$POLL") 2>&1
 # Slice 21 (CI cycle time): every device call is bounded so a wedged emulator fails fast.
-adb() { timeout "${ADB_TIMEOUT:-30}" command adb "$@"; }
+adb() { timeout "${ADB_TIMEOUT:-30}" adb "$@"; }
 
 UI="python3 .github/scripts/ui.py"
 SVC="dev.ldah.harness/.persistence.HarnessAccessibilityService"

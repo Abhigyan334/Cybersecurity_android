@@ -7,7 +7,7 @@ set -euo pipefail
 cd "${GITHUB_WORKSPACE:-.}"
 mkdir -p artifacts
 # Slice 21 (CI cycle time): every device call is bounded so a wedged emulator fails fast.
-adb() { timeout "${ADB_TIMEOUT:-30}" command adb "$@"; }
+adb() { timeout "${ADB_TIMEOUT:-30}" adb "$@"; }
 
 APK="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
 echo "Installing $APK"
