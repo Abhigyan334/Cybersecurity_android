@@ -512,6 +512,14 @@
   }
 
   function onDecodedFrame(frame) {
+    if (channelState === "ended" || channelState === "window_expired" || channelState === "window_closed") {
+      // D93: a frame that was already in the decoder queue when the session ended or the window
+      // closed is not shown or counted; the stream is stopped.
+      try {
+        frame.close();
+      } catch {}
+      return;
+    }
     video.framesDecoded += 1;
     const now = performance.now();
     const rel = Math.round(now - connectStartedAt);
