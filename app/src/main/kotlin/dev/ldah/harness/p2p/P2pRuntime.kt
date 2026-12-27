@@ -184,14 +184,20 @@ object P2pRuntime {
         HarnessSessionService.start(app)
         val listener = object : P2pTransportListener {
             override fun onIndicator(state: String, seatFingerprint: String?) {
-                P2pRuntime.state = state
                 when (state) {
-                    "ARMED" -> overlay?.update("ARMED", "seat=${P2pRuntime.seatId}", armCodeDisplay)
+                    "ARMED" -> {
+                        P2pRuntime.state = "ARMED"
+                        overlay?.update("ARMED", "seat=${P2pRuntime.seatId}", armCodeDisplay)
+                    }
                     "ACTIVE" -> {
+                        P2pRuntime.state = "ACTIVE"
                         armCodeDisplay = null
                         overlay?.update("ACTIVE", "seat=${P2pRuntime.seatId} fp=${seatFingerprint ?: ""}", null)
                     }
-                    "DOWN" -> Unit
+                    // "DOWN" only takes the indicator down: it arrives just after the window
+                    // close callback, and finishOff/onArmClosed already set the state to OFF.
+                    // Writing another state here would leave the runtime stuck out of OFF.
+                    else -> Unit
                 }
             }
 

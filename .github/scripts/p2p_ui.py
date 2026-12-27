@@ -117,7 +117,7 @@ def dump_visible(limit=36):
     return " | ".join(out)
 
 
-def locate(desc, timeout=60.0):
+def locate(desc, timeout=60.0, for_tap=True):
     deadline = time.time() + timeout
     step = 0
     last_swipe = 0.0
@@ -131,7 +131,8 @@ def locate(desc, timeout=60.0):
                 # navigation bar is visible to a dump but a tap there goes to the system bar.
                 # Keep the tap point well inside the safe area.
                 _, screen_h = screen_size()
-                if c[1] < 170 or c[1] > screen_h - 140:
+                bottom_margin = 140 if for_tap else 40
+                if c[1] < 170 or c[1] > screen_h - bottom_margin:
                     if time.time() - last_swipe >= 0.5:
                         swipe("down" if c[1] < 170 else "up")
                         last_swipe = time.time()
@@ -225,8 +226,17 @@ def wait_text(desc, prefix, timeout=45.0):
     deadline = time.time() + timeout
     last = None
     while time.time() < deadline:
-        xml = dump_xml()
-        n = find_desc(xml, desc)
+        n = None
+        try:
+            n = find_desc(dump_xml(), desc)
+        except SystemExit:
+            n = None
+        if n is None:
+            # Not on screen: scroll it into view, then keep polling its text.
+            try:
+                n = locate(desc, timeout=min(12.0, max(2.0, deadline - time.time())), for_tap=False)
+            except SystemExit:
+                n = None
         if n is not None:
             value = norm(n.get("text"))
             last = value
@@ -240,8 +250,16 @@ def wait_text(desc, prefix, timeout=45.0):
 def write_arm_codes(latest_file, list_file, timeout=30.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        xml = dump_xml()
-        n = find_desc(xml, "arm_code_text")
+        n = None
+        try:
+            n = find_desc(dump_xml(), "arm_code_text")
+        except SystemExit:
+            n = None
+        if n is None:
+            try:
+                n = locate("arm_code_text", timeout=min(10.0, max(2.0, deadline - time.time())), for_tap=False)
+            except SystemExit:
+                n = None
         value = norm(n.get("text")) if n is not None else ""
         if ARM_RE.match(value):
             old = os.umask(0o077)
