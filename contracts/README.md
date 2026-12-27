@@ -1231,6 +1231,23 @@ Android, MediaProjection fallback (dormant, consent flow not wired), production
 signalling service, audio / clipboard / pinch / long press (not built), per-ABI split APK
 (measured only), and behaviour after phone reboot beyond app-private file persistence.
 
+### Final CI run (v1.0.0 gate)
+
+Final CI run **52093126283** (run conclusion success): `build` success, `p2p-control`
+success, `v1-gate` success; the informational relay regression job failed on its D71 A
+device-admin removal UI step and D13 release flow, which does not block a release (it
+passed on run 52086563836). `v1-gate` printed:
+
+```
+RESULT: V1.0 GATE enroll=ok seat_fp=6019417f arm=ok bind_ms=453 first_frame_ms=946 frames_10s=99 tap_round_trip_ms=56 end=ok ledger_chain_ok=1 leftover_processes=0 canvas_non_uniform=1 window_closing_push_ms=194 diag_path=DIRECT diag_pair=prflx diag_rtt_ms=1 arm_window_left_s=132 budget_mb_per_hour=28.6 hours_in_20gb=699.3
+```
+
+Same run: bind -> first frame 946 ms, 10 s sample 99 frames / 63,610 bit/s / 0 dropped, tap
+round trip 56 ms, `window.closing` push 194 ms, expiry page state `window_expired`, 173
+frames at close, 0 frames after close, ledger 37 rows with chain OK, 0 arm codes across
+artifacts, no leftover `app_process`, diagnostics `DIRECT` / `prflx` / 1 ms / arm window
+left 132 s, 28.6 MB/hour and 699.3 hours in 20 GB.
+
 ### Final compliance read: D1..D103
 
 Status values: **Done** (implemented and exercised where CI or unit tests can), **Done
