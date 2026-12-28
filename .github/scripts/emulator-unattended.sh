@@ -220,6 +220,12 @@ done
 echo "first_run_card_gone_after_bind=$CARD_GONE"
 [ "$CARD_GONE" = "1" ] || fail "first-run card did not disappear when Accessibility bound"
 timeout 20 $ADB logcat -d -s LdahSetup:I > "$FIRST_RUN_LOGCAT" 2>/dev/null || true
+# The system Accessibility settings page can stay on top after the service binds; close
+# it (force-stop Settings only, settings values persist) and bring the harness back.
+timeout 30 $ADB shell am force-stop com.android.settings || true
+sleep 1
+timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias >/dev/null || true
+sleep 1
 ui wait seat_result "RESULT=idle" 60 || fail "Settings screen not shown after Accessibility bound"
 # Back to the Slice 23 starting state: Accessibility off, process stopped, the negative phase
 # seeds Accessibility while the device is locked.
