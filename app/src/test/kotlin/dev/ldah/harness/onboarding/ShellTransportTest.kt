@@ -65,7 +65,7 @@ class ShellTransportTest {
         assertEquals(true, (map["already_listening_5555"] as dev.ldah.harness.audit.JsonValue.Bool).value)
         assertEquals("empty", (map["service_adb_tcp_port_before"] as dev.ldah.harness.audit.JsonValue.Str).value)
         assertEquals("5555", (map["service_adb_tcp_port_after"] as dev.ldah.harness.audit.JsonValue.Str).value)
-        assertEquals(5557.0, (map["spare_port"] as dev.ldah.harness.audit.JsonValue.Num).value)
+        assertEquals(5557, (map["spare_port"] as dev.ldah.harness.audit.JsonValue.Num).value.toInt())
         assertEquals(true, (map["spare_verified"] as dev.ldah.harness.audit.JsonValue.Bool).value)
         assertEquals(true, (map["back_on_fixed"] as dev.ldah.harness.audit.JsonValue.Bool).value)
         assertEquals("5557", (map["service_adb_tcp_port_spare"] as dev.ldah.harness.audit.JsonValue.Str).value)
