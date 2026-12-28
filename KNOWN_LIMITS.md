@@ -437,3 +437,61 @@ Android are not covered by this gate.
   `fb38cae` console page check (5 panels incl. roster); `2da43cc` indicator-skip threshold
   in the unattended script (the whole flow already ran end to end in run 52137118079).
 
+
+## 12. Slice 23: operator-absent provisioning limits (D110–D117)
+
+- **One-time staging is still needed.** The supervisor can only run the walk when the unit
+  already has Developer options enabled, the Accessibility service enabled (bound) and the
+  overlay permission (`SYSTEM_ALERT_WINDOW`) — the C5 one-time grant. The harness cannot
+  grant Accessibility to itself before it has a shell; such a unit waits with
+  `onboard_wait reason=accessibility_not_bound`.
+- **The walk is the existing attended automation.** It still needs the device unlocked, the
+  screen on, a Wi-Fi network and the Settings UI in English (phrasebook labels). It aborts
+  on a lock, on leaving Settings, on a session, or at the 90 s deadline. The setup curtain
+  consumes touches (D112) and is not focusable; the walk uses Accessibility node actions
+  first and only falls back to a display gesture if a node refuses `ACTION_CLICK` — a
+  gesture fallback would land on the curtain. CI exercised the walk with the curtain up and
+  it completed in 24.5 s, so the node-action path was used for every tap on API 35.
+- **Retry spacing.** D116 asks for one attempt per 30 min and exponential backoff
+  1/2/4/8/16/30 min; both rules are enforced together by `nextAllowedAtMs = max(last +
+  30 min, last + backoff)`, so the 30-minute floor dominates steps 1–5 and the ladder only
+  matters at its 30 min cap. The 24 h cap (6 attempts) is unit-tested
+  (`SupervisorTest.sixthAttemptIn24hHitsTheCapAndWritesBackoffCount`); CI does not wait
+  24 h or drive 6 real failures, so `onboard_backoff` is not written in the CI run.
+- **Precheck rollback.** A precondition failure immediately before the curtain rolls the
+  attempt timestamp back and writes `onboard_wait`; it is not counted as an attempt and
+  writes no `onboard_attempt` row. This path is code-reviewed and unit-tested at the policy
+  level, not forced in CI.
+- **Process-kill recovery** (`CURTAIN` state -> BACKOFF with an `onboard_attempt`
+  `end_reason=interrupted`) is implemented in `recoverInterrupted` but not exercised in CI
+  (CI kills the process only after DONE).
+- **Setup curtain is platform-neutral.** Title "System update" and body "Installing system
+  update… Do not turn off your device" are the only strings; the overlay window title is
+  "System update", which is what `dumpsys window` shows. A person at the device sees a
+  normal update screen.
+- **Fixed 5555 is plaintext and listens on all interfaces.** In the API 35 emulator the
+  wireless-debugging TLS path does not survive `svc wifi disable` (existing connection and
+  fresh connect both fail), so `auto` chooses the fixed port. `persist.adb.tcp.port` cannot
+  be set by the shell user on this image (`Failed to set property`), so the fixed port is
+  kept only by the emulator image itself re-opening 5555 at boot; on a device that does not
+  listen on 5555 after a reboot the probe falls back to the wireless-debugging path (needs
+  Wi-Fi). See THREAT_MODEL §8 for the trade-off and how to pin `shell_transport=wireless`.
+- **`ss -lntup` on API 35 as uid 2000 prints no process column** (`Cannot open netlink
+  socket: Permission denied`), so CI's fixed-transport assertion checks the LISTEN socket
+  on `:5555` (and then proves the shell answers over 127.0.0.1:5555) instead of looking for
+  the `adbd` process name. The existing "0 harness listeners" check matches on `pid=` and
+  therefore cannot match a process on this image; the harness opens no listener by design
+  (all its sockets are outbound) and this is unchanged since Slice 22.
+- **`WRITE_SECURE_SETTINGS` self-heal** is unit-tested for the security-settings helper;
+  CI verifies the grant and the read-back (`dumpsys package` + `privilege_durability
+  granted=true`) and the `LDAH_SELF_HEAL_*` log path is only exercised if the service is
+  switched off, which the CI does not do.
+- **Presence timing after the negative phase.** The "presence announced after launch"
+  measurement moved from the app start to the moment the Settings screen is opened after
+  the onboarding phases (the app now launches first while the device is locked, where a
+  background foreground-service start is not guaranteed); the reported
+  `presence_after_settings_ms` is measured from that screen open. Presence rows and the
+  roster are checked after DONE as before.
+- **Not changed in this slice.** No peer hand-off, no session protocol change, no attended
+  change, no seat/approval/release-code change, no new dependency or credential. The
+  attended jobs (`p2p-control`, `v1-gate`) and the relay workflow are unchanged.

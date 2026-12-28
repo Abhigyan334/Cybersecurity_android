@@ -66,8 +66,6 @@ object OnboardingSupervisor {
     @Volatile
     private var selfHealThread: Thread? = null
     @Volatile
-    private var lastProbeElapsedMs = 0L
-    @Volatile
     private var noPermissionLogged = false
 
     fun isRunning(): Boolean = attemptRunning.get()
@@ -176,19 +174,9 @@ object OnboardingSupervisor {
         cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     }.getOrDefault(false)
 
-    /** D111/D115: a network change re-evaluates the state and probes the durable shell. */
+    /** D111/D115: a network change re-evaluates the state (and re-probes the durable shell when DONE). */
     private fun onNetworkChanged(app: Context, wifi: Boolean) {
-        Thread({
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastProbeElapsedMs > 3000L) {
-                lastProbeElapsedMs = now
-                val record = store(app).load()
-                if (record.state == SupervisorState.DONE && record.transportDecided) {
-                    runCatching { ShellTransportRuntime.probe(app) }
-                }
-            }
-            trigger(app, if (wifi) "network_available" else "network_lost")
-        }, "ldah-onboard-net").start()
+        trigger(app, if (wifi) "network_available" else "network_lost")
     }
 
     /** D111/D116: evaluate the state machine. Single-flight; the attempt runs on a thread. */
@@ -206,13 +194,10 @@ object OnboardingSupervisor {
             if (attemptRunning.get()) return
             val record = store(app).load()
             // D115/D117: once DONE, every trigger (boot, presence start, periodic job, network
-            // change) re-probes the durable shell endpoint, throttled to one probe per 3 s.
+            // change) re-probes the durable shell endpoint and logs one LDAH_SHELL_TRANSPORT
+            // line. Triggers are infrequent (network changes, boot, job), so no extra throttle.
             if (record.state == SupervisorState.DONE && record.transportDecided) {
-                val elapsed = SystemClock.elapsedRealtime()
-                if (elapsed - lastProbeElapsedMs > 3000L) {
-                    lastProbeElapsedMs = elapsed
-                    probeDurable = true
-                }
+                probeDurable = true
             }
             val env = OnboardingPreconditions.probe(app, false)
             val decision = SupervisorPolicy.decide(System.currentTimeMillis(), env, record, reason)
