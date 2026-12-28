@@ -718,3 +718,55 @@ unattended-control, v1-gate all success; relay regression run 52237039858 succes
   behaviour; the only CI check changed in the blocking jobs is the old ICE URL policy in
   `emulator-p2p.sh`, replaced by the D127 default-STUN-only policy.
 
+## 16. Slice 25 CI results (D126–D132)
+
+**Green run.** App build run **52279188722** on code commit `5729cc6` (tag `v1.4-contracts`):
+`build`, `p2p-control`, `unattended-control` and `v1-gate` all **success**. Relay regression
+run **52279188861** (same commit) **success**. `live-transport` workflow run **52257570426**
+(commit `ae7b4a5`, same Slice 25 code) **success**: repository variable `LDAH_RELAY_URL` is
+unset, job `not-configured` printed `RESULT: LIVE SKIPPED reason=repository variable
+LDAH_RELAY_URL is not set`, job `live-transport` was skipped.
+
+| Check | Result |
+| --- | --- |
+| Worker unit tests (local) | `node --test tools/signal-relay/test/worker.test.mjs`: 10 tests, 10 pass, 0 fail |
+| Console core check (local) | `node tools/p2p-console/core-check.mjs`: `CORE CHECK OK` (ICE default, custom STUN+TURN, invalid vectors) |
+| Live check, local loopback stub, default ICE | `connect_ms=5026 round_trip_ms=1 pair_types=host selected_pair_type=host+host ice_entries=1 ice_turn=false` -> `RESULT: LIVE PASS` |
+| Live check, local loopback stub, custom STUN+TURN JSON | `connect_ms=5025 round_trip_ms=0 pair_types=host selected_pair_type=host+host ice_entries=2 ice_turn=true ice_source=configured` -> `RESULT: LIVE PASS`; no credential in output |
+| `live-transport` job | Not configured (`LDAH_RELAY_URL` unset) -> clean skip; real `wss://` rendezvous not run |
+| D127 ICE policy (`p2p-control`) | `provider_in_repo=0 ice_url_in_apk=0 default_stun_in_apk=1 bad_ice_urls= apk_bytes=36764207` |
+| ICE entries, provisioning without `ice_servers` (default) | 1 entry, turn=false: `LDAH_ICE_CONFIG entries=1 turn=false` x2 in logcat; 2 `ice_config_applied` rows (`entries=1`, `turn=false`); `p2p-control` ledger 40 rows with 3 `ice_config_applied` rows; `verify_ledger --expect-onboard` passes |
+| ICE entries, custom `ice_servers` | Unit tests only (`ProvisioningTest` valid STUN+TURN list, 11 invalid cases; `core-check` vectors; live check `ice_entries=2 ice_turn=true`). No emulator run with custom provisioning in CI |
+| `p2p-control` numbers | entry->bound 5797 ms, entry->first `state.get` 6162 ms (235 ms), bind->first frame 945 ms, 10 s: 100 frames, 71,433 bit/s, 0 dropped; session end->window closed 2 ms; `window.closing` push 873 ms; pair `prflx` (`local_type=prflx remote_type=host`); RTT 1 ms; tap round trip 78 ms; ledger 40 rows, chain OK; 0 arm codes; Chromium 161.0.8219.4; CSP `default-src 'self'`; page transfer 119,408 bytes |
+| `unattended-control` numbers | onboarding walk 14,587 ms, curtain 14,663 ms, trigger->attempt 4,839 ms, trigger->DONE 30,876 ms, transport fixed 5555; reboot shell back 21,964 ms, restore 39,762 ms, 0 new attempts, 1 presence start; `boot_shell_unavailable=1`, `wifi_restore_ok=1`; presence after Settings 5,928 ms; knock->bound 5,732 ms; ledger 47 rows after reboot, chain OK, `verify_ledger --expect-unattended --expect-onboard` passes; `slice25 ice_config_default_lines=2 ice_config_applied_rows=2 ice_config_turn_false_rows=2`; 0 arm codes; no listening socket owned by the harness |
+| APK size | attended 36,764,207 bytes (same as Slice 24); unattended 36,764,455 bytes (+248 bytes vs attended; +2 bytes vs Slice 24 unattended 36,764,453 bytes); `apk_delta_bytes=248` |
+| `v1-gate` | `RESULT: V1.0 GATE enroll=ok seat_fp=4426f973 arm=ok bind_ms=5797 first_frame_ms=945 frames_10s=100 tap_round_trip_ms=78 end=ok ledger_chain_ok=1 leftover_processes=0 canvas_non_uniform=1 window_closing_push_ms=873 diag_path=DIRECT diag_pair=prflx diag_rtt_ms=1 arm_window_left_s=126 budget_mb_per_hour=32.1 hours_in_20gb=623.1` |
+
+**Iterations before green.** The blocking emulator jobs were hit by slow-runner ANR and
+clock-skew flakes after the code was correct. Fixes were CI-script only:
+- `f751f23` first push: `live-transport.yml` had an unquoted `run:` scalar with a colon
+  (YAML parse error, run name shown as the file path); quoted block scalar in `ae7b4a5`.
+- `0c7d862` (`p2p-control` failed: `default_stun_in_apk=0`): `grep -q` closed the pipe early
+  and `unzip|strings` got SIGPIPE under `pipefail`; replaced with `grep -c`.
+- `209c209` (`p2p-control` and `v1-gate` passed; `unattended-control` failed): a random UUID
+  in the ledger (`6427-4532-4667`) matched the arm-code shape `[A-Z2-7]{4}-...`; strip
+  lowercase UUIDs before the scan (`0f31dac`).
+- `d11c4c5` (`unattended-control` passed; `p2p-control` ANR during URL field set): widened
+  unattended waits; then `6aa0997` raised UI set retries (10 per field, 6 outer URL loops).
+- `4f37ae1` (unattended stuck on the system Accessibility settings page): force-stop
+  `com.android.settings` and relaunch the harness Settings intent after binding.
+- `1e11ac8` (Pixel Launcher ANR during the onboarding walk): periodic `anr_dismiss.py`
+  during the walk loop; `56ea008` also stops Pixel Launcher once before the walk;
+  `cbc348d` retries the screen-off start and Accessibility binding while waiting for
+  `device_locked`/`screen_off` and `no_wifi`.
+- `3d4ba78` (`p2p-control` video evidence failed with `window_closing_push_ms=-89`):
+  browser epoch vs device logcat clock skew; accept -500..2000 ms.
+- `5729cc6` (`unattended-control` failed: `presence announced ... got -514 ms`): require a
+  new idle presence line after the Settings screen opens instead of matching a stale line;
+  green.
+
+**Not verified / limits.** The Cloudflare Worker was not deployed to a real account; the
+real `wss://` relay (and optional TURN) was not tested (job skipped); the console **ICE
+servers** field was not viewed in a browser; custom `ice_servers` provisioning was not run
+on the emulator; the worker tests use a fake Durable Object context; dashboard steps in
+`tools/signal-relay/README.md` are written, not executed.

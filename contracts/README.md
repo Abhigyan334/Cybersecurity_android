@@ -1867,6 +1867,7 @@ attempt timestamp back, writes no `onboard_attempt`, and goes back to WAITING/BA
   THREAT_MODEL §2 note and §10 (operator-owned relay, public provisioning), KNOWN_LIMITS
   §15–§16, tools/signal-relay/README.md.
 - Tags: `v1.4-contracts` (contracts). Audit schema draft 20.
+- D132 CI result: app build run 52279188722 on code commit 5729cc6 (tag `v1.4-contracts`) green (`build`, `p2p-control`, `unattended-control`, `v1-gate`); relay regression run 52279188861 green; `live-transport` run 52257570426 green with clean skip (`LDAH_RELAY_URL` unset: `RESULT: LIVE SKIPPED reason=repository variable LDAH_RELAY_URL is not set`); worker unit tests local 10/10 pass; default ICE in CI `LDAH_ICE_CONFIG entries=1 turn=false` x2, 2 `ice_config_applied` rows `entries=1 turn=false`, 3 rows in `p2p-control` ledger; `default_stun_in_apk=1`, `ice_url_in_apk=0`, `provider_in_repo=0`; APK attended 36,764,207 bytes, unattended 36,764,455 bytes (+248). Numbers and iteration history in KNOWN_LIMITS §16.
 
 | Decision | Status | Evidence |
 | --- | --- | --- |
