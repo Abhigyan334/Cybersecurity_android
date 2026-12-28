@@ -665,10 +665,12 @@ echo "presence_start=$PRESENCE_START knocks_accepted=$PRESENCE_ACCEPTED sessions
 
 # D109: NO 12-character arm code anywhere (logcat, ledger, artifacts, poll).
 ARM_CODE_PATTERN='[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}'
+# Strip lowercase UUIDs first: a UUID part such as 6427-4532-4667 has the same shape.
+UUID_STRIP='s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}//g'
 ARM_HITS=0
 for f in "$LOGCAT" "$LEDGER" "$POLL" "$CONSOLE_ROSTER" "$PEER_LOG" "$SIG_LOG"; do
   [ -f "$f" ] || continue
-  n="$(grep -cE "$ARM_CODE_PATTERN" "$f" 2>/dev/null || true)"
+  n="$(sed -E "$UUID_STRIP" "$f" 2>/dev/null | grep -cE "$ARM_CODE_PATTERN" 2>/dev/null || true)"
   if [ "${n:-0}" != "0" ]; then
     echo "arm-code-shaped text in $f: $n"
     ARM_HITS=$((ARM_HITS + n))
@@ -790,7 +792,7 @@ if [ "$REBOOT_CHECK" = "1" ]; then
   ARM_HITS=0
   for f in "$LOGCAT" "$BOOT_LOGCAT" "$LEDGER" "$POLL" "$CONSOLE_ROSTER" "$PEER_LOG" "$SIG_LOG"; do
     [ -f "$f" ] || continue
-    n="$(grep -cE "$ARM_CODE_PATTERN" "$f" 2>/dev/null || true)"
+    n="$(sed -E "$UUID_STRIP" "$f" 2>/dev/null | grep -cE "$ARM_CODE_PATTERN" 2>/dev/null || true)"
     if [ "${n:-0}" != "0" ]; then
       echo "arm-code-shaped text in $f: $n"
       ARM_HITS=$((ARM_HITS + n))
