@@ -55,7 +55,7 @@ object HandoffShare {
     fun buildSendIntent(context: Context, export: HandoffExport): Intent {
         val app = context.applicationContext ?: context
         val clip = ClipData.newUri(app.contentResolver, export.fileName, export.uri)
-        return buildSendIntent(inviteText(app), export.uri, export.fileName, clip)
+        return buildSendIntent(HandoffExporter.inviteText(app), export.uri, export.fileName, clip)
     }
 
     /** The standard chooser wrap used by the Settings hand-off card. */
