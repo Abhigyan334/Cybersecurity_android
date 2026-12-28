@@ -462,7 +462,9 @@ video_ok = (
     and exp_after_decode == 0
     and "expired" in exp_notice.lower()
     and "re-arm" in exp_notice.lower()
-    and 0 <= push_ms <= 2000
+    # Small negative values are clock skew between the browser Date.now epoch and the device
+    # logcat clock (the page can see the closing frame a few ms before the device timestamp).
+    and -500 <= push_ms <= 2000
     and leftover == 0
     and started >= 2
     and stopped >= 2
