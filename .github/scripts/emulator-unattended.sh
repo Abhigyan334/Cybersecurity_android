@@ -336,6 +336,9 @@ for _ in $(seq 1 30); do
   if timeout 10 $ADB shell echo ok >/dev/null 2>&1; then break; fi
   sleep 1
 done
+# The tcpip:5555 / tcpip:5557 restarts of adbd drop `adb reverse` tunnels. Re-add the
+# loopback signalling tunnel so the device presence connection recovers for the roster.
+timeout 30 $ADB reverse "tcp:$PORT" "tcp:$PORT" || true
 TRANSPORT_BEFORE_LINE="$(echo "$ONBOARD_LC" | grep -m1 "LDAH_TRANSPORT_BEFORE" || true)"
 TRANSPORT_SWITCH_LINE="$(echo "$ONBOARD_LC" | grep -m1 "LDAH_TRANSPORT_SWITCH request=tcpip:5555" || true)"
 TRANSPORT_AFTER_LINE="$(echo "$ONBOARD_LC" | grep -m1 "LDAH_TRANSPORT_AFTER" || true)"
@@ -718,7 +721,9 @@ if [ "$REBOOT_CHECK" = "1" ]; then
   SHELL_BACK_AFTER_BOOT_MS=$(( $(date +%s%3N) - T_BOOT ))
   echo "boot with Wi-Fi on: restored=$BOOT_RESTORED boot_to_restore_ms=$SHELL_BACK_AFTER_BOOT_MS"
   [ "$BOOT_RESTORED" = "1" ] || fail "the shell was not restored via the Wi-Fi path after reboot"
+  # The restore's tcpip:5555 restart drops `adb reverse` tunnels again; re-add the CI one.
   sleep 2
+  timeout 30 $ADB reverse "tcp:$PORT" "tcp:$PORT" || true
   for _ in $(seq 1 30); do
     if timeout 10 $ADB shell echo ok >/dev/null 2>&1; then break; fi
     sleep 1
