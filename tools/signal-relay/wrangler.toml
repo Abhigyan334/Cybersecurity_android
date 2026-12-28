@@ -1,0 +1,23 @@
+# D126 (Slice 25): LDAH signal relay (Cloudflare Worker + Durable Object).
+# Deploy from a terminal with `npx wrangler deploy` (see README.md for the dashboard-only
+# path). No account id, API token or URL is stored in this repository.
+name = "ldah-signal-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# The console page in web/ is served from the same origin as the relay, so the page's
+# CSP `default-src 'self'` allows its WebSocket to /signal/room/<id>. Directory is
+# relative to this file.
+[assets]
+directory = "../../web"
+binding = "ASSETS"
+
+[[durable_objects.bindings]]
+name = "SIGNAL_ROOM"
+class_name = "SignalRoom"
+
+# Free-plan Durable Objects are SQLite-backed only (D130).
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SignalRoom"]

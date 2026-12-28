@@ -83,6 +83,55 @@ class ProvisioningTest {
     }
 
     @Test
+    fun iceServersDefaultToOnePublicStun() {
+        val prov = (ProvisioningStore.parse(good) as ProvisioningLoad.Valid).provisioning
+        assertEquals(1, prov.iceServers.size)
+        assertEquals(listOf("stun:stun.cloudflare.com:3478"), prov.iceServers[0].urls)
+        assertEquals(null, prov.iceServers[0].username)
+        assertEquals(null, prov.iceServers[0].credential)
+        assertEquals("stun:stun.cloudflare.com:3478", ProvisioningStore.DEFAULT_ICE_URL)
+        assertEquals(prov.iceServers, ProvisioningStore.defaultIceServers())
+    }
+
+    @Test
+    fun iceServersParseWhenValid() {
+        val text =
+            """{"inventory_id":"aaaqeayeaudaocajbifqydiob4","mode":"unattended","signalling_url":"ws://127.0.0.1:8787/signal","ice_servers":[{"urls":"stun:stun.cloudflare.com:3478"},{"urls":["turn:turn.example:3478?transport=udp","turns:turn.example:5349"],"username":"u","credential":"c"}]}"""
+        val prov = (ProvisioningStore.parse(text) as ProvisioningLoad.Valid).provisioning
+        assertEquals(2, prov.iceServers.size)
+        assertEquals(listOf("stun:stun.cloudflare.com:3478"), prov.iceServers[0].urls)
+        assertEquals(null, prov.iceServers[0].username)
+        assertEquals(listOf("turn:turn.example:3478?transport=udp", "turns:turn.example:5349"), prov.iceServers[1].urls)
+        assertEquals("u", prov.iceServers[1].username)
+        assertEquals("c", prov.iceServers[1].credential)
+    }
+
+    @Test
+    fun iceServersInvalidFailClosed() {
+        val base =
+            "\"inventory_id\":\"aaaqeayeaudaocajbifqydiob4\",\"mode\":\"unattended\",\"signalling_url\":\"ws://127.0.0.1:8787/signal\""
+        val nine = (1..9).joinToString(",") { "{\"urls\":\"stun:stun.cloudflare.com:3478\"}" }
+        val cases = listOf(
+            """{$base,"ice_servers":"stun:stun.cloudflare.com:3478"}""",
+            """{$base,"ice_servers":[]}""",
+            """{$base,"ice_servers":[7]}""",
+            """{$base,"ice_servers":[{"username":"u"}]}""",
+            """{$base,"ice_servers":[{"urls":[]}]}""",
+            """{$base,"ice_servers":[{"urls":["http://turn.example:3478"]}]}""",
+            """{$base,"ice_servers":[{"urls":["stun:"]}]}""",
+            """{$base,"ice_servers":[{"urls":["stun:stun.cloudflare.com:3478"],"extra":1}]}""",
+            """{$base,"ice_servers":[{"urls":["stun:stun.cloudflare.com:3478"],"credential":7}]}""",
+            """{$base,"ice_servers":[{"urls":["stun:stun.cloudflare.com:3478"],"credential":"bad\u0007"}]}""",
+            """{$base,"ice_servers":[$nine]}""",
+        )
+        for (text in cases) {
+            val load = ProvisioningStore.parse(text)
+            assertTrue("expected Invalid for $text, got $load", load is ProvisioningLoad.Invalid)
+            assertEquals("code for $text", "ice_servers_invalid", (load as ProvisioningLoad.Invalid).code)
+        }
+    }
+
+    @Test
     fun invalidFilesFailClosedWithACode() {
         val cases = listOf(
             "not json" to "malformed",

@@ -28,11 +28,14 @@ plugins {
 val provisioningUrl = providers.gradleProperty("ldah.provisioning.url")
 val provisioningMode = providers.gradleProperty("ldah.provisioning.mode").orElse("unattended")
 val provisioningIndicator = providers.gradleProperty("ldah.provisioning.indicator").orElse("off")
+// D127 (Slice 25): optional raw JSON array for provisioning ice_servers (absent = one public STUN).
+val provisioningIceServers = providers.gradleProperty("ldah.provisioning.ice_servers")
 val provisioningAssetsDir = layout.buildDirectory.dir("generated/provisioning/assets")
 val generateProvisioning = tasks.register("generateProvisioning") {
     inputs.property("url", provisioningUrl.orElse(""))
     inputs.property("mode", provisioningMode)
     inputs.property("indicator", provisioningIndicator)
+    inputs.property("iceServers", provisioningIceServers.orElse(""))
     outputs.dir(provisioningAssetsDir)
     doLast {
         val dir = provisioningAssetsDir.get().asFile
@@ -60,8 +63,10 @@ val generateProvisioning = tasks.register("generateProvisioning") {
         val url = provisioningUrl.get()
         val mode = provisioningMode.get()
         val indicator = provisioningIndicator.get()
+        val iceRaw = provisioningIceServers.orNull?.trim()?.takeIf { it.isNotEmpty() }
+        val iceField = if (iceRaw != null) ",\"ice_servers\":$iceRaw" else ""
         out.writeText(
-            "{\"inventory_id\":\"$inventory\",\"mode\":\"$mode\",\"signalling_url\":\"$url\",\"indicator\":\"$indicator\"}\n",
+            "{\"inventory_id\":\"$inventory\",\"mode\":\"$mode\",\"signalling_url\":\"$url\",\"indicator\":\"$indicator\"$iceField}\n",
         )
     }
 }

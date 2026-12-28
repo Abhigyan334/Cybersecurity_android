@@ -1784,6 +1784,100 @@ attempt timestamp back, writes no `onboard_attempt`, and goes back to WAITING/BA
 | D125 Receiver first-run card | Done | `SettingsActivity` first-run card; CI card shown → button → bound → card gone |
 | D126 Evidence | Done | schema draft 19, `verify_ledger.py --expect-onboard`, CI script; `KNOWN_LIMITS.md` §14 |
 
+## Slice 25 (D126–D132): live transport (hosted relay, ICE from provisioning, hosted console)
+
+**Contract additions (draft 20).**
+- `contracts/schemas/audit.schema.json` draft 20 adds one event type: `ice_config_applied`
+  (transport `p2p`, command_family `session`, after_state `entries` integer 1..8 and `turn`
+  boolean, no other keys — credentials are never stored or logged; written once per armed
+  window when the peer connection is configured). Event type added to the schema enum.
+- Provisioning file (D127): optional `ice_servers`, array 1..8 of
+  `{urls, username?, credential?}`; `urls` is a string or array (up to 8) using the
+  `stun`, `stuns`, `turn`, `turns` schemes; `username`/`credential` are strings up to 512
+  printable characters; unknown keys fail closed. Absent means one public STUN entry
+  (`stun:stun.cloudflare.com:3478`). Invalid values fail closed with `ice_servers_invalid`.
+  No other provisioning field changes (D124 fields stay as in draft 19).
+- `verify_ledger.py --expect-onboard` additionally requires at least one
+  `ice_config_applied` row (transport p2p, family session, entries 1..8, boolean turn, no
+  extra keys such as credentials). CI unattended script asserts the log line
+  `LDAH_ICE_CONFIG entries=1 turn=false` (provisioning without `ice_servers`) and the
+  matching ledger row with `turn=false` and no username/credential.
+- No wire-protocol change: the hosted relay forwards the same six frame kinds as the CI
+  stub. No change to binding, framing, video, input, roster, ledger semantics, attended
+  mode, seats, approvals or release codes. The blocking relay workflow and `v1-gate` are
+  unchanged.
+
+**Code.**
+- `tools/signal-relay/worker.js`: Worker + Durable Object `SignalRoom` per room. Wire
+  protocol identical to `tools/signal-stub/server.mjs`; WebSocket Hibernation API only
+  (`ctx.acceptWebSocket` / `getWebSockets`, no timers, no `setInterval`); no message
+  persistence (only the presence-room boolean); no auth beyond the room id. Caps: 256
+  peers/room (257th upgrade HTTP 503 `room_full`), 64 KiB/message (oversize not forwarded,
+  sender closed 1009), 60 messages/10 s per connection (over cap closed 1008). Unknown
+  kind, bad JSON, binary frame or room mismatch: dropped, not forwarded. Presence rooms
+  broadcast; session rooms pair two peers and send `bye harness_left`/`peer_left` on close
+  (presence rooms send no auto bye). Optional `ASSETS` binding serves `web/` on the same
+  origin. Logs: message kinds, connection labels, 8-char room prefixes only.
+- `tools/signal-relay/wrangler.toml`: Worker name, `[assets]` (`../../web`), Durable Object
+  binding `SIGNAL_ROOM` -> `SignalRoom`, SQLite-backed migration (`new_sqlite_classes`).
+- `tools/signal-relay/README.md`: dashboard-only deploy steps (no terminal), neutral
+  workers.dev subdomain choice, edge-case table, free-plan arithmetic (D130), local test
+  command.
+- `tools/signal-relay/test/worker.test.mjs`: 10 unit tests with a fake Durable Object
+  context and fake sockets: broadcast, pairing, 256/257 cap, size cap (1009), rate cap
+  (1008), unknown/bad/binary/room-mismatch drops, close `bye` behaviour, Worker routing.
+- `tools/live-check/live-check.mjs` + `package.json`/`package-lock.json` (pinned
+  `@roamhq/wrtc` 0.10.0, already used by `tools/p2p-peer`): two real WebRTC peers through
+  the relay (presence, signed presence knock, offer, signed answer with candidates,
+  binding, data-channel ping/pong), prints `connect_ms`, `round_trip_ms`, `pair_types`,
+  optional `selected_pair_type`, one `RESULT: LIVE PASS|FAIL` line. Default ICE = one
+  public STUN; `--ice-json` / `LDAH_ICE_SERVERS` sets a custom list. No secrets logged.
+- `app/.../provisioning/Provisioning.kt`: `ProvisioningIceServer`, `iceServers`,
+  `DEFAULT_ICE_URL = stun:stun.cloudflare.com:3478`, `defaultIceServers()`,
+  `parseIceServers` validation (`ice_servers_invalid`).
+- `app/.../p2p/P2pRuntime.kt`: attended `arm()` applies provisioning ICE or the default
+  STUN. `app/.../p2p/PresenceRuntime.kt`: unattended knock carries the provisioned ICE
+  list. `app/.../transport/P2pTransport.kt`: `audit.iceConfigApplied(entries, turn)` and
+  `LDAH_ICE_CONFIG entries=N turn=bool` once per armed window; credentials never logged.
+- `app/.../relay/RelayAudit.kt`: `iceConfigApplied(entries, turn)` -> `ice_config_applied`
+  (family `session`, transport `p2p`, after_state entries/turn).
+- `app/build.gradle.kts`: optional `-Pldah.provisioning.ice_servers=<raw JSON array>` is
+  embedded as `ice_servers` in the generated provisioning asset (absent = field omitted).
+- `web/console-core.js`: `DEFAULT_ICE_SERVERS`, `parseIceServers` (default public STUN;
+  array 1..8; schemes; secrets kept in memory for the peer connection; invalid fails
+  closed). `web/console.js`: **ICE servers** input in the Connect panel (saved in this
+  browser only), applied to `new RTCPeerConnection({ iceServers })`, state hook `ice`
+  exposes `entries`/`turn`/`default`/`source` only, audit line
+  `answer.sent ice_servers=N turn=bool`. `web/index.html`: input `data-testid=ice-servers`.
+- `tools/p2p-console/core-check.mjs`: ICE parse vectors (default, custom STUN+TURN with
+  credentials, invalid inputs).
+- `.github/workflows/live-transport.yml`: workflow `live-transport`; job `not-configured`
+  prints one skip line when repository variable `LDAH_RELAY_URL` is unset; job
+  `live-transport` runs `tools/live-check/live-check.mjs --relay-url $LDAH_RELAY_URL`
+  when it is set (optional variable `LDAH_ICE_SERVERS`). No emulator, no APK build.
+- `.github/scripts/emulator-p2p.sh`: D127 ICE policy check replaces the old empty-ICE
+  scan: the only allowed ICE URL in sources or APK is `stun:stun.cloudflare.com:3478`;
+  any turn/turns URL or other STUN host fails; default STUN must be present in the APK.
+- `.github/scripts/emulator-unattended.sh`: D127 evidence: logcat
+  `LDAH_ICE_CONFIG entries=1 turn=false`, ledger `ice_config_applied` with `turn=false`
+  and no credential/username key; new result line `slice25`.
+- Tests added: `ProvisioningTest` (default STUN, valid STUN+TURN parse, 11 invalid cases),
+  `core-check.mjs` ICE vectors.
+- RUNBOOK §11 (ice_servers field) and §14 (relay deploy + console hosting + live check),
+  THREAT_MODEL §2 note and §10 (operator-owned relay, public provisioning), KNOWN_LIMITS
+  §15–§16, tools/signal-relay/README.md.
+- Tags: `v1.4-contracts` (contracts). Audit schema draft 20.
+
+| Decision | Status | Evidence |
+| --- | --- | --- |
+| D126 Hosted relay | Done | `tools/signal-relay/` (worker, wrangler.toml, README, 10 unit tests); caps 256/64 KiB/60 per 10 s |
+| D127 ICE from provisioning | Done | `Provisioning.kt` `ice_servers`; `P2pRuntime`/`PresenceRuntime`; `web/console-core.js` + console field; `ice_config_applied`; `ProvisioningTest`, `core-check` |
+| D128 Console hosting documented | Done | RUNBOOK §14; same-origin CSP rule; no secrets in `web/` |
+| D129 Live check job | Done | `.github/workflows/live-transport.yml`, `tools/live-check/live-check.mjs`; local loopback run in KNOWN_LIMITS §16 |
+| D130 Free-plan arithmetic | Done | `tools/signal-relay/README.md` (144 billed/device/day at 30 s -> ~690 devices; 60 s doubles) |
+| D131 Public provisioning | Done | THREAT_MODEL §10; neutral string rule; follow-up noted only |
+| D132 Evidence | Done | schema draft 20, `verify_ledger.py`, `emulator-p2p.sh`/`emulator-unattended.sh`; KNOWN_LIMITS §15–§16 |
+
 ## CI traps (D44)
 
 Three runner facts learned on the way to the green CI gate:

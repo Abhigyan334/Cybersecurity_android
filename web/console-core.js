@@ -24,6 +24,69 @@
   function utf8(s) {
     return new TextEncoder().encode(s);
   }
+  // D127 (Slice 25): ICE configuration from the operator. Absent/empty -> one public STUN
+  // entry. The same shape as provisioning `ice_servers`: [{urls, username?, credential?}].
+  // Credentials are only used in the peer connection; they are never logged by this page.
+  const DEFAULT_ICE_SERVERS = Object.freeze([
+    Object.freeze({ urls: Object.freeze(["stun:stun.cloudflare.com:3478"]) }),
+  ]);
+  const ICE_SCHEMES = ["stun", "stuns", "turn", "turns"];
+
+  function parseIceServers(input) {
+    if (input === undefined || input === null) {
+      const servers = DEFAULT_ICE_SERVERS.map((s) => ({ urls: s.urls.slice() }));
+      return { ok: true, servers, entries: servers.length, turn: false, default: true, error: null };
+    }
+    if (typeof input === "string") {
+      const text = input.trim();
+      if (!text) return parseIceServers(null);
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return { ok: false, error: "ICE servers must be valid JSON" };
+      }
+      input = parsed;
+    }
+    if (!Array.isArray(input) || input.length === 0 || input.length > 8) {
+      return { ok: false, error: "ICE servers must be a non-empty array of at most 8 entries" };
+    }
+    const servers = [];
+    let turn = false;
+    for (const item of input) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return { ok: false, error: "each ICE server must be an object" };
+      }
+      const rawUrls = item.urls;
+      const urls = typeof rawUrls === "string" ? [rawUrls] : Array.isArray(rawUrls) ? rawUrls : null;
+      if (!urls || urls.length === 0 || urls.some((u) => typeof u !== "string")) {
+        return { ok: false, error: "each ICE server needs urls (a string or an array of strings)" };
+      }
+      if (urls.length > 8) return { ok: false, error: "at most 8 urls per ICE server" };
+      const clean = [];
+      for (const raw of urls) {
+        const url = raw.trim();
+        const m = /^([a-z]+):([^\s]+)$/.exec(url);
+        if (!m || !ICE_SCHEMES.includes(m[1]) || url.length > 256) {
+          return { ok: false, error: "ICE server URL must use stun, stuns, turn or turns and be at most 256 characters" };
+        }
+        if (m[1] === "turn" || m[1] === "turns") turn = true;
+        clean.push(url);
+      }
+      const server = { urls: clean };
+      for (const key of ["username", "credential"]) {
+        if (item[key] !== undefined && item[key] !== null) {
+          if (typeof item[key] !== "string" || item[key].length > 512) {
+            return { ok: false, error: key + " must be a string of at most 512 characters" };
+          }
+          server[key] = item[key];
+        }
+      }
+      servers.push(server);
+    }
+    return { ok: true, servers, entries: servers.length, turn, default: false, error: null };
+  }
+
   function b64(bytes) {
     let s = "";
     for (const b of bytes) s += String.fromCharCode(b);
@@ -404,6 +467,8 @@
     ROSTER_GREY_MS,
     ROSTER_REMOVE_MS,
     armProof,
+    DEFAULT_ICE_SERVERS,
+    parseIceServers,
     sessionTranscript,
     knockTranscript,
     fingerprintFromSdp,

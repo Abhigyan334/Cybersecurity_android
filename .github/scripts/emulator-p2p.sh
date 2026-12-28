@@ -629,17 +629,23 @@ PEER_OK=0
 echo "peer_ok=$PEER_OK"
 [ "$PEER_OK" = "1" ] || fail "peer negative summary missing"
 
-say "p2p: D84/D90 provider and ICE checks (no STUN/TURN URL in repo or APK; iceServers [] everywhere)"
+# Slice 25 (D127): one public STUN entry is the default ICE configuration. No TURN URL is
+# hard-coded anywhere; the only STUN URL allowed in sources or the APK is the default.
+ALLOWED_ICE="stun:stun.cloudflare.com:3478"
+say "p2p: D127 ICE config policy (default public STUN only; no TURN URL; no other STUN host in sources or APK)"
+BAD_ICE_URLS="$(grep -rhoE --exclude-dir=node_modules --exclude=package-lock.json "(stuns?|turns?):[a-zA-Z0-9.-]+(:[0-9]+)?([?#][^\"'[:space:]]*)?" app/src/main relay/src tools/p2p-peer tools/signal-stub web tools/live-check 2>/dev/null | sort -u | grep -vE "^${ALLOWED_ICE}([?#].*)?$" || true)"
 PROVIDER_IN_REPO=0
-if grep -rnE "(stun|turns?):[a-zA-Z0-9.-]+" app/src relay/src tools/p2p-peer tools/signal-stub web 2>/dev/null | grep -v node_modules | grep -v "tools/p2p-peer/package-lock" | grep -v "KNOWN_LIMITS" | grep -q .; then
-  PROVIDER_IN_REPO=1
-fi
+[ -z "$BAD_ICE_URLS" ] || PROVIDER_IN_REPO=1
 ICE_IN_APK=0
-if unzip -p "$APK" 2>/dev/null | strings | grep -qE "(stun|turns?):[a-z0-9.-]+\.[a-z]{2,}"; then ICE_IN_APK=1; fi
+BAD_ICE_APK="$(unzip -p "$APK" 2>/dev/null | strings | grep -oE "(stuns?|turns?):[a-z0-9.-]+(:[0-9]+)?([?#][a-z0-9=&._-]*)?" | sort -u | grep -vE "^${ALLOWED_ICE}([?#].*)?$" || true)"
+[ -z "$BAD_ICE_APK" ] || ICE_IN_APK=1
+DEFAULT_STUN_IN_APK=0
+if unzip -p "$APK" 2>/dev/null | strings | grep -q "${ALLOWED_ICE}"; then DEFAULT_STUN_IN_APK=1; fi
 APK_BYTES="$(stat -c %s "$APK" 2>/dev/null || echo 0)"
-echo "provider_in_repo=$PROVIDER_IN_REPO ice_url_in_apk=$ICE_IN_APK apk_bytes=$APK_BYTES"
-[ "$PROVIDER_IN_REPO" = "0" ] || fail "provider URL pattern in repo sources"
-[ "$ICE_IN_APK" = "0" ] || fail "ICE provider URL found in the APK"
+echo "provider_in_repo=$PROVIDER_IN_REPO ice_url_in_apk=$ICE_IN_APK default_stun_in_apk=$DEFAULT_STUN_IN_APK bad_ice_urls=$(echo "$BAD_ICE_URLS" | tr '\n' ',' | sed 's/,$//') apk_bytes=$APK_BYTES"
+[ "$PROVIDER_IN_REPO" = "0" ] || fail "ICE URL in repo sources other than the default public STUN: $(echo "$BAD_ICE_URLS" | tr '\n' ' ')"
+[ "$ICE_IN_APK" = "0" ] || fail "ICE URL in the APK other than the default public STUN: $(echo "$BAD_ICE_APK" | tr '\n' ' ')"
+[ "$DEFAULT_STUN_IN_APK" = "1" ] || fail "default public STUN URL not found in the APK"
 
 say "p2p: arm code redaction check (arm codes never in artifacts, ledger, logcat, signal log, repo or APK)"
 ARM_LEAK="$(python3 - "$ARM_CODES_FILE" "$LEDGER" "$LOGCAT" "$SIG_LOG" artifacts <<'PY'

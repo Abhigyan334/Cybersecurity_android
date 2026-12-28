@@ -1,0 +1,11 @@
+{
+  "name": "ldah-live-check",
+  "version": "0.1.0",
+  "private": true,
+  "description": "D129 (Slice 25): live-transport check: two WebRTC peers rendezvous through the hosted relay (CI job live-transport).",
+  "type": "module",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@roamhq/wrtc": "0.10.0"
+  }
+}

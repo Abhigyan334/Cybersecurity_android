@@ -54,9 +54,14 @@ operator's host; the operator knows a session exists and roughly how much data i
 records, not plaintext. Forge or alter packets undetected (DTLS integrity). Impersonate a
 peer (DTLS fingerprint binding is part of the signed handshake).
 
-**Note:** v1.0.0 configures **no TURN or STUN server** anywhere: `iceServers` is empty in
-the app, the page and CI, and CI scans the repo and APK for provider URLs. This section
-applies if an operator later configures one.
+**Note:** v1.0.0 configured no TURN or STUN server (`iceServers` empty). Slice 25 (D127)
+changes this: absent `ice_servers` in provisioning now applies **one public STUN entry**
+(`stun:stun.cloudflare.com:3478`) on both peers, and TURN is optional from provisioning or
+the console ICE field. CI scans sources and the APK for any TURN URL and for any STUN
+host other than the default; no provider URL or key is hard-coded beyond that public STUN.
+TURN credentials live in the provisioning file and are therefore extractable from the APK
+(see §10); the audit row `ice_config_applied` records only the entry count and the TURN
+flag, never credentials.
 
 ### 3. Passive network observer
 
@@ -284,3 +289,42 @@ has its own enrollment record and key. The invitation is local UI only, no messa
 sent automatically. Audited rows: `handoff_offered`, `handoff_shared`, `handoff_prompted`
 (all transport p2p, family enrollment). Response: hand-off is operator-initiated only from
 the Settings screen; the notification can be swiped away and stops after 3 shows.
+
+## 10. Operator-owned relay and public provisioning (Slice 25, D126–D131)
+
+**Operator-owned relay (D126).** The signalling relay is now a Cloudflare Worker plus one
+Durable Object per room, deployed under the operator's account (`tools/signal-relay/`).
+It speaks the same wire protocol as the CI stub (presence, knock, offer, answer,
+candidate, bye), stores no frames, uses the WebSocket Hibernation API (no timers) and has
+no auth beyond the unguessable room id. It is still untrusted infrastructure in this
+threat model: it sees room ids, SDP (ICE candidates and DTLS fingerprints), presence
+frames (8-hex device id, idle/busy) and connection metadata, and can deny service; it
+cannot read commands, video or the ledger (DTLS data channel) and cannot bind without an
+enrolled seat key. Enforced caps: 256 peers per room (257th upgrade gets HTTP 503),
+64 KiB per message (oversize closes the sender with 1009), 60 messages per 10 s per
+connection (over cap closes with 1008), unknown frame kinds dropped. Cloudflare itself
+sees connection metadata; logs carry kinds and room prefixes only, never SDP or
+credentials.
+
+**Provisioning is public (D131).** The provisioning file `assets/ldah_provisioning.json`
+is extractable from any APK (and from the exported hand-off installer). It reveals:
+
+- the relay URL (`signalling_url`, including the workers.dev subdomain);
+- `inventory_id`, which derives the presence room id (HKDF, not a secret);
+- `handoff_label` and `invite_text`;
+- mode, indicator, and `ice_servers` (including any TURN username/credential if one was
+  put there).
+
+**What a holder can do with it:** join the presence room and watch device presence
+(8-hex device id, idle/busy, 30 s heartbeat); send knocks and flood the presence room
+(the Worker rate-caps 60 messages/10 s per connection; the harness refuses an unenrolled
+knocker and rate-limits knocks). **What a holder cannot do:** bind a session, send
+commands, see video or the ledger, or impersonate the harness without an enrolled seat key
+and the session proof. A watcher is a nuisance only.
+
+**Rule:** no personal or identifying strings anywhere in provisioning. The workers.dev
+subdomain, `inventory_id`, `handoff_label` and `invite_text` must be neutral. Avoid putting
+long-lived TURN credentials in provisioning: they are readable by anyone with the APK.
+
+**Optional follow-up (noted only, not built):** per-device invitation secrets, so one
+extracted APK does not reveal the whole inventory room.

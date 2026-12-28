@@ -1,0 +1,11 @@
+{
+  "name": "ldah-signal-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "D126 (Slice 25): Cloudflare Worker + Durable Object signalling relay, same wire protocol as tools/signal-stub/server.mjs.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

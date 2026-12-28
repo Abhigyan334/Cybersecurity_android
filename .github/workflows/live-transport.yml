@@ -1,0 +1,76 @@
+name: live-transport
+
+# D129 (Slice 25): live rendezvous through the hosted relay. Runs only when the repository
+# variable LDAH_RELAY_URL is set (for example
+# wss://ldah-signal-relay.<subdomain>.workers.dev/signal). When the variable is unset the
+# workflow skips cleanly (green, no network, one skip line). No emulator, no APK build.
+# Set the variable in GitHub: Settings -> Secrets and variables -> Actions -> Variables ->
+# New repository variable, name LDAH_RELAY_URL.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/live-check/**"
+      - "tools/signal-relay/**"
+      - "web/console-core.js"
+      - ".github/workflows/live-transport.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  not-configured:
+    if: ${{ vars.LDAH_RELAY_URL == '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: live-transport skipped
+        run: echo "RESULT: LIVE SKIPPED reason=repository variable LDAH_RELAY_URL is not set"
+
+  live-transport:
+    if: ${{ vars.LDAH_RELAY_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tools/live-check/package-lock.json
+
+      - name: Install live-check dependencies
+        run: |
+          ok=0
+          for attempt in 1 2; do
+            if (cd tools/live-check && npm ci --no-audit --no-fund); then ok=1; break; fi
+            echo "live-check npm ci failed (attempt $attempt); retrying once"
+            sleep 10
+          done
+          [ "$ok" = "1" ]
+
+      # D129: two real WebRTC peers (harness side + console side) through LDAH_RELAY_URL:
+      # presence, signed knock, offer, signed answer with candidates, binding, one ping/pong.
+      # Prints connect ms, round-trip ms, candidate pair types and one PASS/FAIL line.
+      # Optional repository variable LDAH_ICE_SERVERS (JSON array) sets the ICE list on both
+      # peers; absent = one public STUN entry (D127).
+      - name: Live rendezvous through LDAH_RELAY_URL
+        env:
+          LDAH_RELAY_URL: ${{ vars.LDAH_RELAY_URL }}
+          LDAH_ICE_SERVERS: ${{ vars.LDAH_ICE_SERVERS }}
+        run: |
+          set -o pipefail
+          node tools/live-check/live-check.mjs --relay-url "$LDAH_RELAY_URL" --timeout-ms 45000 | tee live-transport.txt
+
+      - name: Upload live-transport result (also on failure)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: live-transport
+          path: live-transport.txt
+          if-no-files-found: warn

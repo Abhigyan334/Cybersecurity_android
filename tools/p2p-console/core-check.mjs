@@ -173,4 +173,30 @@ eq(view[0].device_id, "aaaaaaaa", "roster most recent first");
 eq(view[0].stale, false, "fresh device is not grey");
 eq(view[1].stale, true, "device is grey after 90 s");
 eq(view[1].state, "busy", "roster keeps state");
+// D127 (Slice 25): ICE configuration parsing: absent -> one public STUN; custom list kept;
+// invalid fails closed. Credentials are kept for the peer connection but never logged.
+const iceDefault = C.parseIceServers("");
+eq(iceDefault.ok, true, "ice absent ok");
+eq(iceDefault.entries, 1, "ice absent entries");
+eq(iceDefault.turn, false, "ice absent turn flag");
+eq(iceDefault.default, true, "ice absent default flag");
+eq(iceDefault.servers[0].urls[0], "stun:stun.cloudflare.com:3478", "ice absent default STUN");
+const iceCustom = C.parseIceServers(
+  JSON.stringify([
+    { urls: "stun:stun.cloudflare.com:3478" },
+    { urls: ["turn:turn.example:3478?transport=udp"], username: "u", credential: "c" },
+  ]),
+);
+eq(iceCustom.ok, true, "ice custom ok");
+eq(iceCustom.entries, 2, "ice custom entries");
+eq(iceCustom.turn, true, "ice custom turn flag");
+eq(iceCustom.default, false, "ice custom default flag");
+eq(iceCustom.servers[1].credential, "c", "ice custom keeps credential for the peer connection");
+for (const bad of ["not json", "[]", JSON.stringify([{ urls: ["http://x"] }]), JSON.stringify([{ urls: [] }])]) {
+  if (C.parseIceServers(bad).ok) {
+    console.error(`FAIL ice invalid input accepted: ${bad}`);
+    process.exit(1);
+  }
+}
+console.log("ok ice invalid inputs fail closed");
 console.log("CORE CHECK OK");

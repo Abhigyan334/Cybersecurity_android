@@ -45,6 +45,10 @@
     <input id="signalUrl" type="text" data-testid="signal-url" autocomplete="off" spellcheck="false" placeholder="wss://host/signal">
   </div>
   <div class="row">
+    <label for="iceServersInput">ICE servers (JSON, optional)</label>
+    <input id="iceServersInput" type="text" data-testid="ice-servers" autocomplete="off" spellcheck="false" placeholder="empty = one public STUN entry">
+  </div>
+  <div class="row">
     <label for="armCode">Arm code</label>
     <input id="armCode" type="text" data-testid="arm-code" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="14">
     <button id="connectBtn" type="button" data-testid="connect">Connect</button>

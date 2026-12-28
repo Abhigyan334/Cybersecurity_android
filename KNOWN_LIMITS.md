@@ -655,3 +655,66 @@ unattended-control, v1-gate all success; relay regression run 52237039858 succes
 - Hand-off rows carry `transport=p2p` and family `enrollment`; no change to the session
   protocol, attended mode, seats, approvals, release codes, relay workflow or `v1-gate`.
 
+## 15. Slice 25: live transport limits (D126–D132)
+
+**What changed.**
+- D126: `tools/signal-relay/` is a Cloudflare Worker + Durable Object per room with the
+  same wire protocol as `tools/signal-stub/server.mjs` (presence, knock, offer, answer,
+  candidate, bye). Hibernation API only (`ctx.acceptWebSocket`, no timers); no persistence;
+  no auth beyond the room id. Per-room cap **256** (257th upgrade: HTTP 503 `room_full`);
+  message cap **65,536 bytes** (oversize: not forwarded, sender closed with 1009);
+  per-connection rate cap **60 messages / 10 s** (over cap: dropped, closed with 1008);
+  unknown kind, bad JSON, binary frame or wrong room: dropped, not forwarded. Presence
+  rooms broadcast; other rooms pair two peers; close sends `bye harness_left` /
+  `peer_left` in session rooms and no auto bye in presence rooms. The CI stub is unchanged.
+- D127: provisioning field `ice_servers` (optional array of `{urls, username?,
+  credential?}`, 1–8 entries; URLs use `stun`, `stuns`, `turn`, `turns`); absent means one
+  public STUN entry `stun:stun.cloudflare.com:3478`. Applied on the harness PeerConnection
+  (`P2pRuntime`, `PresenceRuntime`, `WebRtcLink`) and the console RTCPeerConnection (new
+  optional **ICE servers** field; empty = same default; saved in this browser only).
+  Audit `ice_config_applied` with `entries` and `turn` only, never credentials; log line
+  `LDAH_ICE_CONFIG entries=N turn=bool`. Invalid provisioning fails closed with
+  `ice_servers_invalid`; invalid console input fails closed before connecting. TURN is
+  optional and adds no code: change the provisioning field / console JSON. This replaces
+  the v1.0.0 "no STUN/TURN anywhere" rule: CI now allows only the default public STUN and
+  forbids any turn/turns URL in sources or the APK.
+- D128: RUNBOOK §14 documents HTTPS hosting of `web/` (same-origin relay recommended;
+  Cloudflare Pages or GitHub Pages with the same-origin `/signal` requirement because the
+  page keeps CSP `default-src 'self'`), with no secrets in the page.
+- D129: workflow `live-transport` runs `tools/live-check/live-check.mjs` only when the
+  repository variable `LDAH_RELAY_URL` is set; otherwise a skip job prints one line and
+  the workflow is green. The script runs two real WebRTC peers (harness side and console
+  side) through the relay: presence, signed presence knock, offer, signed answer with
+  candidates, binding, one data-channel ping/pong; it prints connect ms, round-trip ms,
+  candidate types and one PASS/FAIL line. Optional variable `LDAH_ICE_SERVERS` sets the
+  ICE list on both peers.
+- D130: tools/signal-relay/README.md documents the free-plan arithmetic (100,000
+  requests/day; Durable Objects 13,000 GB-s/day; SQLite-backed DOs only; incoming WS
+  messages bill 20:1, outgoing and pings are free; 30 s heartbeat = ~144 billed requests
+  per device/day = ~690 devices; 60 s heartbeat doubles that).
+- D131: THREAT_MODEL §10 records that provisioning is public (relay URL, inventory_id,
+  handoff_label, invite_text, ice_servers, optional TURN credentials), what a holder can do
+  (watch presence, send knocks; cannot bind without an enrolled seat key) and the neutral
+  string rule; per-device invitation secrets are noted only, not built.
+- Contracts: audit schema draft 20 (`ice_config_applied`), tag `v1.4-contracts`.
+
+**Limits / not exercised.**
+- The Worker has not been deployed to a Cloudflare account in this slice and the
+  `live-transport` job skips while `LDAH_RELAY_URL` is unset. Local evidence: worker unit
+  tests (fake Durable Object context) and a loopback live-check run against the CI signal
+  stub (numbers in §16). A real wss:// rendezvous needs the operator's relay URL.
+- Cloudflare dashboard steps (Durable Object binding, assets binding) are documented, not
+  executed here; the dashboard Asset binding may require the wrangler deploy path from
+  `wrangler.toml` for the single-origin console option. The Worker code uses only the
+  standard fetch + WebSocket Hibernation API and has no npm runtime dependencies.
+- TURN: parsing, audit flag and console field are covered by unit tests; no real TURN
+  server was used. TURN credentials in provisioning are extractable from the APK (D131).
+- Console UI: the ICE servers field is not viewed (no browser UI screenshot); core parsing
+  is unit-checked in `tools/p2p-console/core-check.mjs`, and the CI p2p/unattended jobs
+  run the page with default ICE.
+- The 30 s presence heartbeat arithmetic assumes presence is the only traffic; each
+  session adds knock/offer/answer/candidate frames (a few billed requests).
+- `tools/p2p-peer`, `tools/p2p-console` and the loopback stub keep their protocol and
+  behaviour; the only CI check changed in the blocking jobs is the old ICE URL policy in
+  `emulator-p2p.sh`, replaced by the D127 default-STUN-only policy.
+

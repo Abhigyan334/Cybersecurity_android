@@ -239,6 +239,16 @@ class P2pTransport(
             return
         }
         signalling = socket
+        // D127 (Slice 25): record the applied ICE configuration once per armed window: entry
+        // count and whether a TURN entry is present. Credentials are never written or logged.
+        val turnConfigured = request.iceServers.any { server ->
+            server.urls.any { url ->
+                val lower = url.trim().lowercase()
+                lower.startsWith("turn:") || lower.startsWith("turns:")
+            }
+        }
+        audit.iceConfigApplied(request.iceServers.size, turnConfigured)
+        log("LDAH_ICE_CONFIG entries=${request.iceServers.size} turn=$turnConfigured")
         // D91/D93 (Slice 19): video stream over the data channel. Started when the session is
         // bound (binding frame sent), stopped on session end / window close / channel loss.
         val streamSinkRef = AtomicReference<StreamSink?>(null)

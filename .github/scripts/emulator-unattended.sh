@@ -627,6 +627,20 @@ echo "handoff_prompted_lines=${HANDOFF_PROMPTED_LINES:-0} handoff_offered_lines=
 [ "${FIRST_RUN_CARD_LINES:-0}" -ge 1 ] || fail "first-run card not logged"
 [ "${FIRST_RUN_BOUND_LINES:-0}" -ge 1 ] || fail "first-run card did not disappear on Accessibility bind"
 
+# D127 (Slice 25): provisioning has no ice_servers -> the default one public STUN entry is
+# applied on the harness; the audit row carries the entry count and the TURN flag only.
+say "unattended: slice 25 ICE config evidence (D127)"
+ICE_CONFIG_LINES="$(grep -c "LDAH_ICE_CONFIG entries=1 turn=false" "$LOGCAT" 2>/dev/null || true)"
+ICE_CFG_ROWS="$(grep -c '"event_type":"ice_config_applied"' "$LEDGER" 2>/dev/null || true)"
+ICE_CFG_TURN_ROWS="$(grep '"event_type":"ice_config_applied"' "$LEDGER" 2>/dev/null | grep -c '"turn":false' || true)"
+echo "logcat_ice_config_default_lines=${ICE_CONFIG_LINES:-0} ledger_ice_config_rows=${ICE_CFG_ROWS:-0} ledger_ice_config_turn_false_rows=${ICE_CFG_TURN_ROWS:-0}"
+[ "${ICE_CONFIG_LINES:-0}" -ge 1 ] || fail "LDAH_ICE_CONFIG entries=1 turn=false not logged (D127 default STUN)"
+[ "${ICE_CFG_ROWS:-0}" -ge 1 ] || fail "ledger has no ice_config_applied row"
+[ "${ICE_CFG_TURN_ROWS:-0}" -ge 1 ] || fail "no ice_config_applied row with turn=false"
+if grep '"event_type":"ice_config_applied"' "$LEDGER" 2>/dev/null | grep -qE '"credential"|"username"'; then
+  fail "ice_config_applied row carries credentials"
+fi
+
 say "unattended: evidence checks (logcat and artifacts, no arm code anywhere)"
 PRESENCE_START=0; PRESENCE_ACCEPTED=0; SESSION_ACTIVE=0; ESTABLISHED=0; KNOCK_UNKNOWN=0; KNOCK_ACTIVE=0; PRESENCE_IDLE=0; INDICATOR_SKIPPED=0; INDICATOR_UP=0
 grep -q "LDAH_PRESENCE_START mode=unattended" "$LOGCAT" && PRESENCE_START=1
@@ -800,6 +814,7 @@ PRESENCE_SEEN_MS=""; KNOCK_TO_BOUND_MS=""; FIRST_STATE_MS=""; IDLE_MS=""; SECOND
 APK_DELTA="$(sed -n 's/^apk_delta_bytes=//p' "$APK_SIZE" | head -1)"
 echo "RESULT: UNATTENDED onboard trigger_to_attempt_start_ms=${WALK_START_MS:-none} walk_ms=${WALK_MS:-none} curtain_ms=${CURTAIN_MS:-none} trigger_to_done_ms=${DONE_MS:-none} curtain_seen=${CURTAIN_SEEN:-0} curtain_gone=${CURTAIN_GONE:-0} transport=${CHOSEN_TRANSPORT:-none} transport_port=${CHOSEN_PORT:-none} shell_after_wifi_off=${SHELL_SURVIVED_WIFI_OFF:-0} privilege=${PRIV_LINE:-none}"
 echo "RESULT: UNATTENDED onboard_reboot shell_back_after_boot_ms=${SHELL_BACK_AFTER_BOOT_MS:-none} boot_restore_ms=${BOOT_WIFI_RESTORE_MS:-none} boot_new_attempts=${BOOT_ATTEMPTS:-0} boot_presence_starts=${BOOT_PRESENCE:-0} boot_tcp_port_prop=${BOOT_TCP_PROP:-empty} emulator_default_listener_5555=${BOOT_5555_AT_BOOT:-skipped} boot_shell_unavailable=${BOOT_UNAVAILABLE:-0} wifi_restore_ok=${BOOT_RESTORED:-0}"
+echo "RESULT: UNATTENDED slice25 ice_config_default_lines=${ICE_CONFIG_LINES:-0} ice_config_applied_rows=${ICE_CFG_ROWS:-0} ice_config_turn_false_rows=${ICE_CFG_TURN_ROWS:-0}"
 echo "RESULT: UNATTENDED slice24 adb_enabled=${ADB_ENABLED_LINE:-none} already_listening_5555=$(echo "$TRANSPORT_BEFORE_LINE" | sed -n 's/.*already_listening_5555=\([a-z]*\).*/\1/p') tcp_port_before=$(echo "$TRANSPORT_BEFORE_LINE" | sed -n 's/.*service_adb_tcp_port=\([^ ]*\).*/\1/p') tcp_port_after=$(echo "$TRANSPORT_AFTER_LINE" | sed -n 's/.*service_adb_tcp_port=\([^ ]*\).*/\1/p') spare_verified=$(echo "$TRANSPORT_PROOF_LINE" | sed -n 's/.*spare_verified=\([a-z]*\).*/\1/p') back_on_fixed=$(echo "$TRANSPORT_PROOF_LINE" | sed -n 's/.*back_on_fixed=\([a-z]*\).*/\1/p') first_run_card_gone=${CARD_GONE:-0} handoff_prompted=${HANDOFF_PROMPTED_LINES:-0} handoff_offered=${HANDOFF_OFFERED_LINES:-0} handoff_shared=${HANDOFF_SHARED_LINES:-0}"
 echo "RESULT: UNATTENDED presence_after_settings_ms=${PRESENCE_AFTER_SETTINGS_MS:--1} presence_after_launch_ms=see_onboard_logs presence_seen_ms=${PRESENCE_SEEN_MS:-none} knock_to_bound_ms=${KNOCK_TO_BOUND_MS:-none} first_state_get_ms=${FIRST_STATE_MS:-none} idle_after_session_end_ms=${IDLE_MS:-none} second_session_bound_ms=${SECOND_BOUND_MS:-none} presence_restore_after_kill_ms=${PRESENCE_RESTORE_MS:-none}"
 echo "RESULT: UNATTENDED ledger_rows=$(grep -c . "$LEDGER" 2>/dev/null || echo 0) ledger_chain_ok=${LEDGER_OK:-0} arm_codes=$ARM_LEAK listening_sockets=${LISTEN_BY_HARNESS:-unknown} indicator_skipped=$INDICATOR_SKIPPED"
@@ -813,6 +828,7 @@ if [ "$RESULT_FAIL" = "0" ] && [ "${ROSTER_OK:-0}" = "1" ] && [ "$LEDGER_OK" = "
   && [ "${CURTAIN_SEEN:-0}" = "1" ] && [ "${CURTAIN_GONE:-0}" = "1" ] && [ "${SHELL_BACK:-0}" = "1" ] \
   && [ "${BOOT_ATTEMPTS:-0}" = "0" ] && [ "${CURTAIN_IN_WAIT:-0}" = "0" ] && [ "${ATTEMPTS_IN_WAIT:-0}" = "0" ] \
   && [ "${CARD_GONE:-0}" = "1" ] && [ "${HANDOFF_SHARED_LOG:-0}" = "1" ] && [ "${HANDOFF_PROMPTED_LINES:-0}" = "1" ] \
+  && [ "${ICE_CONFIG_LINES:-0}" -ge 1 ] && [ "${ICE_CFG_ROWS:-0}" -ge 1 ] \
   && [ "${BOOT_UNAVAILABLE:-0}" = "1" ] && [ "${BOOT_RESTORED:-0}" = "1" ] && [ "${SHELL_BACK_AFTER_BOOT_MS:-0}" != "skipped" ]; then
   echo "RESULT: UNATTENDED OK"
   exit 0

@@ -1361,6 +1361,25 @@ class RelayAudit(
         ),
     )
 
+    /** D127 (Slice 25): ICE configuration applied to the peer connection (count and TURN flag only). */
+    fun iceConfigApplied(entries: Int, turn: Boolean): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "ice_config_applied",
+            action = "p2p.ice_config",
+            commandFamily = "session",
+            actorId = actorId,
+            status = "success",
+            transport = Transport.P2P,
+            after = linkedMapOf(
+                "entries" to JsonValue.Num(entries.toDouble()),
+                "turn" to JsonValue.Bool(turn),
+            ),
+        ),
+    )
+
     companion object {
         /** D28 tunnel options object version sentinel: Slice 8 has no scrcpy-server yet (D55 C). */
         const val SCRCPY_SERVER_VERSION = "none"

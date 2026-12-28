@@ -259,11 +259,27 @@ The file is `assets/ldah_provisioning.json` inside the APK. Put these fields in 
   (`a-z`, `2-7`). It names the room; it is not a secret.
 - `mode`: `"attended"` or `"unattended"`.
 - `indicator` (optional): `"on"` or `"off"` (default `"off"`).
+- `ice_servers` (optional, Slice 25 D127): array of `{urls, username?, credential?}` for
+  STUN/TURN. Absent means one public STUN entry (`stun:stun.cloudflare.com:3478`). TURN is
+  optional: the code already supports it, so you add it later by changing this field only
+  (no app code change; on the device, re-run the same build with
+  `-Pldah.provisioning.ice_servers='[{"urls":["turn:..."],"username":"...","credential":"..."}]'`;
+  on the console, paste the same JSON in the **ICE servers** field).
+  The audit row `ice_config_applied` records only the entry count and whether a TURN entry
+  is present (`LDAH_ICE_CONFIG entries=N turn=true|false`); credentials are never written
+  or logged.
 
 Example (unattended, no overlay):
 
 ```json
 {"inventory_id":"aaaqeayeaudaocajbifqydiob4","mode":"unattended","signalling_url":"wss://signal.example/signal","indicator":"off"}
+```
+
+Optional `ice_servers` example (one STUN and one TURN entry; omit the field for the default
+one public STUN entry):
+
+```json
+{"ice_servers":[{"urls":"stun:stun.cloudflare.com:3478"},{"urls":["turn:turn.example:3478?transport=udp"],"username":"u","credential":"c"}]}
 ```
 
 Build it with the Gradle properties (the build task `generateProvisioning` writes the asset;
@@ -460,3 +476,75 @@ wireless only if the switch fails). Log lines `LdahOnboard`: `LDAH_TRANSPORT_SWI
   `adb logcat -s LdahOnboard:I | grep -E "LDAH_BOOT_SHELL|LDAH_SHELL_TRANSPORT|LDAH_SHELL_UNAVAILABLE"`.
 - To move off 5555: set `shell_transport = wireless`, then clear the listener with
   `adb usb` or `setprop service.adb.tcp.port ""` and an adbd restart.
+
+## 14. Hosted relay, ICE configuration and console hosting (Slice 25, D126–D131)
+
+This section is the short operator view. The relay details are in
+`tools/signal-relay/README.md`; the code is `tools/signal-relay/worker.js`.
+
+### Step 1: get a relay URL (one time, dashboard only)
+
+1. Sign in at `https://dash.cloudflare.com`. Pick a **neutral** workers.dev subdomain
+   (Workers & Pages → your subdomain; no personal or site name).
+2. **Workers & Pages** → **Create** → **Create Worker**, name it `ldah-signal-relay`,
+   deploy.
+3. Open it → **Edit code**, paste `tools/signal-relay/worker.js`, deploy.
+4. **Settings** → **Bindings** → **Add** → **Durable Object**: variable `SIGNAL_ROOM`,
+   class `SignalRoom`. Save.
+5. Your relay URL is
+   `wss://ldah-signal-relay.<your-subdomain>.workers.dev/signal`
+   (the harness and the console add `/room/<room_id>` themselves).
+
+Put that URL in the provisioning file as `signalling_url` (section 11). The relay URL is
+configuration: it is not stored in this repository.
+
+### Step 2: host the console page over HTTPS
+
+The console needs HTTPS for WebRTC and its CSP is `default-src 'self'`; it carries no
+secrets. Because of the CSP, the page can only open a WebSocket to a relay on **its own
+origin**:
+
+- **Recommended:** let the same Worker serve the page (the `ASSETS` binding in
+  `wrangler.toml` points at `web/`). Then open
+  `https://ldah-signal-relay.<your-subdomain>.workers.dev/`; the page defaults its
+  signalling URL to `wss://<same host>/signal`.
+- **Cloudflare Pages** (free plan, no card, unlimited bandwidth): Workers & Pages →
+  Create → Pages → Upload assets, upload the `web/` folder. The page is at
+  `https://<project>.pages.dev/`. Attach a same-origin `/signal` route (Worker route on a
+  custom domain, or a Pages Function) — otherwise the browser blocks a cross-origin relay.
+- **GitHub Pages:** publish `web/` as the Pages site (for example a `gh-pages` branch);
+  the page is at `https://<user>.github.io/<repo>/`. Same rule: use it only with a
+  same-origin `/signal` WebSocket.
+
+### Step 3: connect and check
+
+1. Open the console page. In **ICE servers (JSON, optional)** leave the field empty for
+   the default public STUN entry (`stun:stun.cloudflare.com:3478`), or paste the same
+   `ice_servers` JSON your provisioning uses (including TURN, if any). The field is stored
+   in this browser only.
+2. Connect as in section 3 (arm code) or section 11 (roster). The audit line and the
+   ledger record `ice_config_applied` with only `entries` and `turn` (no credentials).
+3. To prove the transport off the test machine without a phone: add the repository
+   variable `LDAH_RELAY_URL` (GitHub → Settings → Secrets and variables → Actions →
+   Variables) with the relay URL. The `live-transport` workflow then runs
+   `tools/live-check/live-check.mjs`: two peers exchange presence, knock, offer, answer and
+   candidates, bind, and print `connect_ms`, `round_trip_ms`, `pair_types` and one
+   `RESULT: LIVE PASS|FAIL` line. Without the variable the workflow skips cleanly. Run it
+   locally with:
+   `cd tools/live-check && npm ci && node live-check.mjs --relay-url wss://...`.
+
+### If it does not connect
+
+- The page says `signalling socket error` or the browser console shows a CSP error: the
+  relay is on another origin. Host the page on the relay origin (Step 2, first option).
+- `ICE servers invalid: ...` on the page: the JSON must be an array of 1–8 entries with
+  `urls` using `stun:`, `stuns:`, `turn:` or `turns:`.
+- Device provisioning rejected with `ice_servers_invalid`: check the same rules in the
+  provisioning file.
+- ICE still fails with TURN configured: check the TURN username/credential and that the
+  TURN host is reachable from both networks. The default STUN entry works for direct
+  (host/srflx) pairs; TURN is only needed when both peers are behind symmetric NAT.
+- Free-plan ceiling (D130): 100,000 requests/day, Durable Objects 13,000 GB-s/day,
+  incoming WebSocket messages bill 20:1, outgoing messages and pings are free. A 30 s
+  presence heartbeat is ~144 billed requests per device per day (roughly 690 devices); a
+  60 s heartbeat doubles that. See `tools/signal-relay/README.md`.

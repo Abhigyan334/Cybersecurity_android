@@ -8,7 +8,7 @@
   const els = {};
   const ids = [
     "pageState", "seatKey", "seatChecksum", "seatDisplay", "seatId", "seatFingerprint", "seatExportOut", "seatMsg",
-    "signalUrl", "armCode", "connectMsg", "channelStatus", "stateBlock", "resultBlock", "auditTail",
+    "signalUrl", "iceServersInput", "armCode", "connectMsg", "channelStatus", "stateBlock", "resultBlock", "auditTail",
     "inventoryId", "rosterWindowMin", "rosterConnectBtn", "rosterMsg", "rosterRows",
     "seatGenerateBtn", "seatExportBtn", "seatHideExportBtn", "seatImportBtn", "seatImportIn",
     "connectBtn", "stateBtn", "deniedBtn", "campaignHoldBtn", "campaignResumeBtn", "endSessionBtn",
@@ -79,6 +79,9 @@
   let diag = newDiagState();
   let armDeadlinePerf = null;
   let diagBusy = false;
+  // D127 (Slice 25): ICE configuration from the operator (default: one public STUN).
+  let activeIceServers = null;
+  let iceState = { entries: 1, turn: false, default: true, source: "default" };
 
   function newDiagState() {
     return {
@@ -1006,6 +1009,7 @@
       fail("signalling URL must be wss:// or ws://127.0.0.1");
       return;
     }
+    if (!resolveIceServers()) return;
     const inventory = inventoryIdText || (els.inventoryId.value || "").trim().toLowerCase();
     const windowMin = C.clampWindowMinutes(els.rosterWindowMin.value);
     rosterSelected = targetDeviceId;
@@ -1084,6 +1088,35 @@
   }
 
   // ---------------------------------------------------------------- signalling / WebRTC
+
+  function loadIceInput() {
+    try {
+      const saved = window.localStorage.getItem("ldah_ice_servers");
+      if (saved) els.iceServersInput.value = saved;
+    } catch {}
+  }
+
+  function resolveIceServers() {
+    const parsed = C.parseIceServers(els.iceServersInput ? els.iceServersInput.value : "");
+    if (!parsed.ok) {
+      fail("ICE servers invalid: " + parsed.error);
+      return null;
+    }
+    activeIceServers = parsed.servers;
+    iceState = {
+      entries: parsed.entries,
+      turn: parsed.turn,
+      default: parsed.default,
+      source: parsed.default ? "default" : "configured",
+    };
+    try {
+      const raw = (els.iceServersInput.value || "").trim();
+      if (raw) window.localStorage.setItem("ldah_ice_servers", raw);
+      else window.localStorage.removeItem("ldah_ice_servers");
+    } catch {}
+    event("ice.config entries=" + parsed.entries + " turn=" + parsed.turn + " default=" + parsed.default);
+    return parsed;
+  }
 
   function validSignalUrl(url) {
     const m = /^(wss?):\/\/([^/?#]+)(\/[^?#]*)?$/.exec(url);
@@ -1173,6 +1206,7 @@
       fail("signalling URL must be wss:// or ws://127.0.0.1");
       return;
     }
+    if (!resolveIceServers()) return;
     currentRoom = await C.roomId(arm.bytes, publicKey);
     const wsUrl = signalUrl + "/room/" + currentRoom;
     connectStartedAt = performance.now();
@@ -1278,7 +1312,8 @@
     harnessFp = expectedFp;
     harnessPub = hPub;
     offerNonceB64 = offer.nonce;
-    pc = new RTCPeerConnection({ iceServers: [] });
+    const iceForPeer = activeIceServers || C.parseIceServers(null).servers;
+    pc = new RTCPeerConnection({ iceServers: iceForPeer });
     pc.ondatachannel = (ev) => {
       dc = ev.channel;
       if (dc.label !== "ldah/ctrl") {
@@ -1323,7 +1358,10 @@
       sdp: answerSdp,
       sig: C.b64(sig),
     });
-    event("answer.sent ice_servers=0");
+    event(
+      "answer.sent ice_servers=" + iceState.entries + " turn=" + iceState.turn +
+        (iceState.default ? " default=1" : ""),
+    );
   }
 
   function onChannelOpen() {
@@ -1542,6 +1580,7 @@
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     els.signalUrl.value = scheme + "://" + location.host + "/signal";
   }
+  loadIceInput();
   updateButtons();
   clearCanvas();
   els.mirrorNotice.textContent = video.notice;
@@ -1566,6 +1605,8 @@
         campaignId,
         boundSeatId,
         boundMs,
+        // D127 (Slice 25): applied ICE configuration: entry count and TURN flag only.
+        ice: { entries: iceState.entries, turn: iceState.turn, default: iceState.default, source: iceState.source },
         firstStateMs,
         lastResult: lastResult
           ? { command_id: lastResult.command_id, status: lastResult.status, error_code: lastResult.error_code || null }

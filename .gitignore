@@ -16,6 +16,9 @@ relay/node_modules/
 # D82 p2p peer dependencies (npm ci rebuilds them)
 tools/p2p-peer/node_modules/
 tools/p2p-console/node_modules/
+# Slice 25: live-check dependencies (npm ci rebuilds them); signal-relay tests use no deps
+tools/live-check/node_modules/
+tools/signal-relay/node_modules/
 
 # D57 ws-scrcpy-web checkout (the workflow clones the pinned commit and applies tools/ patch)
 /ws-scrcpy-web/

@@ -1306,6 +1306,25 @@ def check_onboard(rows):
         if not isinstance(c, int) or isinstance(c, bool) or c < 1 or c > 3:
             problems.append(f"seq {r.get('seq')} handoff_prompted count is {c!r}")
 
+    # D127 (Slice 25): ice_config_applied rows: entry count and TURN flag only, never credentials.
+    ice_rows = [r for r in rows if r.get("event_type") == "ice_config_applied"]
+    if not ice_rows:
+        problems.append("no ice_config_applied row")
+    for r in ice_rows:
+        if r.get("transport") != "p2p":
+            problems.append(f"seq {r.get('seq')} ice_config_applied transport is {r.get('transport')!r}")
+        if r.get("command_family") != "session":
+            problems.append(f"seq {r.get('seq')} ice_config_applied family is {r.get('command_family')!r}")
+        ic = after(r)
+        extra = sorted(set(ic.keys()) - {"entries", "turn"})
+        if extra:
+            problems.append(f"seq {r.get('seq')} ice_config_applied after_state has extra keys {extra}")
+        e = ic.get("entries")
+        if not isinstance(e, int) or isinstance(e, bool) or e < 1 or e > 8:
+            problems.append(f"seq {r.get('seq')} ice_config_applied entries is {e!r}")
+        if not isinstance(ic.get("turn"), bool):
+            problems.append(f"seq {r.get('seq')} ice_config_applied turn is {ic.get('turn')!r}")
+
     steps = [r for r in rows if r.get("event_type") == "onboarding_step" and result_status(r) == "success"]
     if len(steps) < 6:
         problems.append(f"expected 6 successful onboarding_step rows from the walk, got {len(steps)}")
@@ -1319,6 +1338,9 @@ def check_onboard(rows):
 
     if problems:
         return False, "; ".join(problems)
+    ice_summary = [
+        (after(r).get("entries"), after(r).get("turn")) for r in ice_rows
+    ]
     chosen = after(ok_attempts[0])
     return True, (
         f"onboard_wait reasons={sorted(set(map(str, wait_reasons)))}; onboard_attempt x{len(attempts)} "
@@ -1332,6 +1354,7 @@ def check_onboard(rows):
         f"already_listening_5555={chosen.get('already_listening_5555')} "
         f"tcp_port={chosen.get('service_adb_tcp_port_before')}->{chosen.get('service_adb_tcp_port_after')}; "
         f"handoff_offered x{len(offered)} shared x{len(shared)} prompted x{len(prompted)}; "
+        f"ice_config_applied={ice_summary}; "
         f"shell_unavailable={[(after(r).get('reason') or r.get('reason')) for r in rows if r.get('event_type') == 'shell_unavailable']}"
     )
 

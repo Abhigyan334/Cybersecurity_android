@@ -13,7 +13,8 @@ import java.io.FileNotFoundException
  *
  * Fields: `signalling_url` (existing URL validation), `inventory_id` (128-bit base32, 26
  * lowercase characters) and `mode` ("attended" | "unattended"); optional `indicator`
- * ("on" | "off", default off, D108).
+ * ("on" | "off", default off, D108); optional `ice_servers` (D127, absent = one public
+ * STUN entry).
  *
  * D124 (Slice 24): two more optional strings:
  * - `handoff_label`: the filename the exported installer is given (default: the package
@@ -38,6 +39,13 @@ enum class ProvisioningMode(val wire: String) {
     }
 }
 
+/** D127 (Slice 25): one ICE server entry from provisioning (STUN/TURN; credentials optional). */
+data class ProvisioningIceServer(
+    val urls: List<String>,
+    val username: String? = null,
+    val credential: String? = null,
+)
+
 data class Provisioning(
     val signallingUrl: String,
     val inventoryId: String,
@@ -47,6 +55,8 @@ data class Provisioning(
     // D124 (Slice 24): hand-off additions; absent values are the defaults below.
     val handoffLabel: String = ProvisioningStore.DEFAULT_HANDOFF_LABEL,
     val inviteText: String = ProvisioningStore.DEFAULT_INVITE_TEXT,
+    // D127 (Slice 25): ICE servers; absent means one public STUN entry.
+    val iceServers: List<ProvisioningIceServer> = ProvisioningStore.defaultIceServers(),
 )
 
 sealed interface ProvisioningLoad {
@@ -71,6 +81,17 @@ object ProvisioningStore {
     const val HANDOFF_LABEL_MAX = 64
     const val INVITE_TEXT_MAX = 500
     private val HANDOFF_LABEL_RE = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+    /** D127 (Slice 25): public STUN entry applied when provisioning has no ice_servers. */
+    const val DEFAULT_ICE_URL = "stun:stun.cloudflare.com:3478"
+    const val ICE_MAX_ENTRIES = 8
+    const val ICE_MAX_URLS = 8
+    const val ICE_SECRET_MAX = 512
+    private val ICE_SCHEMES = setOf("stun", "stuns", "turn", "turns")
+
+    /** D127: the default ICE list: one public STUN entry (no account, no credential). */
+    fun defaultIceServers(): List<ProvisioningIceServer> =
+        listOf(ProvisioningIceServer(listOf(DEFAULT_ICE_URL)))
 
     fun load(context: Context): ProvisioningLoad {
         val text = try {
@@ -135,6 +156,16 @@ object ProvisioningStore {
                 )
             else -> return ProvisioningLoad.Invalid("invite_text_invalid", "invite_text must be a string.")
         }
+        // D127: ice_servers - optional array of {urls, username?, credential?}; absent means
+        // one public STUN entry. Invalid fails closed with ice_servers_invalid.
+        val iceServers = when (val raw = fields["ice_servers"]) {
+            null -> defaultIceServers()
+            is JsonValue.Arr -> parseIceServers(raw) ?: return ProvisioningLoad.Invalid(
+                "ice_servers_invalid",
+                "ice_servers must be 1-$ICE_MAX_ENTRIES entries of {urls, username?, credential?} with stun, stuns, turn or turns URLs.",
+            )
+            else -> return ProvisioningLoad.Invalid("ice_servers_invalid", "ice_servers must be an array.")
+        }
         return ProvisioningLoad.Valid(
             Provisioning(
                 signallingUrl = url,
@@ -144,8 +175,53 @@ object ProvisioningStore {
                 indicatorOn = indicator,
                 handoffLabel = handoffLabel,
                 inviteText = inviteText,
+                iceServers = iceServers,
             ),
         )
+    }
+
+    /** D127: strict ice_servers parse. Unknown keys, bad URLs or non-string secrets fail closed. */
+    private fun parseIceServers(arr: JsonValue.Arr): List<ProvisioningIceServer>? {
+        if (arr.items.isEmpty() || arr.items.size > ICE_MAX_ENTRIES) return null
+        val out = ArrayList<ProvisioningIceServer>()
+        for (item in arr.items) {
+            val o = item as? JsonValue.Obj ?: return null
+            val rawUrls = o.fields["urls"]
+            val urls = when (rawUrls) {
+                is JsonValue.Str -> listOf(rawUrls.value)
+                is JsonValue.Arr -> rawUrls.items.map { (it as? JsonValue.Str)?.value ?: return null }
+                else -> return null
+            }
+            if (urls.isEmpty() || urls.size > ICE_MAX_URLS) return null
+            val clean = ArrayList<String>()
+            for (u in urls) {
+                val url = u.trim()
+                if (!validIceUrl(url)) return null
+                clean.add(url)
+            }
+            var username: String? = null
+            var credential: String? = null
+            for ((key, value) in o.fields) {
+                if (key == "urls") continue
+                if (key != "username" && key != "credential") return null
+                val s = (value as? JsonValue.Str)?.value ?: return null
+                if (s.length > ICE_SECRET_MAX || s.any { ch -> ch.code < 0x20 || ch.code == 0x7f }) return null
+                if (key == "username") username = s else credential = s
+            }
+            out.add(ProvisioningIceServer(clean, username, credential))
+        }
+        return out
+    }
+
+    private fun validIceUrl(url: String): Boolean {
+        if (url.isEmpty() || url.length > 256) return false
+        val colon = url.indexOf(':')
+        if (colon <= 0) return false
+        val scheme = url.substring(0, colon).lowercase()
+        if (scheme !in ICE_SCHEMES) return false
+        val rest = url.substring(colon + 1)
+        if (rest.isEmpty()) return false
+        return rest.none { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f }
     }
 
     /** D124: non-blank, at most 500 chars, no control characters except newline. */

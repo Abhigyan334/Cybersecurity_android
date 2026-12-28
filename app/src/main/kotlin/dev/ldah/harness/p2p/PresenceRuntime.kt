@@ -149,6 +149,8 @@ object PresenceRuntime {
         val sessionRoom = SessionRoomV3.derive(prov.inventoryIdBytes, deviceId)
         val request = P2pArmRequest(
             signallingUrl = prov.signallingUrl,
+            // D127 (Slice 25): the provisioned ICE list (absent = one public STUN entry).
+            iceServers = prov.iceServers.map { P2pIceServer(it.urls, it.username, it.credential) },
             armCode = null,
             armWindowMs = windowMin * 60_000L,
             seatId = seat.seatId,

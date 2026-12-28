@@ -161,8 +161,12 @@ object P2pRuntime {
         val publicKey = RelayBase64.decode(seat.publicKeyBase64)
             ?: return refuse("no_seat", "Enrolled seat key is unreadable.")
         val armCode = ArmCode.generate()
+        // D127 (Slice 25): ICE configuration comes from provisioning; absent = one public STUN.
+        val iceServers = (prov?.iceServers ?: ProvisioningStore.defaultIceServers())
+            .map { P2pIceServer(it.urls, it.username, it.credential) }
         val request = P2pArmRequest(
             signallingUrl = url,
+            iceServers = iceServers,
             armCode = armCode,
             armWindowMs = requestedMs,
             seatId = seat.seatId,
