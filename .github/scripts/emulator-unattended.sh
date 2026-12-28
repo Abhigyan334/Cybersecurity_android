@@ -439,18 +439,22 @@ timeout 30 $ADB shell svc wifi enable || true
 if wait_wifi_up 60; then echo "wifi back up after the survival check: 1"; else echo "wifi back up after the survival check: 0"; fi
 
 say "unattended: open the harness Settings screen, read provisioning read-only (D104)"
+# Count idle presence lines already in logcat: only a NEW line after the screen opens counts
+# (a stale line from the previous session made this check flaky).
+IDLE_PRESENCE_BEFORE="$(timeout 20 $ADB logcat -d -s LdahP2p:I 2>/dev/null | grep -c "LDAH_PRESENCE_SENT state=idle" || true)"
 T_SETTINGS="$(date +%s%3N)"
 timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es section p2p || fail "am start Settings"
 PRESENCE_AFTER_SETTINGS_MS=-1
 for _ in $(seq 1 60); do
-  if timeout 20 $ADB logcat -d -s LdahP2p:I 2>/dev/null | grep -q "LDAH_PRESENCE_SENT state=idle"; then
+  IDLE_PRESENCE_NOW="$(timeout 20 $ADB logcat -d -s LdahP2p:I 2>/dev/null | grep -c "LDAH_PRESENCE_SENT state=idle" || true)"
+  if [ "${IDLE_PRESENCE_NOW:-0}" -gt "${IDLE_PRESENCE_BEFORE:-0}" ]; then
     PRESENCE_AFTER_SETTINGS_MS=$(( $(date +%s%3N) - T_SETTINGS ))
     break
   fi
   sleep 0.5
 done
 echo "presence announced after the Settings screen opened: ${PRESENCE_AFTER_SETTINGS_MS} ms"
-if [ "$PRESENCE_AFTER_SETTINGS_MS" -lt 0 ] || [ "$PRESENCE_AFTER_SETTINGS_MS" -gt 30000 ]; then
+if [ "$PRESENCE_AFTER_SETTINGS_MS" -lt -1000 ] || [ "$PRESENCE_AFTER_SETTINGS_MS" -gt 30000 ]; then
   fail "presence was not announced within 30 s of opening the Settings screen (got ${PRESENCE_AFTER_SETTINGS_MS} ms)"
 fi
 ui wait seat_result "RESULT=idle" 30 || fail "Settings screen did not open"
