@@ -1663,7 +1663,9 @@ attempt timestamp back, writes no `onboard_attempt`, and goes back to WAITING/BA
 - No change to the wire protocol, attended mode, seats, approvals, release codes, or the
   `v1-gate`/`p2p-control` jobs.
 - Tags: `v1.2-contracts` (contracts). Audit schema draft 18.
-- Result: CI_RESULT_PLACEHOLDER
+- Result: CI run 52222936672 on commit `9168fd7` (tag `v1.2-contracts`) is green:
+  `build`, `p2p-control`, `unattended-control` (RESULT: UNATTENDED OK), `v1-gate`.
+  Acceptance numbers and the iteration list are in KNOWN_LIMITS.md §13.
 
 | Decision | Status | Evidence |
 | --- | --- | --- |

@@ -495,3 +495,59 @@ Android are not covered by this gate.
 - **Not changed in this slice.** No peer hand-off, no session protocol change, no attended
   change, no seat/approval/release-code change, no new dependency or credential. The
   attended jobs (`p2p-control`, `v1-gate`) and the relay workflow are unchanged.
+
+## 13. Slice 23 CI results (run 52222936672, commit `9168fd7`, tag `v1.2-contracts`)
+
+- Workflow `app build`: green. `build` 189 s, `p2p-control` 591 s (RESULT: P2P OK),
+  `unattended-control` 401 s (RESULT: UNATTENDED OK; Slice 22 was 340 s, the reboot check
+  adds about 61 s and fits the 22 min step cap with `LDAH_ONBOARD_REBOOT_CHECK=1`),
+  `v1-gate` 5 s.
+- Onboarding negative phase (D111/D117): device locked with Wi-Fi up -> `onboard_wait`
+  `screen_off`; Wi-Fi off while locked -> `onboard_wait reason=no_wifi`;
+  `curtain_windows_during_wait=0 attempts_during_wait=0` (`dumpsys window` has no
+  "System update" window while waiting; 0 `LDAH_ONBOARD_ATTEMPT` lines).
+- Onboarding positive phase (D112/D113): unlock + Wi-Fi enable -> attempt.
+  - unlock + Wi-Fi enable to attempt start: **7 545 ms** (includes the Wi-Fi association
+    wait);
+  - curtain up: 97 ms after the attempt started; **curtain 19 656 ms**, **walk
+    19 636 ms** (limit 90 s); curtain window "System update" found in `dumpsys window`
+    during the walk (6 matching lines) and gone after (0);
+  - total to DONE: **29 358 ms** from the attempt start
+    (`LDAH_ONBOARD_DONE total_ms`), 36 320 ms wall from Wi-Fi enable;
+  - walk log: steps 1–6 `LDAH_ONBOARD_STEP` -> `LDAH_ONBOARD_PAIRED name=ldah-admin@LAB-01`
+    -> `LDAH_ONBOARD_OK uid=2000` -> `onboarding_step` x6, `pairing_attempted`,
+    `pairing_succeeded`, `shell_verified` in the ledger.
+- D114: `LDAH_ONBOARD_GRANT attempt=1 port=36983 exit=0`, `LDAH_PRIVILEGE_DURABILITY
+  granted=true`, `privilege_durability` row granted=true; `dumpsys package dev.ldah.harness`
+  readback `android.permission.WRITE_SECURE_SETTINGS: granted=true`.
+- D115 experiments (setting `auto`): wireless keeper connection opened (`A_keeper_open=true`,
+  port 36983); `svc wifi disable`; **A: existing=false, fresh=false** (the wireless-debugging
+  TLS path does not survive Wi-Fi off on API 35); **B: fixed 5555 verified = true after Wi-Fi
+  off** (`b_request=already_listening`; the emulator image already listens on 5555, and
+  `setprop persist.adb.tcp.port 5555` as uid 2000 failed with "Failed to set property");
+  `wifi_restore_ok=true`; **chosen=fixed port=5555**. `ss -lntup`:
+  `tcp LISTEN 0 0 *:5555 *:*` (listener on :5555 present; uid 2000 gets no process column
+  from ss on API 35), 0 listening sockets owned by the harness. After `svc wifi disable`
+  a new `LDAH_SHELL_TRANSPORT mode=fixed port=5555 ok=true durable=fixed` probe answered
+  (ok probes 1 -> 4).
+- D115/D117 reboot check: Wi-Fi off, `adb reboot`, `sys.boot_completed=1`, **shell back
+  12 835 ms after boot_completed** (`LDAH_SHELL_TRANSPORT ... ok=true` with no Wi-Fi),
+  **0 new onboarding attempts**, presence service start 1 after boot. The emulator image
+  re-opens 5555 at boot even though `persist.adb.tcp.port` could not be set.
+- D116/D117 ledger: 36 rows, chain OK, `verify_ledger.py --expect-unattended --expect-onboard`
+  -> `onboard_wait reasons=['accessibility_not_bound', 'no_wifi', 'screen_off']`;
+  `onboard_attempt` x1 (success, `end_reason=done`, `walk_ms=19636`, `curtain_ms=19656`,
+  `transport=fixed`, `port=5555`); `privilege_durability granted=True`; `onboarding_step` x6;
+  `a_existing=False a_fresh=False b_fixed=True b_wifi_off=True`; `RESULT: 0 arm codes across
+  artifacts`.
+- After DONE: presence announced **485 ms** after the Settings screen opened;
+  presence/roster numbers: `presence_seen_ms=9255`, `knock_to_bound_ms=534`,
+  `first_state_get_ms=166`, `idle_after_session_end_ms=128`, `second_session_bound_ms=435`,
+  `presence_restore_after_kill_ms=3039`; `listening_sockets=0`, `indicator_skipped=2`.
+- APK size: attended 36 730 911 B, provisioned 36 731 160 B, **delta +249 B**.
+- Attended path unchanged: `p2p-control` green, `v1-gate` green.
+- Iterations before green: `a0d8cff` first run (onboarding itself passed: walk 24.5 s,
+  grant granted=true; CI read `dumpsys package` first match and looked for an `adbd` process
+  name in `ss`, both fixed); `e3485fd` durable shell probe added to every trigger while
+  DONE (the probe had been throttled, so the post-`svc wifi disable` probe was missed);
+  `9168fd7` probe without throttle + docs, green (run 52222936672).
