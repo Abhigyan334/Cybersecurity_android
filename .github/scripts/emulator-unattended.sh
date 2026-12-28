@@ -296,6 +296,9 @@ T_TRIGGER="$(date +%s%3N)"
 timeout 30 $ADB shell svc wifi enable || fail "svc wifi enable"
 if wait_wifi_up 60; then echo "wifi up after enable: 1"; else echo "wifi up after enable: 0"; fi
 WALK_START_MS=-1; CURTAIN_SEEN=0; ONBOARD_DONE=0; DONE_MS=-1; WALK_MS=""; CURTAIN_MS=""; PRIV_LINE=""; TRANSPORT_LINE=""
+# The slow CI emulator can raise repeated "Pixel Launcher isn't responding" dialogs during the
+# onboarding walk. Stop the launcher process once before the walk (it restarts lazily).
+timeout 30 $ADB shell am force-stop com.google.android.apps.nexuslauncher || true
 ONBOARD_DEADLINE=$(( $(date +%s) + 360 ))
 ONBOARD_TICK=0
 while [ "$(date +%s)" -lt "$ONBOARD_DEADLINE" ]; do
