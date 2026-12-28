@@ -17,6 +17,9 @@
          <artifact name="annotation-1.2.0.pom">
             <sha256 value="62fb6dca2777efe08e7077d6b872d69110619df7fc21c99a6f54066499cc0383" origin="Google Maven (module metadata candidate of androidx.core:core:1.7.0; resolved version is 1.9.1)"/>
          </artifact>
+         <artifact name="annotation-1.2.0.jar">
+            <sha256 value="9029262bddce116e6d02be499e4afdba21f24c239087b76b3b57d7e98b490a36" origin="Google Maven (jar candidate of androidx.core:core:1.7.0; resolved version is 1.9.1)"/>
+         </artifact>
       </component>
       <component group="androidx.annotation" name="annotation-experimental" version="1.1.0">
          <artifact name="annotation-experimental-1.1.0.aar">
