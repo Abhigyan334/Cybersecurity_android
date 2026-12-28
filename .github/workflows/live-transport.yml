@@ -27,7 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: live-transport skipped
-        run: echo "RESULT: LIVE SKIPPED reason=repository variable LDAH_RELAY_URL is not set"
+        run: |
+          echo "RESULT: LIVE SKIPPED reason=repository variable LDAH_RELAY_URL is not set"
 
   live-transport:
     if: ${{ vars.LDAH_RELAY_URL != '' }}
