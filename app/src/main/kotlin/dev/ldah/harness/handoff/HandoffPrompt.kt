@@ -16,6 +16,8 @@ import dev.ldah.harness.audit.JsonParser
 import dev.ldah.harness.audit.JsonValue
 import dev.ldah.harness.audit.Rfc8785
 import dev.ldah.harness.enrollment.EnrollmentLoad
+import dev.ldah.harness.provisioning.ProvisioningLoad
+import dev.ldah.harness.provisioning.ProvisioningStore
 import dev.ldah.harness.relay.RelayAudit
 import dev.ldah.harness.settings.SettingsActivity
 import java.io.File
@@ -101,7 +103,9 @@ object HandoffPrompt {
         val app = context.applicationContext ?: context
         return runCatching {
             val guard = HarnessGuardrails.init(app)
-            // Only an enrolled device offers the hand-off.
+            // Only a provisioned installer (it carries the provisioning asset a receiver
+            // needs) on an enrolled device offers the hand-off.
+            if (ProvisioningStore.load(app) !is ProvisioningLoad.Valid) return false
             if (guard.enrollment !is EnrollmentLoad.Enrolled) return false
             val now = System.currentTimeMillis()
             val store = store(app)

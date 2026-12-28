@@ -523,9 +523,17 @@ say "unattended: hand-off (D121/D122) - export, share sheet, chooser return, sig
 timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es section handoff >/dev/null || fail "am start Settings (handoff)"
 ui wait handoff_result "RESULT=idle" 45 || fail "Settings screen did not open for the hand-off card"
 ui tap handoff_button || fail "handoff button"
-ui wait handoff_result "RESULT=offered" 90 || fail "handoff export did not finish"
-HANDOFF_LINE="$(ui get handoff_result)"
-echo "handoff result: $HANDOFF_LINE"
+# The chooser may return before a UI poll sees RESULT=offered (it cancelled immediately on
+# the emulator), so wait for the LDAH_HANDOFF_OFFERED log instead of a transient UI text.
+HANDOFF_OFFERED_LOG=0
+for _ in $(seq 1 180); do
+  if timeout 20 $ADB logcat -d -s LdahHandoff:I 2>/dev/null | grep -q "LDAH_HANDOFF_OFFERED"; then HANDOFF_OFFERED_LOG=1; break; fi
+  sleep 0.5
+done
+echo "handoff_offered logged after tapping the button: $HANDOFF_OFFERED_LOG"
+[ "$HANDOFF_OFFERED_LOG" = "1" ] || fail "handoff_offered was not audited/logged after tapping the hand-off button"
+HANDOFF_LINE="$(timeout 20 $ADB logcat -d -s LdahHandoff:I 2>/dev/null | grep -m1 "LDAH_HANDOFF_OFFERED" || true)"
+echo "handoff offered line: $HANDOFF_LINE"
 sleep 1
 timeout 30 $ADB shell input keyevent 4 || true
 HANDOFF_SHARED_LOG=0

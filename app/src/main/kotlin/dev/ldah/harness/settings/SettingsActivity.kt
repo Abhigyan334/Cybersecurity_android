@@ -351,6 +351,10 @@ class SettingsActivity : Activity() {
         layout.addView(transportInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         layout.addView(transportSave)
         layout.addView(transportResult)
+        layout.addView(handoffLabel)
+        layout.addView(handoffInfo)
+        layout.addView(handoffButton)
+        layout.addView(handoffResult)
         layout.addView(armLabel)
         layout.addView(armSecondsInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         layout.addView(armSeatInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -372,10 +376,6 @@ class SettingsActivity : Activity() {
         layout.addView(pendingView)
         layout.addView(seatResult)
         layout.addView(seatList)
-        layout.addView(handoffLabel)
-        layout.addView(handoffInfo)
-        layout.addView(handoffButton)
-        layout.addView(handoffResult)
 
         val scroll = ScrollView(this).apply {
             addView(layout)
@@ -409,8 +409,10 @@ class SettingsActivity : Activity() {
         transportResult.text = "RESULT=shell_transport ${transportSetting.wire}"
         refreshSeats()
         val section = intent?.getStringExtra("section")
-        if (section == "p2p" || section == "handoff") {
+        if (section == "p2p") {
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+        } else if (section == "handoff") {
+            scroll.post { scroll.scrollTo(0, handoffLabel.top) }
         }
         codeInput.requestFocus()
         // Keep the soft keyboard hidden when the screen opens: it would cover the P2P fields

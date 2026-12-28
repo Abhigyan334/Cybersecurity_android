@@ -582,7 +582,8 @@ Android are not covered by this gate.
   non-exported FileProvider; Settings "Hand off to another device" card (`ACTION_SEND`,
   `application/vnd.android.package-archive`, read grant, invite text) auditing
   `handoff_offered` and `handoff_shared`; one-time notification after the first successful
-  session (at most once every 7 days, max 3 total, dismissible, audited `handoff_prompted`);
+  session on a provisioned enrolled unit (at most once every 7 days, max 3 total,
+  dismissible, audited `handoff_prompted`; no invitation on a non-provisioned install);
   optional provisioning strings `handoff_label` (default `dev.ldah.harness`) and
   `invite_text` (validated; invalid fails closed); receiver first-run card while
   Accessibility is unbound with an "Open Accessibility settings" button and "Waiting for

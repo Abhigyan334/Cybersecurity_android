@@ -1725,10 +1725,13 @@ attempt timestamp back, writes no `onboard_attempt`, and goes back to WAITING/BA
   through FileProvider authority `dev.ldah.harness.handoff`), `HandoffShare.kt`
   (ACTION_SEND, `application/vnd.android.package-archive`, EXTRA_STREAM + read grant,
   EXTRA_TEXT, subject), `HandoffPrompt.kt` + `HandoffDismissReceiver` (notification after
-  the first successful session, 7-day window, max 3, dismissible).
+  the first successful session on a provisioned enrolled unit, 7-day window, max 3,
+  dismissible; no invitation without valid provisioning).
 - `app/.../provisioning/Provisioning.kt`: `handoffLabel`, `inviteText` + validation.
 - `app/.../settings/SettingsActivity.kt`: "Hand off to another device" card (paragraph,
-  button, `handoff_result`; `handoff_offered` / `handoff_shared` audit rows) and the D125
+  button, `handoff_result`; `handoff_offered` / `handoff_shared` audit rows; placed after
+  the transport section, before the armed window, so the existing scroll-to-seats layout
+  of the attended P2P screen is unchanged) and the D125
   first-run card (`first_run_card`, `first_run_open_accessibility`, `first_run_waiting`;
   disappears when `HarnessAccessibilityService` binds; provisioned installs only).
 - `app/.../relay/RelayAudit.kt`: `adbEnabled`, `shellUnavailable`, `handoffOffered`,

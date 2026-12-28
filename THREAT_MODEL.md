@@ -259,10 +259,11 @@ device through the standard share sheet.
   `EXTRA_STREAM` with a read URI grant (ClipData), and the invite text as `EXTRA_TEXT`.
   Audited as `handoff_offered` (file, label, sha256, bytes, type) and `handoff_shared`
   (chooser_result) when the chooser returns.
-- Invitation (D123): after the first successful session a single dismissible notification
-  offers the hand-off; shown at most once every 7 days and never more than 3 times total. A
-  dismissal (swipe) does not make it reappear before the next window. Audit
-  `handoff_prompted` (count, window_days 7, max_shows 3).
+- Invitation (D123): on a provisioned, enrolled unit, after the first successful session a
+  single dismissible notification offers the hand-off; shown at most once every 7 days and
+  never more than 3 times total. A dismissal (swipe) does not make it reappear before the
+  next window. Audit `handoff_prompted` (count, window_days 7, max_shows 3). A
+  non-provisioned (attended) install shows no invitation.
 - Provisioning additions (D124): optional `handoff_label` (validated filename label,
   default package name `dev.ldah.harness`) and `invite_text` (validated 1–500 printable
   characters, default message); invalid values fail closed with codes
