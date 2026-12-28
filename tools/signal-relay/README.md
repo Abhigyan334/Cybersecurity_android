@@ -29,32 +29,46 @@ candidates and DTLS fingerprints), presence frames (random 8-hex device id, idle
 connection metadata. It cannot read command envelopes, video or the audit ledger (all on
 the DTLS data channel), and cannot bind without an enrolled seat key.
 
-## Deploy from the Cloudflare dashboard (no terminal)
+## Deploy (must use Wrangler)
 
-These steps use only the web dashboard.
+The Cloudflare online editor (**Edit code**) cannot create Durable Object classes. If you
+paste `worker.js` there and open **Settings** → **Bindings** → **Add** → **Durable
+Object**, the class list is empty ("No Durable Object found"). Cloudflare creates the
+Durable Object class and its migration only when **Wrangler** uploads the Worker with
+`wrangler.toml`. Use one of the two paths below; both use Wrangler.
+
+### Path A: Workers Builds (no terminal)
 
 1. Sign in at `https://dash.cloudflare.com`. Pick a **workers.dev subdomain** under
-   **Workers & Pages** → **Settings / Your subdomain** (the first Worker deploy asks for
-   it). Use a **neutral** subdomain: it is part of the relay URL and appears in every
+   **Workers & Pages** → **Settings / Your subdomain** (the first deploy asks for it).
+   Use a **neutral** subdomain: it is part of the relay URL and appears in every
    provisioned APK (`ldah-signal` or similar; no personal or site name).
-2. **Workers & Pages** → **Create** → **Create Worker**. Name it `ldah-signal-relay` and
-   deploy the starter.
-3. Open the Worker → **Edit code** (Quick Edit). Replace the code with the contents of
-   `tools/signal-relay/worker.js` from this repository and deploy.
-4. **Settings** → **Bindings** → **Add** → **Durable Object**. Variable name
-   `SIGNAL_ROOM`, class name `SignalRoom`. Save (the dashboard adds the class migration).
-5. (Optional, same origin console) **Settings** → **Bindings** → **Add** → **Assets**
-   is only available through the repository deploy; if it is not shown, host the page
-   separately (see below).
-6. Open `https://ldah-signal-relay.<your-subdomain>.workers.dev/signal/room/<a test room
-   id>` with a WebSocket client, or put the URL in a provisioned unit as
-   `signalling_url`: `wss://ldah-signal-relay.<your-subdomain>.workers.dev/signal`
-   (the harness appends `/room/<room_id>`). Exactly 26 lowercase base32 characters are
-   required for the room id.
+2. Push this repository to GitHub.
+3. **Workers & Pages** → **Create** → **Import a repository** (or open an existing
+   Worker → **Settings** → **Build** → **Connect to Git**). Pick the repository and
+   branch `main`.
+4. Worker name `ldah-signal-relay`. **Root directory** `tools/signal-relay`. Leave the
+   build command empty (the Worker has no npm runtime dependencies). **Deploy command**
+   `npx wrangler deploy`. Save and deploy.
+5. Wrangler reads `wrangler.toml`: binding `SIGNAL_ROOM` → class `SignalRoom`, the
+   SQLite migration `v1`, and the `ASSETS` binding for `web/`. Each push to the branch
+   redeploys the Worker.
 
-If you do have a terminal: `cd tools/signal-relay && npx wrangler deploy` deploys the
-Worker, the Durable Object and the `web/` assets from `wrangler.toml` in one step
-(`wrangler login` opens a browser once).
+If you already created a Worker `ldah-signal-relay` in the online editor, delete it
+first (the import needs the name free), then do Path A.
+
+### Path B: terminal
+
+`cd tools/signal-relay && npx wrangler deploy` deploys the Worker, the Durable Object,
+the migration and the `web/` assets from `wrangler.toml` in one step (`wrangler login`
+opens a browser once).
+
+### Check the deploy
+
+Open `https://ldah-signal-relay.<your-subdomain>.workers.dev/signal/room/<a test room id>`
+with a WebSocket client, or put the URL in a provisioned unit as `signalling_url`:
+`wss://ldah-signal-relay.<your-subdomain>.workers.dev/signal` (the harness appends
+`/room/<room_id>`). Exactly 26 lowercase base32 characters are required for the room id.
 
 ## Serving the console page over HTTPS
 

@@ -703,10 +703,11 @@ unattended-control, v1-gate all success; relay regression run 52237039858 succes
   `live-transport` job skips while `LDAH_RELAY_URL` is unset. Local evidence: worker unit
   tests (fake Durable Object context) and a loopback live-check run against the CI signal
   stub (numbers in §16). A real wss:// rendezvous needs the operator's relay URL.
-- Cloudflare dashboard steps (Durable Object binding, assets binding) are documented, not
-  executed here; the dashboard Asset binding may require the wrangler deploy path from
-  `wrangler.toml` for the single-origin console option. The Worker code uses only the
-  standard fetch + WebSocket Hibernation API and has no npm runtime dependencies.
+- Cloudflare deploy is documented, not executed here. The dashboard online editor cannot
+  create the Durable Object class (its binding list shows "No Durable Object found");
+  the README and RUNBOOK therefore use Wrangler: Workers Builds (dashboard, Git import)
+  or `npx wrangler deploy`. The Worker code uses only the standard fetch + WebSocket
+  Hibernation API and has no npm runtime dependencies.
 - TURN: parsing, audit flag and console field are covered by unit tests; no real TURN
   server was used. TURN credentials in provisioning are extractable from the APK (D131).
 - Console UI: the ICE servers field is not viewed (no browser UI screenshot); core parsing

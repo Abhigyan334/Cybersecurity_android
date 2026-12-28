@@ -482,16 +482,26 @@ wireless only if the switch fails). Log lines `LdahOnboard`: `LDAH_TRANSPORT_SWI
 This section is the short operator view. The relay details are in
 `tools/signal-relay/README.md`; the code is `tools/signal-relay/worker.js`.
 
-### Step 1: get a relay URL (one time, dashboard only)
+### Step 1: get a relay URL (one time)
+
+The dashboard online editor (**Edit code**) cannot create the Durable Object class: the
+Durable Object binding list stays empty ("No Durable Object found"). Cloudflare creates
+the class and the binding migration only when **Wrangler** uploads the Worker with
+`wrangler.toml`. Use one of these two paths; both use Wrangler.
 
 1. Sign in at `https://dash.cloudflare.com`. Pick a **neutral** workers.dev subdomain
    (Workers & Pages → your subdomain; no personal or site name).
-2. **Workers & Pages** → **Create** → **Create Worker**, name it `ldah-signal-relay`,
-   deploy.
-3. Open it → **Edit code**, paste `tools/signal-relay/worker.js`, deploy.
-4. **Settings** → **Bindings** → **Add** → **Durable Object**: variable `SIGNAL_ROOM`,
-   class `SignalRoom`. Save.
-5. Your relay URL is
+2. Choose one path:
+   - **No terminal (Workers Builds):** push this repository to GitHub, then in Workers &
+     Pages → Create → Import a repository (or Worker → Settings → Build → Connect to
+     Git), repository, branch `main`, name `ldah-signal-relay`, root directory
+     `tools/signal-relay`, build command empty, deploy command `npx wrangler deploy`. If
+     a Worker `ldah-signal-relay` from the online editor exists, delete it first.
+   - **Terminal:** `cd tools/signal-relay && npx wrangler deploy` (`wrangler login`
+     opens a browser once).
+3. Wrangler applies `wrangler.toml`: binding `SIGNAL_ROOM` → `SignalRoom`, SQLite
+   migration `v1`, and the `ASSETS` binding for `web/`.
+4. Your relay URL is
    `wss://ldah-signal-relay.<your-subdomain>.workers.dev/signal`
    (the harness and the console add `/room/<room_id>` themselves).
 
