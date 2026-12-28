@@ -551,3 +551,59 @@ Android are not covered by this gate.
   name in `ss`, both fixed); `e3485fd` durable shell probe added to every trigger while
   DONE (the probe had been throttled, so the post-`svc wifi disable` probe was missed);
   `9168fd7` probe without throttle + docs, green (run 52222936672).
+- **Correction (Slice 24).** The Slice 23 reboot result above was emulator-specific: the
+  emulator image opens 5555 at boot by itself, so the fixed transport did not have to be
+  restored. The "switch to 5555" request never executed (`b_request=already_listening`).
+  Slice 24 (D118–D120) makes the switch real (`tcpip:5555` over the wireless-debugging ADB
+  entry, proven on spare port 5557 and back), sets `ADB_ENABLED=1`, and restores the fixed
+  port after a reboot over the wireless-debugging TLS path. See §14.
+
+## 14. Slice 24: shell truth after reboot + peer hand-off (D118–D125)
+
+**What changed.**
+- D118: after the durability grant (and on boot) the harness sets
+  `Settings.Global.ADB_ENABLED = 1`, reads it back and audits `adb_enabled` (`source=grant`
+  and `source=boot`).
+- D119: the TCP switch is the ADB service request `tcpip:5555` sent over the
+  wireless-debugging ADB entry (`SelfPairer.serviceRequest` / `tcpip`, `Kadb.open`).
+  Before/after values recorded: whether 5555 was already listening before the request,
+  `service.adb.tcp.port` before the request, after it and at the end. Proof: move adbd to
+  the spare port 5557, connect to `127.0.0.1:5557` and verify uid 2000, switch back to
+  5555. A `tcpip:` restart stops the Wireless-debugging TLS server, so experiment A re-arms
+  Wireless debugging (`adb_wifi_enabled=1`) and discovers the new TLS port before the
+  Wi-Fi-off check.
+- D120: on `BOOT_COMPLETED` the harness ensures `ADB_ENABLED=1`, probes the persisted
+  durable endpoint and, if it is gone and Wi-Fi is up, restores 5555 without the pairing UI
+  or the curtain (`adb_wifi_enabled=1` → mDNS TLS port → retained pairing key →
+  `tcpip:5555`), recording `LDAH_BOOT_SHELL mode=wifi ok=true restore_ms=...` measured from
+  boot. Without Wi-Fi it audits `shell_unavailable` `reason=reboot_no_wifi` and waits with
+  `restore_pending` in `state.json`; it does not claim a shell and does not re-run the walk.
+- D121–D125: self-export of the base APK to `files/handoff/<handoff_label>.apk` through a
+  non-exported FileProvider; Settings "Hand off to another device" card (`ACTION_SEND`,
+  `application/vnd.android.package-archive`, read grant, invite text) auditing
+  `handoff_offered` and `handoff_shared`; one-time notification after the first successful
+  session (at most once every 7 days, max 3 total, dismissible, audited `handoff_prompted`);
+  optional provisioning strings `handoff_label` (default `dev.ldah.harness`) and
+  `invite_text` (validated; invalid fails closed); receiver first-run card while
+  Accessibility is unbound with an "Open Accessibility settings" button and "Waiting for
+  accessibility", gone once the service binds (provisioned installs only; absent
+  provisioning keeps attended behaviour).
+
+**CI results (Slice 24)**: pending — filled in after the green run.
+
+**Limits / not exercised.**
+- The boot restore path needs mDNS discovery of the wireless-debugging TLS port
+  (`NsdManager`); there is no pairing UI and no curtain in that path.
+- The emulator image opens 5555 at boot by itself (`getprop service.adb.tcp.port` empty),
+  so the CI reboot check points the persisted durable endpoint at a closed spare port
+  (5557) to exercise the real-device condition, and reports the emulator-default 5555
+  listener separately.
+- The hand-off invitation uses a notification; without `POST_NOTIFICATIONS` the prompt is
+  skipped (`LDAH_HANDOFF_PROMPT_SKIPPED reason=no_notification_permission`) and no
+  `handoff_prompted` row is written. The exported file is a full copy of the APK
+  (about the APK size in app storage). No automated messaging; the share sheet is the only
+  transfer path. The share intent and prompt policy are covered by unit tests; CI taps the
+  Settings button and dismisses the chooser.
+- Hand-off rows carry `transport=p2p` and family `enrollment`; no change to the session
+  protocol, attended mode, seats, approvals, release codes, relay workflow or `v1-gate`.
+

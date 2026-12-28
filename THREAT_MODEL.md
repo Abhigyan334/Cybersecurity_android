@@ -181,20 +181,45 @@ at the device and to adb logcat.
 | Endpoint | `127.0.0.1:<ephemeral wireless-debugging port>` (or the wlan0 address if loopback is refused) | `127.0.0.1:5555`, adbd binds all interfaces |
 | Authentication | paired ADB key (the harness identity key / paired client) over TLS | **none** — any client that reaches the port gets the UID-2000 shell |
 | Exposure | loopback only while Wireless debugging is on; Android tears the port down when Wi-Fi changes or the device restarts | plaintext TCP on every interface: any app on the device and any host on the same network that can reach the device can obtain the shell |
-| Survival | breaks on `svc wifi disable` and on reboot | survives Wi-Fi changes; survives reboot because adbd reads `persist.adb.tcp.port` at boot |
+| Survival | breaks on `svc wifi disable` and on reboot | survives Wi-Fi changes (the legacy TCP listener is independent of the TLS server); does **not** survive a reboot on a real device: `service.adb.tcp.port` is not persistent and `persist.adb.tcp.port` needs root. After a reboot the harness re-creates it over the wireless-debugging TLS path (D120) when Wi-Fi is available; with no Wi-Fi it audits `shell_unavailable` and waits |
 
-**Decision rule (`shell_transport = auto`, the unattended default).** The supervisor runs
-both experiments inside the first attempt, after the fixed port is verified (it is also the
-restore channel for Wi-Fi). It disables Wi-Fi, checks whether an existing wireless TLS
-connection and a fresh wireless connect still work, checks the fixed port, restores Wi-Fi
-through the fixed port, and chooses **wireless (TLS) only when both wireless checks
-survived** — the least-exposure transport that survives. Otherwise it chooses fixed 5555 and
-records that in the ledger and state. When wireless wins it reverts the fixed port.
+**Decision rule (`shell_transport = auto`, the unattended default).** Slice 24 (D119): the
+switch is real. After pairing, over the wireless-debugging ADB entry the harness records
+whether 5555 was already listening and `service.adb.tcp.port` before, then sends the ADB
+service request `tcpip:5555` (not relying on 5555 being open). It proves the switch by
+moving adbd to the spare port 5557, connecting to `127.0.0.1:5557` and verifying uid 2000,
+then switching back to 5555 (`already_listening_5555`, `service_adb_tcp_port_*`,
+`spare_port=5557`, `spare_verified`, `back_on_fixed` in the ledger). The supervisor then
+runs both experiments inside the first attempt, with the fixed port as the restore channel
+for Wi-Fi: it disables Wi-Fi, checks whether an existing wireless TLS connection and a fresh
+wireless connect still work (re-arming Wireless debugging first, because a `tcpip:` restart
+stops the TLS server), checks the fixed port, restores Wi-Fi through the fixed port, and
+chooses **wireless (TLS) only when both wireless checks survived** — the least-exposure
+transport that survives. Otherwise it chooses fixed 5555 and records that in the ledger and
+state. When wireless wins it reverts the fixed port (`usb:` service request).
 `shell_transport = wireless` skips the experiments and never opens 5555. `shell_transport =
 fixed` opens 5555 and falls back to wireless only when the switch fails. On boot and on a
 network change the probe tries the chosen durable transport first and falls back to the
 wireless-debugging discovery path only if it fails (`LDAH_SHELL_TRANSPORT ... durable=...
 fallback=...`).
+
+**Post-reboot truth (Slice 24, D118-D120).** Slice 23 reported that the fixed transport
+"survives a reboot"; that result was emulator-specific. The emulator image opens 5555 at
+boot by itself (`getprop service.adb.tcp.port` is empty), so the switch never had to be
+re-made. On a real device the fixed listener is gone after a reboot. D118: after the
+durability grant the harness sets `Settings.Global.ADB_ENABLED = 1` and reads it back
+(`adb_enabled`), so AOSP `AdbService.stopAdbd` does not stop adbd when Wireless debugging is
+switched off. D120: on `BOOT_COMPLETED` the harness ensures `ADB_ENABLED=1` and probes the
+persisted durable endpoint. If it is gone and Wi-Fi is up, it turns Wireless debugging on
+(`adb_wifi_enabled=1`), waits for the TLS port (mDNS), connects with the retained pairing
+key (no pairing UI, no curtain), sends `tcpip:5555` again and records the time from boot to
+shell (`LDAH_BOOT_SHELL mode=wifi ok=true restore_ms=...`). If there is no Wi-Fi it audits
+`shell_unavailable` with `reason=reboot_no_wifi` (and `reboot_restore_failed` when the
+restore attempt fails) and keeps waiting — it never claims a shell it does not have. The
+supervisor stays in its persisted `done` state (a `restore_pending` flag in `state.json`
+marks the pending restore); it does not re-run the enrolment walk. CI emulates the real
+device by pointing the persisted durable endpoint at a closed spare port (5557) before the
+reboot and reports the emulator-default 5555 listener separately (KNOWN_LIMITS §14).
 
 **Residual risk with fixed 5555.** With the fixed transport chosen, the harness has
 deliberately left an unauthenticated shell reachable on all interfaces of the fixture. This
@@ -218,3 +243,43 @@ then logs `LDAH_SELF_HEAL_NO_PERMISSION` and stops trying.
 / `privilege_durability` ledger rows on the device; a unit that should not expose 5555 gets
 `shell_transport = wireless` on the Settings screen and an `adb usb` (or the revert commands
 above) from the operator workstation.
+
+## 9. Peer hand-off (Slice 24, D121–D125)
+
+**Surface added.** An enrolled unit can export its own installer and hand it to another
+device through the standard share sheet.
+
+- Self-export (D121): the running base APK (`getPackageCodePath()`) is copied to
+  `files/handoff/<handoff_label>.apk` and exposed through a non-exported
+  `androidx.core.content.FileProvider` (authority `dev.ldah.harness.handoff`, no permission).
+  The exported file is the exact provisioned installer (same provisioning asset, same
+  `inventory_id` and mode), so the receiving device needs no configuration.
+- Hand-off card (D122): one short paragraph in harness Settings and one button that opens
+  `ACTION_SEND` with type `application/vnd.android.package-archive`, the file as
+  `EXTRA_STREAM` with a read URI grant (ClipData), and the invite text as `EXTRA_TEXT`.
+  Audited as `handoff_offered` (file, label, sha256, bytes, type) and `handoff_shared`
+  (chooser_result) when the chooser returns.
+- Invitation (D123): after the first successful session a single dismissible notification
+  offers the hand-off; shown at most once every 7 days and never more than 3 times total. A
+  dismissal (swipe) does not make it reappear before the next window. Audit
+  `handoff_prompted` (count, window_days 7, max_shows 3).
+- Provisioning additions (D124): optional `handoff_label` (validated filename label,
+  default package name `dev.ldah.harness`) and `invite_text` (validated 1–500 printable
+  characters, default message); invalid values fail closed with codes
+  `handoff_label_invalid` / `invite_text_invalid`.
+- Receiver first-run card (D125): on a provisioned install (a receiving device) the app
+  shows a single card while Accessibility is not bound: one paragraph, a button that opens
+  the system Accessibility settings page, and "Waiting for accessibility". It disappears
+  when the service binds and is replaced by the normal Settings screen. Absent provisioning
+  keeps the attended behaviour unchanged.
+
+**What the exported installer exposes.** The APK is the provisioned installer: it carries
+`assets/ldah_provisioning.json` (signalling URL, inventory id, mode, indicator, hand-off
+label and invite text). None of these is a secret that can run a console; the file is
+handed deliberately to a receiver. Any app granted the share URI can read that one file
+until the grant ends; the provider is not exported and grants no other path. The receiving
+device shares the sender's `inventory_id` (it is the same room identity); each device still
+has its own enrollment record and key. The invitation is local UI only, no messaging is
+sent automatically. Audited rows: `handoff_offered`, `handoff_shared`, `handoff_prompted`
+(all transport p2p, family enrollment). Response: hand-off is operator-initiated only from
+the Settings screen; the notification can be swiped away and stops after 3 shows.

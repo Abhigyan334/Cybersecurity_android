@@ -115,6 +115,23 @@
             </intent-filter>
         </receiver>
 
+        <!-- D121/D122 (Slice 24): FileProvider for the exported installer (files/handoff/*.apk).
+             No permission: access is a per-share URI read grant only. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="dev.ldah.harness.handoff"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- D123 (Slice 24): receives the hand-off notification dismiss intent. -->
+        <receiver
+            android:name=".handoff.HandoffDismissReceiver"
+            android:exported="false" />
+
         <!-- Projection fallback service (D12, D34). Started ONLY after a granted createScreenCaptureIntent() consent. -->
         <service
             android:name=".session.HarnessProjectionService"

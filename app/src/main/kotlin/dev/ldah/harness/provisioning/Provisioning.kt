@@ -15,6 +15,13 @@ import java.io.FileNotFoundException
  * lowercase characters) and `mode` ("attended" | "unattended"); optional `indicator`
  * ("on" | "off", default off, D108).
  *
+ * D124 (Slice 24): two more optional strings:
+ * - `handoff_label`: the filename the exported installer is given (default: the package
+ *   name, `dev.ldah.harness`, exported as `dev.ldah.harness.apk`).
+ * - `invite_text`: the message that goes into the share sheet
+ *   (default: [ProvisioningStore.DEFAULT_INVITE_TEXT]).
+ * Both are validated; invalid values fail closed with a code. Absent values use defaults.
+ *
  * - absent  -> today's behaviour exactly (manual settings, arm code, attended).
  * - present -> the settings screen shows the values read-only.
  * - invalid -> fail closed: unattended mode is refused with a clear on-device message.
@@ -37,6 +44,9 @@ data class Provisioning(
     val inventoryIdBytes: ByteArray,
     val mode: ProvisioningMode,
     val indicatorOn: Boolean,
+    // D124 (Slice 24): hand-off additions; absent values are the defaults below.
+    val handoffLabel: String = ProvisioningStore.DEFAULT_HANDOFF_LABEL,
+    val inviteText: String = ProvisioningStore.DEFAULT_INVITE_TEXT,
 )
 
 sealed interface ProvisioningLoad {
@@ -50,6 +60,17 @@ object ProvisioningStore {
     const val INVENTORY_CHARS = 26
     const val INVENTORY_BYTES = 16
     private val INVENTORY_RE = Regex("^[a-z2-7]{26}$")
+
+    /** D124: default hand-off filename label (the package name). */
+    const val DEFAULT_HANDOFF_LABEL = "dev.ldah.harness"
+
+    /** D124: default invite text for the share sheet. */
+    const val DEFAULT_INVITE_TEXT =
+        "Install LDAH on this device, then turn on Accessibility for LDAH to finish setup."
+
+    const val HANDOFF_LABEL_MAX = 64
+    const val INVITE_TEXT_MAX = 500
+    private val HANDOFF_LABEL_RE = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
     fun load(context: Context): ProvisioningLoad {
         val text = try {
@@ -94,6 +115,26 @@ object ProvisioningStore {
             }
             else -> return ProvisioningLoad.Invalid("indicator_invalid", "indicator must be on or off.")
         }
+        // D124: handoff_label - optional filename label, validated, default package name.
+        val handoffLabel = when (val raw = fields["handoff_label"]) {
+            null -> DEFAULT_HANDOFF_LABEL
+            is JsonValue.Str -> raw.value.takeIf { HANDOFF_LABEL_RE.matches(it) }
+                ?: return ProvisioningLoad.Invalid(
+                    "handoff_label_invalid",
+                    "handoff_label must be 1-64 characters of letters, digits, '.', '_' or '-' and start with a letter or digit.",
+                )
+            else -> return ProvisioningLoad.Invalid("handoff_label_invalid", "handoff_label must be a string.")
+        }
+        // D124: invite_text - optional share-sheet message, validated, default message.
+        val inviteText = when (val raw = fields["invite_text"]) {
+            null -> DEFAULT_INVITE_TEXT
+            is JsonValue.Str -> raw.value.takeIf { validInviteText(it) }
+                ?: return ProvisioningLoad.Invalid(
+                    "invite_text_invalid",
+                    "invite_text must be 1-$INVITE_TEXT_MAX printable characters.",
+                )
+            else -> return ProvisioningLoad.Invalid("invite_text_invalid", "invite_text must be a string.")
+        }
         return ProvisioningLoad.Valid(
             Provisioning(
                 signallingUrl = url,
@@ -101,7 +142,15 @@ object ProvisioningStore {
                 inventoryIdBytes = inventoryBytes,
                 mode = mode,
                 indicatorOn = indicator,
+                handoffLabel = handoffLabel,
+                inviteText = inviteText,
             ),
         )
+    }
+
+    /** D124: non-blank, at most 500 chars, no control characters except newline. */
+    private fun validInviteText(text: String): Boolean {
+        if (text.isBlank() || text.length > INVITE_TEXT_MAX) return false
+        return text.none { ch -> ch != '\n' && (ch.code < 0x20 || ch.code == 0x7f) }
     }
 }

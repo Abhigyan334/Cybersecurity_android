@@ -61,6 +61,12 @@ WAIT_DUMPS=artifacts/unattended-wait-dumps.txt
 AFTER_DUMPS=artifacts/unattended-curtain-after-dumps.txt
 SS_FIXED=artifacts/unattended-ss-fixed.txt
 BOOT_LOGCAT=artifacts/unattended-boot-logcat.txt
+FIRST_RUN_LOGCAT=artifacts/unattended-first-run-logcat.txt
+HANDOFF_INFO=artifacts/unattended-handoff.txt
+EXPORTED_APK=artifacts/unattended-exported.apk
+BASE_APK_COPY=artifacts/unattended-installed-base.apk
+BOOT_SHELL=artifacts/unattended-boot-shell.txt
+BOOT_SS=artifacts/unattended-boot-ss.txt
 REBOOT_CHECK="${LDAH_ONBOARD_REBOOT_CHECK:-1}"
 PORT=8787
 SIGNAL_URL="ws://127.0.0.1:$PORT/signal"
@@ -180,6 +186,47 @@ timeout 30 $ADB shell settings put global development_settings_enabled 1 || fail
 # Start from wireless debugging OFF so the walk exercises step 3 (switch + Allow dialog).
 timeout 30 $ADB shell settings put global adb_wifi_enabled 0 || fail "adb_wifi_enabled off"
 
+say "unattended: receiver first-run card (D125) - card shown while Accessibility is unbound, gone once bound"
+timeout 30 $ADB shell am force-stop dev.ldah.harness
+timeout 30 $ADB shell settings put secure enabled_accessibility_services "" || true
+timeout 30 $ADB shell settings put secure accessibility_enabled 0 || true
+# Wi-Fi off during the card test: when the card gives way to the Settings screen the
+# supervisor starts, and with Wi-Fi off it waits (onboard_wait no_wifi) instead of starting
+# an onboarding attempt before the Slice 23 negative phases below.
+timeout 30 $ADB shell svc wifi disable || true
+sleep 1
+timeout 30 $ADB logcat -c
+timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias >/dev/null || fail "am start Settings (first run)"
+ui wait first_run_waiting "Waiting for accessibility" 40 || fail "first-run card did not show 'Waiting for accessibility'"
+FIRST_RUN_CARD="$(ui get first_run_card || true)"
+echo "first_run_card: $(echo "$FIRST_RUN_CARD" | head -c 120)"
+echo "$FIRST_RUN_CARD" | grep -q "Turn on Accessibility" || fail "first-run card text missing"
+ui tap first_run_open_accessibility || fail "first-run open accessibility button"
+sleep 2
+TOP_ACTIVITY="$(timeout 20 $ADB shell dumpsys activity activities 2>/dev/null | grep -m1 -E "topResumedActivity|ResumedActivity" | tr -d '\r')"
+echo "after first-run button: ${TOP_ACTIVITY:-none}"
+echo "$TOP_ACTIVITY" | grep -q "com.android.settings" || fail "first-run button did not open the system Accessibility settings page"
+timeout 30 $ADB shell input keyevent 4 || true
+sleep 1
+timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias >/dev/null || true
+sleep 1
+timeout 30 $ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService || fail "enable accessibility service (first run)"
+timeout 30 $ADB shell settings put secure accessibility_enabled 1 || fail "accessibility_enabled 1 (first run)"
+CARD_GONE=0
+for _ in $(seq 1 60); do
+  if timeout 20 $ADB logcat -d -s LdahSetup:I 2>/dev/null | grep -q "LDAH_FIRST_RUN_BOUND"; then CARD_GONE=1; break; fi
+  sleep 0.5
+done
+echo "first_run_card_gone_after_bind=$CARD_GONE"
+[ "$CARD_GONE" = "1" ] || fail "first-run card did not disappear when Accessibility bound"
+timeout 20 $ADB logcat -d -s LdahSetup:I > "$FIRST_RUN_LOGCAT" 2>/dev/null || true
+ui wait seat_result "RESULT=idle" 30 || fail "Settings screen not shown after Accessibility bound"
+# Back to the Slice 23 starting state: Accessibility off, process stopped, the negative phase
+# seeds Accessibility while the device is locked.
+timeout 30 $ADB shell settings put secure enabled_accessibility_services "" || true
+timeout 30 $ADB shell settings put secure accessibility_enabled 0 || true
+timeout 30 $ADB shell am force-stop dev.ldah.harness || true
+
 say "unattended: onboarding negative (D111/D117) - locked device with Wi-Fi up: no attempt, onboard_wait, no curtain"
 timeout 30 $ADB shell svc wifi enable || true
 if wait_wifi_up 60; then echo "wifi up before lock: 1"; else echo "wifi up before lock: 0"; fi
@@ -231,7 +278,7 @@ T_TRIGGER="$(date +%s%3N)"
 timeout 30 $ADB shell svc wifi enable || fail "svc wifi enable"
 if wait_wifi_up 60; then echo "wifi up after enable: 1"; else echo "wifi up after enable: 0"; fi
 WALK_START_MS=-1; CURTAIN_SEEN=0; ONBOARD_DONE=0; DONE_MS=-1; WALK_MS=""; CURTAIN_MS=""; PRIV_LINE=""; TRANSPORT_LINE=""
-ONBOARD_DEADLINE=$(( $(date +%s) + 260 ))
+ONBOARD_DEADLINE=$(( $(date +%s) + 360 ))
 while [ "$(date +%s)" -lt "$ONBOARD_DEADLINE" ]; do
   ONBOARD_LC="$(timeout 20 $ADB logcat -d -s LdahOnboard:I LdahOnboarding:I 2>/dev/null || true)"
   if [ "$WALK_START_MS" -lt 0 ] && echo "$ONBOARD_LC" | grep -q "LDAH_ONBOARD_ATTEMPT start reason="; then
@@ -283,6 +330,39 @@ cat "$ONBOARD_TIMINGS"
 [ "$CURTAIN_GONE" = "1" ] || fail "the setup curtain window is still present after the walk"
 echo "$PRIV_LINE" | grep -q "granted=true" || fail "WRITE_SECURE_SETTINGS was not granted (privilege_durability)"
 if [ -z "$WALK_MS" ] || [ "$WALK_MS" -gt 90000 ]; then fail "walk_ms ${WALK_MS:-none} is not within the 90 s bound"; fi
+
+# D119 (Slice 24): the real TCP switch, service.adb.tcp.port before/after, spare-port proof.
+for _ in $(seq 1 30); do
+  if timeout 10 $ADB shell echo ok >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+TRANSPORT_BEFORE_LINE="$(echo "$ONBOARD_LC" | grep -m1 "LDAH_TRANSPORT_BEFORE" || true)"
+TRANSPORT_SWITCH_LINE="$(echo "$ONBOARD_LC" | grep -m1 "LDAH_TRANSPORT_SWITCH request=tcpip:5555" || true)"
+TRANSPORT_AFTER_LINE="$(echo "$ONBOARD_LC" | grep -m1 "LDAH_TRANSPORT_AFTER" || true)"
+TRANSPORT_PROOF_LINE="$(echo "$ONBOARD_LC" | grep -m1 "LDAH_TRANSPORT_PROOF spare_port" || true)"
+ADB_ENABLED_LINE="$(echo "$ONBOARD_LC" | grep -m1 "LDAH_ADB_ENABLED" || true)"
+TCP_PORT_AFTER_DONE="$(timeout 20 $ADB shell getprop service.adb.tcp.port 2>/dev/null | tr -d '\r')"
+echo "transport before: ${TRANSPORT_BEFORE_LINE:-none}"
+echo "transport switch: ${TRANSPORT_SWITCH_LINE:-none}"
+echo "transport after: ${TRANSPORT_AFTER_LINE:-none}"
+echo "transport proof: ${TRANSPORT_PROOF_LINE:-none}"
+echo "adb_enabled line: ${ADB_ENABLED_LINE:-none}"
+echo "after DONE: getprop service.adb.tcp.port='${TCP_PORT_AFTER_DONE:-empty}'"
+[ -n "$TRANSPORT_BEFORE_LINE" ] || fail "LDAH_TRANSPORT_BEFORE not logged (already_listening_5555 and service.adb.tcp.port before)"
+[ -n "$TRANSPORT_SWITCH_LINE" ] || fail "tcpip:5555 service request not logged"
+[ -n "$TRANSPORT_AFTER_LINE" ] || fail "LDAH_TRANSPORT_AFTER not logged (service.adb.tcp.port after)"
+echo "$TRANSPORT_PROOF_LINE" | grep -q "spare_port=5557" || fail "spare-port proof line missing"
+echo "$TRANSPORT_PROOF_LINE" | grep -q "spare_verified=true" || fail "move to spare port 5557 was not verified (uid 2000)"
+echo "$TRANSPORT_PROOF_LINE" | grep -q "back_on_fixed=true" || fail "switch back to 5555 was not verified"
+echo "$ADB_ENABLED_LINE" | grep -q "adb_enabled=true" || fail "ADB_ENABLED=1 was not set and read back (adb_enabled)"
+{
+  echo "transport_before_line=${TRANSPORT_BEFORE_LINE:-none}"
+  echo "transport_switch_line=${TRANSPORT_SWITCH_LINE:-none}"
+  echo "transport_after_line=${TRANSPORT_AFTER_LINE:-none}"
+  echo "transport_proof_line=${TRANSPORT_PROOF_LINE:-none}"
+  echo "adb_enabled_line=${ADB_ENABLED_LINE:-none}"
+  echo "service_adb_tcp_port_after_done=${TCP_PORT_AFTER_DONE:-empty}"
+} >> "$ONBOARD_TIMINGS"
 
 say "unattended: onboarding state, D114 grant readback and D115 transport evidence"
 timeout 30 $ADB shell run-as dev.ldah.harness cat files/onboarding/state.json > "$ONBOARD_STATE" 2>/dev/null || true
@@ -436,9 +516,57 @@ echo "listening sockets owned by harness pid ${PID_NOW:-none}: ${LISTEN_BY_HARNE
 grep "pid=$PID_NOW[,)]" "$SS_OUT" || echo "(no ss line matches the harness pid)"
 [ "$LISTEN_BY_HARNESS" = "0" ] || fail "harness owns a listening socket (ss -lntup)"
 
+say "unattended: hand-off (D121/D122) - export, share sheet, chooser return, signature, install"
+timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es section handoff >/dev/null || fail "am start Settings (handoff)"
+ui wait handoff_result "RESULT=idle" 45 || fail "Settings screen did not open for the hand-off card"
+ui tap handoff_button || fail "handoff button"
+ui wait handoff_result "RESULT=offered" 90 || fail "handoff export did not finish"
+HANDOFF_LINE="$(ui get handoff_result)"
+echo "handoff result: $HANDOFF_LINE"
+sleep 1
+timeout 30 $ADB shell input keyevent 4 || true
+HANDOFF_SHARED_LOG=0
+for _ in $(seq 1 40); do
+  if timeout 20 $ADB logcat -d -s LdahHandoff:I 2>/dev/null | grep -q "LDAH_HANDOFF_SHARED"; then HANDOFF_SHARED_LOG=1; break; fi
+  sleep 0.5
+done
+echo "handoff_shared logged after chooser return: $HANDOFF_SHARED_LOG"
+[ "$HANDOFF_SHARED_LOG" = "1" ] || fail "handoff_shared was not audited/logged when the share chooser returned"
+EXPORT_NAME="$(timeout 20 $ADB shell run-as dev.ldah.harness ls files/handoff 2>/dev/null | tr -d '\r' | grep '\.apk$' | head -1)"
+echo "exported installer on device: ${EXPORT_NAME:-none}"
+[ -n "$EXPORT_NAME" ] || fail "exported APK not found in files/handoff"
+timeout 90 $ADB exec-out run-as dev.ldah.harness cat "files/handoff/$EXPORT_NAME" > "$EXPORTED_APK" || fail "could not pull the exported APK"
+EXPORT_BYTES="$(stat -c%s "$EXPORTED_APK")"
+EXPORT_SHA="$(sha256sum "$EXPORTED_APK" | awk '{print $1}')"
+BASE_PATH="$(timeout 20 $ADB shell pm path dev.ldah.harness 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1)"
+timeout 90 $ADB exec-out run-as dev.ldah.harness cat "$BASE_PATH" > "$BASE_APK_COPY" 2>/dev/null || timeout 90 $ADB exec-out cat "$BASE_PATH" > "$BASE_APK_COPY" 2>/dev/null || true
+BASE_SHA="$(sha256sum "$BASE_APK_COPY" 2>/dev/null | awk '{print $1}')"
+APK_SHA="$(sha256sum "$APK" | awk '{print $1}')"
+echo "exported_bytes=$EXPORT_BYTES exported_sha256=$EXPORT_SHA installed_base_sha256=$BASE_SHA built_apk_sha256=$APK_SHA base_path=$BASE_PATH"
+[ "$EXPORT_SHA" = "$BASE_SHA" ] || fail "exported APK sha256 does not equal the installed base.apk"
+APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort | tail -1)"
+"$APKSIGNER" verify --verbose "$EXPORTED_APK" > "$HANDOFF_INFO" 2>&1 || fail "apksigner verify failed on the exported APK"
+{
+  echo "exported_file=$EXPORT_NAME"
+  echo "exported_bytes=$EXPORT_BYTES"
+  echo "exported_sha256=$EXPORT_SHA"
+  echo "installed_base_sha256=$BASE_SHA"
+  echo "built_apk_sha256=$APK_SHA"
+  echo "apksigner_verify=OK"
+  echo "handoff_shared_logged=$HANDOFF_SHARED_LOG"
+} >> "$HANDOFF_INFO"
+timeout 180 $ADB install -r "$EXPORTED_APK" > "$HANDOFF_INFO.install" 2>&1 && echo "install_r=OK" >> "$HANDOFF_INFO" || fail "adb install -r of the exported APK failed"
+cat "$HANDOFF_INFO"
+# The reinstall restarts the process; wait for it and for Settings to be reachable again.
+for _ in $(seq 1 30); do
+  if timeout 10 $ADB shell echo ok >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+sleep 2
+
 say "unattended: collect the ledger and logcat"
 sleep 2
-timeout 60 $ADB logcat -d -s LdahP2p:I LdahOnboard:I LdahOnboarding:I LdahRelease:I scrcpy:I > "$LOGCAT" 2>/dev/null || true
+timeout 60 $ADB logcat -d -s LdahP2p:I LdahOnboard:I LdahOnboarding:I LdahRelease:I LdahSetup:I LdahHandoff:I scrcpy:I > "$LOGCAT" 2>/dev/null || true
 timeout 30 $ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > "$LEDGER" 2>/dev/null || true
 echo "ledger rows on device: $(grep -c . "$LEDGER" 2>/dev/null || echo 0)"
 echo "--- harness presence/P2P logcat (selected) ---"
@@ -474,6 +602,19 @@ echo "onboard_wait=$ONBOARD_WAIT locked_wait=$ONBOARD_LOCKED_WAIT nowifi_wait=$O
 [ "${ONBOARD_WALK_FAIL:-0}" = "0" ] || fail "an onboarding walk failed in logcat"
 [ "${ONBOARD_CURTAIN_UP:-0}" -ge 1 ] || fail "curtain up not logged"
 [ "$ONBOARD_GRANT" = "1" ] || fail "WRITE_SECURE_SETTINGS grant step not logged"
+
+say "unattended: slice 24 evidence (D118-D125)"
+HANDOFF_PROMPTED_LINES="$(grep -c "LDAH_HANDOFF_PROMPTED" "$LOGCAT" 2>/dev/null || true)"
+HANDOFF_OFFERED_LINES="$(grep -c "LDAH_HANDOFF_OFFERED" "$LOGCAT" 2>/dev/null || true)"
+HANDOFF_SHARED_LINES="$(grep -c "LDAH_HANDOFF_SHARED" "$LOGCAT" 2>/dev/null || true)"
+FIRST_RUN_CARD_LINES="$(grep -c "LDAH_FIRST_RUN_CARD shown=1" "$FIRST_RUN_LOGCAT" 2>/dev/null || true)"
+FIRST_RUN_BOUND_LINES="$(grep -c "LDAH_FIRST_RUN_BOUND" "$FIRST_RUN_LOGCAT" 2>/dev/null || true)"
+echo "handoff_prompted_lines=${HANDOFF_PROMPTED_LINES:-0} handoff_offered_lines=${HANDOFF_OFFERED_LINES:-0} handoff_shared_lines=${HANDOFF_SHARED_LINES:-0} first_run_card=${FIRST_RUN_CARD_LINES:-0} first_run_bound=${FIRST_RUN_BOUND_LINES:-0} first_run_card_gone=$CARD_GONE"
+[ "${HANDOFF_PROMPTED_LINES:-0}" = "1" ] || fail "expected 1 hand-off prompt after the first successful session (7-day window), saw ${HANDOFF_PROMPTED_LINES:-0}"
+[ "${HANDOFF_OFFERED_LINES:-0}" -ge 1 ] || fail "handoff_offered not logged"
+[ "${HANDOFF_SHARED_LINES:-0}" -ge 1 ] || fail "handoff_shared not logged when the chooser returned"
+[ "${FIRST_RUN_CARD_LINES:-0}" -ge 1 ] || fail "first-run card not logged"
+[ "${FIRST_RUN_BOUND_LINES:-0}" -ge 1 ] || fail "first-run card did not disappear on Accessibility bind"
 
 say "unattended: evidence checks (logcat and artifacts, no arm code anywhere)"
 PRESENCE_START=0; PRESENCE_ACCEPTED=0; SESSION_ACTIVE=0; ESTABLISHED=0; KNOCK_UNKNOWN=0; KNOCK_ACTIVE=0; PRESENCE_IDLE=0; INDICATOR_SKIPPED=0; INDICATOR_UP=0
@@ -526,9 +667,20 @@ echo "presence_frames=$PRESENCE_FRAMES knock_frames=$KNOCK_FRAMES signal_leak=$S
 [ "${KNOCK_FRAMES:-0}" -ge 2 ] || fail "stub did not see presence knocks"
 [ "$SIGNAL_LEAK" = "0" ] || fail "signalling log leaked content (D79)"
 
-say "unattended: reboot check - shell returns after boot without Wi-Fi, no new attempt (D117)"
+say "unattended: reboot truth (D118-D120) - no Wi-Fi: shell_unavailable; Wi-Fi up: restore via TLS + tcpip:5555"
 SHELL_BACK="1"; SHELL_BACK_AFTER_BOOT_MS="skipped"; BOOT_ATTEMPTS=0; BOOT_PRESENCE=0
+BOOT_UNAVAILABLE=0; BOOT_WIFI_RESTORE_MS="skipped"; BOOT_TCP_PROP="skipped"; BOOT_5555_AT_BOOT="skipped"; BOOT_RESTORED=0
 if [ "$REBOOT_CHECK" = "1" ]; then
+  # Slice 24 D119/D120: on this emulator image adbd listens on 5555 at boot by itself
+  # (getprop service.adb.tcp.port is empty). A real device has no listener after a reboot.
+  # To exercise the real-device condition, the persisted durable endpoint is pointed at a
+  # closed spare port (5557) for the reboot; the boot restore path must then bring 5555 back
+  # over the wireless-debugging TLS path once Wi-Fi is up. Reported explicitly.
+  BOOT_STATE="$(mktemp)"
+  timeout 30 $ADB shell run-as dev.ldah.harness cat files/onboarding/state.json 2>/dev/null | tr -d '\r' | python3 -c "import json,sys; d=json.load(sys.stdin); d['state']='done'; d['transport']='fixed'; d['transport_port']=5557; d['transport_decided']=True; d['restore_pending']=False; print(json.dumps(d,separators=(',',':')))" > "$BOOT_STATE"
+  [ -s "$BOOT_STATE" ] || fail "could not prepare the durable-endpoint state for the reboot check"
+  cat "$BOOT_STATE" | timeout 30 $ADB shell "run-as dev.ldah.harness sh -c 'cat > files/onboarding/state.json'" || fail "could not write the boot state"
+  echo "state before reboot (durable endpoint set to closed spare port 5557): $(cat "$BOOT_STATE")"
   timeout 30 $ADB shell svc wifi disable || true
   sleep 2
   timeout 30 $ADB logcat -c || true
@@ -543,29 +695,84 @@ if [ "$REBOOT_CHECK" = "1" ]; then
   echo "reboot: sys.boot_completed=$BOOTED"
   [ "$BOOTED" = "1" ] || fail "device did not finish booting after reboot"
   timeout 30 $ADB reverse "tcp:$PORT" "tcp:$PORT" || true
-  SHELL_BACK=0
+  BOOT_TCP_PROP="$(timeout 20 $ADB shell getprop service.adb.tcp.port 2>/dev/null | tr -d '\r')"
+  timeout 30 $ADB shell ss -lntup > "$BOOT_SS" 2>&1 || true
+  BOOT_5555_AT_BOOT=0
+  if grep -E "LISTEN" "$BOOT_SS" 2>/dev/null | grep -q ":5555 "; then BOOT_5555_AT_BOOT=1; fi
+  echo "after reboot: getprop service.adb.tcp.port='${BOOT_TCP_PROP:-empty}' emulator_default_listener_5555=$BOOT_5555_AT_BOOT (durable endpoint was set to 5557)"
+  BOOT_UNAVAILABLE=0
+  for _ in $(seq 1 90); do
+    if timeout 20 $ADB logcat -d -s LdahOnboard:I 2>/dev/null | grep -q "LDAH_SHELL_UNAVAILABLE reason=reboot_no_wifi"; then BOOT_UNAVAILABLE=1; break; fi
+    sleep 1
+  done
+  echo "boot with Wi-Fi off: shell_unavailable reason=reboot_no_wifi seen=$BOOT_UNAVAILABLE"
+  [ "$BOOT_UNAVAILABLE" = "1" ] || fail "shell_unavailable reason=reboot_no_wifi was not audited/logged after reboot without Wi-Fi"
+  BOOT_OK_FALSE="$(timeout 20 $ADB logcat -d -s LdahOnboard:I 2>/dev/null | grep -c "LDAH_BOOT_SHELL mode=durable ok=false" || true)"
+  echo "boot with Wi-Fi off: durable probes ok=false lines=${BOOT_OK_FALSE:-0}"
+  timeout 30 $ADB shell svc wifi enable || fail "svc wifi enable (boot restore)"
+  BOOT_RESTORED=0
   for _ in $(seq 1 150); do
-    if timeout 20 $ADB logcat -d -s LdahOnboard:I 2>/dev/null | grep -q "LDAH_SHELL_TRANSPORT .* ok=true"; then
-      SHELL_BACK=1; break
-    fi
+    if timeout 20 $ADB logcat -d -s LdahOnboard:I 2>/dev/null | grep -q "LDAH_BOOT_SHELL mode=wifi ok=true"; then BOOT_RESTORED=1; break; fi
     sleep 1
   done
   SHELL_BACK_AFTER_BOOT_MS=$(( $(date +%s%3N) - T_BOOT ))
-  sleep 3
-  timeout 30 $ADB logcat -d -s LdahOnboard:I LdahP2p:I LdahOnboarding:I > "$BOOT_LOGCAT" 2>/dev/null || true
-  echo "boot: shell_back=$SHELL_BACK shell_back_after_boot_ms=$SHELL_BACK_AFTER_BOOT_MS"
-  BOOT_SHELL_LINE="$(grep -m1 "LDAH_SHELL_TRANSPORT" "$BOOT_LOGCAT" || true)"
-  echo "boot shell transport line: ${BOOT_SHELL_LINE:-none}"
+  echo "boot with Wi-Fi on: restored=$BOOT_RESTORED boot_to_restore_ms=$SHELL_BACK_AFTER_BOOT_MS"
+  [ "$BOOT_RESTORED" = "1" ] || fail "the shell was not restored via the Wi-Fi path after reboot"
+  sleep 2
+  for _ in $(seq 1 30); do
+    if timeout 10 $ADB shell echo ok >/dev/null 2>&1; then break; fi
+    sleep 1
+  done
+  timeout 30 $ADB logcat -d -s LdahOnboard:I LdahP2p:I LdahOnboarding:I LdahSetup:I LdahHandoff:I > "$BOOT_LOGCAT" 2>/dev/null || true
+  BOOT_SHELL_LINE="$(grep -m1 "LDAH_BOOT_SHELL mode=wifi ok=true" "$BOOT_LOGCAT" || true)"
+  echo "boot restore line: ${BOOT_SHELL_LINE:-none}"
+  BOOT_WIFI_RESTORE_MS="$(echo "$BOOT_SHELL_LINE" | sed -n 's/.*restore_ms=\([0-9]*\).*/\1/p' | tail -1)"
+  BOOT_STATE_AFTER="$(timeout 30 $ADB shell run-as dev.ldah.harness cat files/onboarding/state.json 2>/dev/null | tr -d '\r')"
+  echo "state after boot restore: $BOOT_STATE_AFTER"
+  echo "$BOOT_STATE_AFTER" | grep -q '"transport_port":5555' || fail "state transport_port is not back to 5555 after boot restore"
   BOOT_ATTEMPTS="$(grep -c "LDAH_ONBOARD_ATTEMPT start reason=" "$BOOT_LOGCAT" || true)"
   BOOT_PRESENCE="$(grep -c "LDAH_PRESENCE_START mode=unattended" "$BOOT_LOGCAT" || true)"
   echo "boot: presence_starts=${BOOT_PRESENCE:-0} new_onboard_attempts=${BOOT_ATTEMPTS:-0}"
+  [ "${BOOT_ATTEMPTS:-0}" = "0" ] || fail "an onboarding attempt started after reboot although state is DONE"
+  {
+    echo "boot_tcp_port_prop=${BOOT_TCP_PROP:-empty}"
+    echo "emulator_default_listener_5555_at_boot=$BOOT_5555_AT_BOOT"
+    echo "boot_without_wifi_unavailable_logged=$BOOT_UNAVAILABLE"
+    echo "boot_without_wifi_durable_ok_false=${BOOT_OK_FALSE:-0}"
+    echo "boot_wifi_on_restore=$BOOT_RESTORED"
+    echo "boot_to_restore_ms=$SHELL_BACK_AFTER_BOOT_MS"
+    echo "boot_restore_ms=${BOOT_WIFI_RESTORE_MS:-none}"
+    echo "boot_restore_line=${BOOT_SHELL_LINE:-none}"
+    echo "boot_new_attempts=${BOOT_ATTEMPTS:-0}"
+    echo "boot_presence_starts=${BOOT_PRESENCE:-0}"
+  } > "$BOOT_SHELL"
+  cat "$BOOT_SHELL"
   echo "shell_back_after_boot_ms=${SHELL_BACK_AFTER_BOOT_MS}" >> "$ONBOARD_TIMINGS"
-  echo "shell_back_after_boot=$SHELL_BACK" >> "$ONBOARD_TIMINGS"
+  echo "shell_back_after_boot=$BOOT_RESTORED" >> "$ONBOARD_TIMINGS"
   echo "boot_new_attempts=${BOOT_ATTEMPTS:-0}" >> "$ONBOARD_TIMINGS"
   echo "boot_presence_starts=${BOOT_PRESENCE:-0}" >> "$ONBOARD_TIMINGS"
-  [ "$SHELL_BACK" = "1" ] || fail "the durable shell did not answer after reboot without Wi-Fi"
-  [ "${BOOT_ATTEMPTS:-0}" = "0" ] || fail "an onboarding attempt started after reboot although state is DONE"
-  timeout 30 $ADB shell svc wifi enable || true
+  # Final ledger (includes the boot rows: adb_enabled boot, shell_unavailable) and re-verify.
+  timeout 30 $ADB shell run-as dev.ldah.harness cat files/audit/ledger.jsonl > "$LEDGER" 2>/dev/null || true
+  if python3 .github/scripts/verify_ledger.py "$LEDGER" --expect-unattended --expect-onboard | tee "$LEDGER_CHECK"; then
+    LEDGER_OK=1
+  else
+    LEDGER_OK=0
+    fail "verify_ledger --expect-unattended --expect-onboard after reboot"
+  fi
+  # Final arm-code scan over pre-reboot + boot artifacts and the final ledger.
+  ARM_HITS=0
+  for f in "$LOGCAT" "$BOOT_LOGCAT" "$LEDGER" "$POLL" "$CONSOLE_ROSTER" "$PEER_LOG" "$SIG_LOG"; do
+    [ -f "$f" ] || continue
+    n="$(grep -cE "$ARM_CODE_PATTERN" "$f" 2>/dev/null || true)"
+    if [ "${n:-0}" != "0" ]; then
+      echo "arm-code-shaped text in $f: $n"
+      ARM_HITS=$((ARM_HITS + n))
+    fi
+  done
+  ARM_LEAK="$ARM_HITS"
+  echo "post-reboot arm_code_pattern_hits=$ARM_LEAK"
+  [ "$ARM_LEAK" = "0" ] || fail "a 12-character arm code shaped string was found after reboot"
+  grep -q "shell_unavailable" "$LEDGER" || fail "shell_unavailable row missing from the final ledger"
 else
   echo "reboot check skipped (LDAH_ONBOARD_REBOOT_CHECK=$REBOOT_CHECK)"
 fi
@@ -579,7 +786,8 @@ PRESENCE_SEEN_MS=""; KNOCK_TO_BOUND_MS=""; FIRST_STATE_MS=""; IDLE_MS=""; SECOND
 [ -f "$CONSOLE_ROSTER" ] && SECOND_BOUND_MS="$(python3 -c "import json;print(json.load(open('$CONSOLE_ROSTER')).get('second_session_bound_ms',''))")"
 APK_DELTA="$(sed -n 's/^apk_delta_bytes=//p' "$APK_SIZE" | head -1)"
 echo "RESULT: UNATTENDED onboard trigger_to_attempt_start_ms=${WALK_START_MS:-none} walk_ms=${WALK_MS:-none} curtain_ms=${CURTAIN_MS:-none} trigger_to_done_ms=${DONE_MS:-none} curtain_seen=${CURTAIN_SEEN:-0} curtain_gone=${CURTAIN_GONE:-0} transport=${CHOSEN_TRANSPORT:-none} transport_port=${CHOSEN_PORT:-none} shell_after_wifi_off=${SHELL_SURVIVED_WIFI_OFF:-0} privilege=${PRIV_LINE:-none}"
-echo "RESULT: UNATTENDED onboard_reboot shell_back_after_boot_ms=${SHELL_BACK_AFTER_BOOT_MS:-none} boot_new_attempts=${BOOT_ATTEMPTS:-0} boot_presence_starts=${BOOT_PRESENCE:-0}"
+echo "RESULT: UNATTENDED onboard_reboot shell_back_after_boot_ms=${SHELL_BACK_AFTER_BOOT_MS:-none} boot_restore_ms=${BOOT_WIFI_RESTORE_MS:-none} boot_new_attempts=${BOOT_ATTEMPTS:-0} boot_presence_starts=${BOOT_PRESENCE:-0} boot_tcp_port_prop=${BOOT_TCP_PROP:-empty} emulator_default_listener_5555=${BOOT_5555_AT_BOOT:-skipped} boot_shell_unavailable=${BOOT_UNAVAILABLE:-0} wifi_restore_ok=${BOOT_RESTORED:-0}"
+echo "RESULT: UNATTENDED slice24 adb_enabled=${ADB_ENABLED_LINE:-none} already_listening_5555=$(echo "$TRANSPORT_BEFORE_LINE" | sed -n 's/.*already_listening_5555=\([a-z]*\).*/\1/p') tcp_port_before=$(echo "$TRANSPORT_BEFORE_LINE" | sed -n 's/.*service_adb_tcp_port=\([^ ]*\).*/\1/p') tcp_port_after=$(echo "$TRANSPORT_AFTER_LINE" | sed -n 's/.*service_adb_tcp_port=\([^ ]*\).*/\1/p') spare_verified=$(echo "$TRANSPORT_PROOF_LINE" | sed -n 's/.*spare_verified=\([a-z]*\).*/\1/p') back_on_fixed=$(echo "$TRANSPORT_PROOF_LINE" | sed -n 's/.*back_on_fixed=\([a-z]*\).*/\1/p') first_run_card_gone=${CARD_GONE:-0} handoff_prompted=${HANDOFF_PROMPTED_LINES:-0} handoff_offered=${HANDOFF_OFFERED_LINES:-0} handoff_shared=${HANDOFF_SHARED_LINES:-0}"
 echo "RESULT: UNATTENDED presence_after_settings_ms=${PRESENCE_AFTER_SETTINGS_MS:--1} presence_after_launch_ms=see_onboard_logs presence_seen_ms=${PRESENCE_SEEN_MS:-none} knock_to_bound_ms=${KNOCK_TO_BOUND_MS:-none} first_state_get_ms=${FIRST_STATE_MS:-none} idle_after_session_end_ms=${IDLE_MS:-none} second_session_bound_ms=${SECOND_BOUND_MS:-none} presence_restore_after_kill_ms=${PRESENCE_RESTORE_MS:-none}"
 echo "RESULT: UNATTENDED ledger_rows=$(grep -c . "$LEDGER" 2>/dev/null || echo 0) ledger_chain_ok=${LEDGER_OK:-0} arm_codes=$ARM_LEAK listening_sockets=${LISTEN_BY_HARNESS:-unknown} indicator_skipped=$INDICATOR_SKIPPED"
 echo "RESULT: UNATTENDED apk_attended_bytes=$(sed -n 's/^apk_attended_bytes=//p' "$APK_SIZE" | head -1) apk_unattended_bytes=$(sed -n 's/^apk_unattended_bytes=//p' "$APK_SIZE" | head -1) apk_delta_bytes=${APK_DELTA:-unknown}"
@@ -590,7 +798,9 @@ if [ "$RESULT_FAIL" = "0" ] && [ "${ROSTER_OK:-0}" = "1" ] && [ "$LEDGER_OK" = "
   && [ "${LISTEN_BY_HARNESS:-unknown}" = "0" ] && [ "$PRESENCE_START" = "1" ] && [ "$ESTABLISHED" -ge 2 ] \
   && [ "${ONBOARD_DONE:-0}" = "1" ] && [ "${ONBOARD_ATTEMPT:-0}" = "1" ] && [ "${SHELL_SURVIVED_WIFI_OFF:-0}" = "1" ] \
   && [ "${CURTAIN_SEEN:-0}" = "1" ] && [ "${CURTAIN_GONE:-0}" = "1" ] && [ "${SHELL_BACK:-0}" = "1" ] \
-  && [ "${BOOT_ATTEMPTS:-0}" = "0" ] && [ "${CURTAIN_IN_WAIT:-0}" = "0" ] && [ "${ATTEMPTS_IN_WAIT:-0}" = "0" ]; then
+  && [ "${BOOT_ATTEMPTS:-0}" = "0" ] && [ "${CURTAIN_IN_WAIT:-0}" = "0" ] && [ "${ATTEMPTS_IN_WAIT:-0}" = "0" ] \
+  && [ "${CARD_GONE:-0}" = "1" ] && [ "${HANDOFF_SHARED_LOG:-0}" = "1" ] && [ "${HANDOFF_PROMPTED_LINES:-0}" = "1" ] \
+  && [ "${BOOT_UNAVAILABLE:-0}" = "1" ] && [ "${BOOT_RESTORED:-0}" = "1" ] && [ "${SHELL_BACK_AFTER_BOOT_MS:-0}" != "skipped" ]; then
   echo "RESULT: UNATTENDED OK"
   exit 0
 fi

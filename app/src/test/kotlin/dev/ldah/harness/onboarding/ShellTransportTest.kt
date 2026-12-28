@@ -28,6 +28,7 @@ class ShellTransportTest {
     @Test
     fun fixedPortIs5555AndSwitchRequestsAreBounded() {
         assertEquals(5555, ShellTransportRuntime.FIXED_PORT)
+        assertEquals(5557, ShellTransportRuntime.SPARE_PROOF_PORT)
         assertTrue(ShellTransportRuntime.SWITCH_REQUESTS.size >= 2)
         assertTrue(ShellTransportRuntime.SWITCH_REQUESTS.all { it.isNotEmpty() })
         assertTrue(
@@ -35,6 +36,68 @@ class ShellTransportTest {
         )
         assertNotNull(ShellTransportRuntime.SWITCH_REQUESTS.firstOrNull { req -> req.any { it.startsWith("stop adbd") } })
         assertTrue(ShellTransportRuntime.REVERT_REQUESTS.all { it.isNotEmpty() })
+    }
+
+    @Test
+    fun transportReportCarriesTheSwitchProof() {
+        val report = TransportReport(
+            setting = "auto",
+            chosen = "fixed",
+            port = 5555,
+            aExisting = false,
+            aFresh = false,
+            bFixedWorks = true,
+            bRequest = "tcpip:5555",
+            bWifiOff = true,
+            wifiRestoreOk = true,
+            fixedReverted = null,
+            alreadyListening5555 = true,
+            propBefore = "",
+            propAfterRequest = "5555",
+            propAfterProof = "5557",
+            propFinal = "5555",
+            sparePort = 5557,
+            spareVerified = true,
+            backOnFixed = true,
+        )
+        val map = report.toAuditMap()
+        assertEquals("tcpip:5555", (map["transport_request"] as dev.ldah.harness.audit.JsonValue.Str).value)
+        assertEquals(true, (map["already_listening_5555"] as dev.ldah.harness.audit.JsonValue.Bool).value)
+        assertEquals("empty", (map["service_adb_tcp_port_before"] as dev.ldah.harness.audit.JsonValue.Str).value)
+        assertEquals("5555", (map["service_adb_tcp_port_after"] as dev.ldah.harness.audit.JsonValue.Str).value)
+        assertEquals(5557.0, (map["spare_port"] as dev.ldah.harness.audit.JsonValue.Num).value)
+        assertEquals(true, (map["spare_verified"] as dev.ldah.harness.audit.JsonValue.Bool).value)
+        assertEquals(true, (map["back_on_fixed"] as dev.ldah.harness.audit.JsonValue.Bool).value)
+        assertEquals("5557", (map["service_adb_tcp_port_spare"] as dev.ldah.harness.audit.JsonValue.Str).value)
+    }
+
+    @Test
+    fun stateStoreRoundTripsRestorePending() {
+        val dir = File.createTempFile("ldah-state", "").let { file ->
+            file.delete()
+            file.mkdirs()
+            file
+        }
+        val file = File(dir, "state.json")
+        val store = SupervisorStore(file)
+        assertFalse(store.load().restorePending)
+        store.save(
+            SupervisorRecord(
+                state = SupervisorState.DONE,
+                transport = "fixed",
+                transportPort = 5555,
+                transportDecided = true,
+                restorePending = true,
+            ),
+        )
+        val loaded = store.load()
+        assertEquals(SupervisorState.DONE, loaded.state)
+        assertEquals(5555, loaded.transportPort)
+        assertTrue(loaded.restorePending)
+        assertTrue(file.readText().contains("\"restore_pending\":true"))
+        store.save(loaded.copy(restorePending = false))
+        assertFalse(store.load().restorePending)
+        dir.deleteRecursively()
     }
 
     @Test

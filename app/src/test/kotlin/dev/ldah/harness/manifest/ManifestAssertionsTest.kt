@@ -211,6 +211,24 @@ class ManifestAssertionsTest {
     }
 
     @Test
+    fun handoffFileProviderAndDismissReceiverAreDeclared() {
+        val providers = application.children.filter { it.name == "provider" }
+        val provider = providers.firstOrNull {
+            it.attrs["authorities"] == "dev.ldah.harness.handoff"
+        } ?: error("FileProvider with authorities dev.ldah.harness.handoff missing: ${providers.map { it.attrs }}")
+        assertEquals("androidx.core.content.FileProvider", attrOf(provider, "name"))
+        assertEquals("false", attrOf(provider, "exported"))
+        assertEquals("true", attrOf(provider, "grantUriPermissions"))
+        val meta = provider.children.singleOrNull { it.name == "meta-data" }
+            ?: error("FileProvider meta-data missing")
+        assertEquals("android.support.FILE_PROVIDER_PATHS", attrOf(meta, "name"))
+        val receiver = application.children.filter { it.name == "receiver" }.firstOrNull {
+            attrOf(it, "name") == "dev.ldah.harness.handoff.HandoffDismissReceiver"
+        } ?: error("HandoffDismissReceiver missing from the merged manifest")
+        assertEquals("false", attrOf(receiver, "exported"))
+    }
+
+    @Test
     fun allowBackupIsFalse() {
         assertEquals("false", attrOf(application, "allowBackup"))
     }

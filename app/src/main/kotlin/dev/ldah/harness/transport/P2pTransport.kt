@@ -23,6 +23,7 @@ import dev.ldah.harness.capture.CaptureSelection
 import dev.ldah.harness.capture.VideoStreamSink
 import dev.ldah.harness.capture.VideoStreamer
 import dev.ldah.harness.enrollment.EnrollmentLoad
+import dev.ldah.harness.handoff.HandoffPrompt
 import dev.ldah.harness.p2p.ArmedWindow
 import dev.ldah.harness.p2p.ArmedWindowAudit
 import dev.ldah.harness.p2p.P2pArmRequest
@@ -288,6 +289,12 @@ class P2pTransport(
                 if (sink != null) {
                     streamSinkRef.set(sink)
                     streamer.start()
+                    // D123 (Slice 24): after the first successful session, a one-time
+                    // rate-limited notification offers the hand-off (7-day window, max 3).
+                    Thread(
+                        { runCatching { HandoffPrompt.maybePrompt(app, "session_bound") } },
+                        "ldah-handoff-prompt",
+                    ).start()
                 } else {
                     streamSinkRef.set(null)
                 }

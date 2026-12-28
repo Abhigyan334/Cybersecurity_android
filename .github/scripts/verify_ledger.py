@@ -102,13 +102,17 @@ Exit code 0 only when the chain verifies, and:
   --expect-queue-replay ID  D70 B: the queued command ID was replayed and executed: the same
                        checks as --expect-tool-command (command_received then command_finished,
                        status success, implementation shell)
-  --expect-onboard     D110-D117 (Slice 23): onboarding supervisor rows: onboard_wait
+  --expect-onboard     D110-D125 (Slice 23/24): onboarding supervisor rows: onboard_wait
                        (reason, once per state change; locked/offline reason present), exactly
                        one successful onboard_attempt (end_reason=done, walk_ms within the 90 s
                        bound, curtain_ms within the 120 s cap, transport wireless|fixed with
-                       port 5555 for fixed), privilege_durability granted=true, onboard_backoff
-                       failures count when present, and the walk rows onboarding_step x6 +
-                       pairing_attempted/pairing_succeeded/shell_verified all transport=p2p.
+                       port 5555 for fixed, D119 switch proof spare_port=5557 spare_verified and
+                       back_on_fixed true, already_listening_5555 and service.adb.tcp.port
+                       before/after recorded), privilege_durability granted=true, onboard_backoff
+                       failures count when present, adb_enabled true with source, shell_unavailable
+                       reason when present, handoff_offered/handoff_shared/handoff_prompted rows,
+                       and the walk rows onboarding_step x6 + pairing_attempted/pairing_succeeded/
+                       shell_verified all transport=p2p.
 """
 import hashlib
 import json
@@ -1182,7 +1186,10 @@ def check_onboard(rows):
     def after(r):
         return r.get("after_state") or {}
 
-    new_events = {"onboard_wait", "onboard_attempt", "onboard_backoff", "privilege_durability"}
+    new_events = {
+        "onboard_wait", "onboard_attempt", "onboard_backoff", "privilege_durability",
+        "adb_enabled", "shell_unavailable", "handoff_offered", "handoff_shared", "handoff_prompted",
+    }
     for r in rows:
         if r.get("event_type") in new_events:
             if r.get("transport") != "p2p":
@@ -1233,6 +1240,19 @@ def check_onboard(rows):
                 problems.append(f"seq {a.get('seq')} walk_ms {a2.get('walk_ms')} exceeds the 90 s bound")
             if (a2.get("curtain_ms") or 0) > 125000:
                 problems.append(f"seq {a.get('seq')} curtain_ms {a2.get('curtain_ms')} exceeds the 120 s cap")
+            # D119 (Slice 24): the real switch and the spare-port proof.
+            if a2.get("transport") == "fixed":
+                if a2.get("spare_port") != 5557:
+                    problems.append(f"seq {a.get('seq')} successful attempt spare_port is {a2.get('spare_port')!r}")
+                if a2.get("spare_verified") is not True:
+                    problems.append(f"seq {a.get('seq')} successful attempt spare_verified is {a2.get('spare_verified')!r}")
+                if a2.get("back_on_fixed") is not True:
+                    problems.append(f"seq {a.get('seq')} successful attempt back_on_fixed is {a2.get('back_on_fixed')!r}")
+                if not isinstance(a2.get("already_listening_5555"), bool):
+                    problems.append(f"seq {a.get('seq')} successful attempt misses after_state.already_listening_5555")
+                for key in ("service_adb_tcp_port_before", "service_adb_tcp_port_after"):
+                    if not isinstance(a2.get(key), str):
+                        problems.append(f"seq {a.get('seq')} successful attempt misses after_state.{key}")
 
     priv = [r for r in rows if r.get("event_type") == "privilege_durability"]
     if not priv:
@@ -1243,6 +1263,48 @@ def check_onboard(rows):
         failures = after(b).get("failures")
         if not isinstance(failures, (int, float)) or isinstance(failures, bool) or failures < 1:
             problems.append(f"seq {b.get('seq')} onboard_backoff has no failures count")
+
+    # D118-D125 (Slice 24): adb_enabled, shell_unavailable, hand-off rows.
+    adb_rows = [r for r in rows if r.get("event_type") == "adb_enabled"]
+    if not adb_rows:
+        problems.append("no adb_enabled row")
+    elif not any(after(r).get("adb_enabled") is True for r in adb_rows):
+        problems.append(f"adb_enabled rows: {[after(r).get('adb_enabled') for r in adb_rows]}")
+    for r in adb_rows:
+        if not isinstance(after(r).get("source"), str) or not after(r).get("source"):
+            problems.append(f"seq {r.get('seq')} adb_enabled misses after_state.source")
+
+    for r in [r for r in rows if r.get("event_type") == "shell_unavailable"]:
+        reason = after(r).get("reason") or r.get("reason")
+        if not isinstance(reason, str) or not reason:
+            problems.append(f"seq {r.get('seq')} shell_unavailable has no reason")
+
+    offered = [r for r in rows if r.get("event_type") == "handoff_offered"]
+    shared = [r for r in rows if r.get("event_type") == "handoff_shared"]
+    prompted = [r for r in rows if r.get("event_type") == "handoff_prompted"]
+    if not offered:
+        problems.append("no handoff_offered row")
+    for r in offered:
+        o = after(r)
+        if not isinstance(o.get("file"), str) or not o["file"].endswith(".apk"):
+            problems.append(f"seq {r.get('seq')} handoff_offered after_state.file is {o.get('file')!r}")
+        if not is_hex64(o.get("sha256")):
+            problems.append(f"seq {r.get('seq')} handoff_offered has no 64-hex sha256")
+        if o.get("type") != "application/vnd.android.package-archive":
+            problems.append(f"seq {r.get('seq')} handoff_offered type is {o.get('type')!r}")
+    if not shared:
+        problems.append("no handoff_shared row")
+    if offered and shared and min(r.get("seq") for r in shared) < min(r.get("seq") for r in offered):
+        problems.append("handoff_shared precedes handoff_offered")
+    if not prompted:
+        problems.append("no handoff_prompted row")
+    for r in prompted:
+        pr = after(r)
+        if pr.get("window_days") != 7 or pr.get("max_shows") != 3:
+            problems.append(f"seq {r.get('seq')} handoff_prompted window/max is {pr.get('window_days')}/{pr.get('max_shows')}")
+        c = pr.get("count")
+        if not isinstance(c, int) or isinstance(c, bool) or c < 1 or c > 3:
+            problems.append(f"seq {r.get('seq')} handoff_prompted count is {c!r}")
 
     steps = [r for r in rows if r.get("event_type") == "onboarding_step" and result_status(r) == "success"]
     if len(steps) < 6:
@@ -1264,7 +1326,13 @@ def check_onboard(rows):
         f"transport={chosen.get('transport')} port={chosen.get('transport_port')}); "
         f"privilege_durability granted={after(priv[-1]).get('granted')}; onboarding_step x{len(steps)}; "
         f"a_existing={chosen.get('a_existing')} a_fresh={chosen.get('a_fresh')} "
-        f"b_fixed={chosen.get('b_fixed')} b_wifi_off={chosen.get('b_wifi_off')}"
+        f"b_fixed={chosen.get('b_fixed')} b_wifi_off={chosen.get('b_wifi_off')}; "
+        f"adb_enabled x{len(adb_rows)}; switch spare_port={chosen.get('spare_port')} "
+        f"spare_verified={chosen.get('spare_verified')} back_on_fixed={chosen.get('back_on_fixed')} "
+        f"already_listening_5555={chosen.get('already_listening_5555')} "
+        f"tcp_port={chosen.get('service_adb_tcp_port_before')}->{chosen.get('service_adb_tcp_port_after')}; "
+        f"handoff_offered x{len(offered)} shared x{len(shared)} prompted x{len(prompted)}; "
+        f"shell_unavailable={[(after(r).get('reason') or r.get('reason')) for r in rows if r.get('event_type') == 'shell_unavailable']}"
     )
 
 

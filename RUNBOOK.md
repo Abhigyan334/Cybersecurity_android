@@ -368,8 +368,11 @@ If the unit has never been staged (no Accessibility grant), the supervisor waits
    `Settings.Secure` when it is off (`LDAH_SELF_HEAL_ACTIVATED`).
 5. The shell transport experiments run (see THREAT_MODEL §8) and the choice plus endpoint
    are stored (`transport`, `transport_port` in `state.json`, `onboard_attempt` after_state).
-   On boot and on a network change the probe tries the durable transport first and falls
-   back to the wireless-debugging path only if it fails.
+   Slice 24: the switch is the real ADB request `tcpip:5555` over the wireless-debugging
+   entry, proven on port 5557 and back; `ADB_ENABLED=1` is set and read back (`adb_enabled`).
+   On boot the durable endpoint is probed: if it is gone and Wi-Fi is up it is restored over
+   the wireless-debugging TLS path (no pairing UI, no curtain); without Wi-Fi
+   `shell_unavailable reason=reboot_no_wifi` is audited and the harness waits.
 6. Retry limits: at most one attempt per 30 min and 6 per 24 h, exponential backoff
    1/2/4/8/16/30 min (the 30 min spacing floor dominates the lower steps). After 6 failures
    in 24 h the supervisor stops and writes `onboard_backoff` with the count. Every attempt
@@ -405,4 +408,55 @@ wireless only if the switch fails). Log lines `LdahOnboard`: `LDAH_TRANSPORT_SWI
 - A failed walk after 6 attempts in 24 h stops with `onboard_backoff`; check the ledger and
   logcat for the step that failed, then continue as in the attended onboarding steps.
 - Fixed 5555 exposure: set `shell_transport = wireless`, then clear the listener with
+  `adb usb` or `setprop service.adb.tcp.port ""` and an adbd restart.
+
+## 13. Peer hand-off and the post-boot shell (Slice 24, D118–D125)
+
+### Handing the installer to another device (D121–D125)
+
+1. On the enrolled unit open the harness Settings screen and scroll to "Hand off to another
+   device". The card explains the one remaining step on the receiver (turn on Accessibility
+   for the app) and has one button.
+2. Tap "Hand off to another device". The harness copies its own base APK to
+   `files/handoff/<handoff_label>.apk` (default `dev.ldah.harness.apk`) and opens the
+   standard share sheet with type `application/vnd.android.package-archive` and the invite
+   text. Pick a transfer method (for example Bluetooth, Nearby Share or a file manager) or
+   dismiss the sheet; either way `handoff_shared` is audited when the chooser returns.
+   Log lines (tag `LdahHandoff`): `LDAH_HANDOFF_OFFERED file=... bytes=... sha256=...`,
+   `LDAH_HANDOFF_SHARED file=... result=ok|cancelled`.
+3. On the receiving device install the APK, open LDAH, and follow the single first-run card:
+   "Open Accessibility settings", select LDAH, turn it on, then return. The card shows
+   "Waiting for accessibility" and disappears once the service binds. No other setup is
+   needed: the installer carries the same provisioning file (`inventory_id`, mode,
+   signalling URL, hand-off label and invite text).
+4. After the first successful session the unit shows one dismissible notification offering
+   the hand-off (at most once every 7 days, at most 3 times in total; swipe it away to
+   dismiss; audited as `handoff_prompted`).
+5. Provisioning fields (optional): `handoff_label` (1–64 letters/digits/`.`/`_`/`-`,
+   default `dev.ldah.harness`) and `invite_text` (1–500 printable characters, default
+   message). An invalid value fails closed with `handoff_label_invalid` /
+   `invite_text_invalid` in the Settings provisioning line. The exported file is a copy of
+   the whole installer; remove it with
+   `run-as dev.ldah.harness rm files/handoff/<file>.apk` if it is no longer needed.
+
+### After a reboot (D118–D120)
+
+- `Settings.Global.ADB_ENABLED = 1` is set after the durability grant and on boot
+  (`LDAH_ADB_ENABLED adb_enabled=true source=grant|boot`, ledger `adb_enabled`), so adbd
+  stays alive when Wireless debugging is switched off.
+- `service.adb.tcp.port` is not persistent: after a reboot the fixed 5555 listener is
+  normally gone. With Wi-Fi up, the harness restores it on its own:
+  `adb_wifi_enabled=1`, the TLS port from mDNS, connect with the retained pairing key,
+  `tcpip:5555`. Search `LdahOnboard` for `LDAH_BOOT_SHELL mode=wifi ok=true port=5555
+  restore_ms=...`; the state file's `transport_port` is back to 5555.
+- With no Wi-Fi after boot: `LDAH_SHELL_UNAVAILABLE reason=reboot_no_wifi` and a
+  `shell_unavailable` ledger row; `state.json` has `restore_pending: true` while the
+  supervisor waits. Connect Wi-Fi (or let the unit reach a lab network); the next trigger
+  finishes the restore. The harness does not re-run the enrolment walk and does not claim a
+  shell it does not have. A failed restore is audited as `shell_unavailable`
+  `reason=reboot_restore_failed`.
+- To check manually: `adb shell getprop service.adb.tcp.port` (empty on the emulator even
+  when 5555 listens; the emulator image opens 5555 itself at boot), and
+  `adb logcat -s LdahOnboard:I | grep -E "LDAH_BOOT_SHELL|LDAH_SHELL_TRANSPORT|LDAH_SHELL_UNAVAILABLE"`.
+- To move off 5555: set `shell_transport = wireless`, then clear the listener with
   `adb usb` or `setprop service.adb.tcp.port ""` and an adbd restart.

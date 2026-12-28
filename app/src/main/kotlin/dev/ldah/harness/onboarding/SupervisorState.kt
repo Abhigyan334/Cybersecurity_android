@@ -37,6 +37,9 @@ data class SupervisorRecord(
     val transport: String? = null,
     val transportPort: Int = 0,
     val transportDecided: Boolean = false,
+    // D120 (Slice 24): a boot happened while the durable shell was gone; the restore path
+    // waits for the first Wi-Fi to bring 5555 back over TLS (no pairing UI, no curtain).
+    val restorePending: Boolean = false,
 )
 
 /** Pure file store for [SupervisorRecord]. */
@@ -59,6 +62,7 @@ class SupervisorStore(private val file: File) {
             transport = (fields["transport"] as? JsonValue.Str)?.value,
             transportPort = (fields["transport_port"] as? JsonValue.Num)?.value?.toInt() ?: 0,
             transportDecided = (fields["transport_decided"] as? JsonValue.Bool)?.value ?: false,
+            restorePending = (fields["restore_pending"] as? JsonValue.Bool)?.value ?: false,
         )
     }
 
@@ -76,6 +80,7 @@ class SupervisorStore(private val file: File) {
             record.lastWaitReason?.let { fields["last_wait_reason"] = JsonValue.Str(it) }
             record.transport?.let { fields["transport"] = JsonValue.Str(it) }
             if (record.transportPort > 0) fields["transport_port"] = JsonValue.Num(record.transportPort.toDouble())
+            if (record.restorePending) fields["restore_pending"] = JsonValue.Bool(true)
             file.writeText(Rfc8785.canonicalize(JsonValue.Obj(fields)))
         }
     }

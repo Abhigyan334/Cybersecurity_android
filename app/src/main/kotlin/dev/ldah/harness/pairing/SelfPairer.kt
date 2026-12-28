@@ -102,6 +102,45 @@ class SelfPairer(private val context: Context) {
     /** D115: wireless-debugging connect port discovery (NsdManager fallback path). */
     fun discoverWirelessPort(timeoutMs: Long = DISCOVERY_TIMEOUT_MS): Int? = discoverConnectPort(timeoutMs)
 
+    /**
+     * D119 (Slice 24): send one ADB service request (`tcpip:<port>`, `usb:`) over an
+     * existing ADB connection to 127.0.0.1:<port> (loopback first, then wlan0). The request
+     * restarts adbd, so the connection may drop before the full reply arrives; the reply is
+     * best effort and the effect is verified by connecting to the new endpoint.
+     */
+    fun serviceRequest(port: Int, destination: String): String? {
+        var reply: String? = null
+        val thread = Thread({
+            reply = runCatching {
+                var refused: Throwable? = null
+                for (host in connectHostOrder(wlan0Address())) {
+                    try {
+                        val text = Kadb.create(host, port).use { kadb ->
+                            kadb.open(destination).use { stream ->
+                                runCatching { stream.source.readUtf8() }.getOrDefault("")
+                            }
+                        }
+                        return@runCatching text.trim()
+                    } catch (t: Throwable) {
+                        if (!isConnectionRefused(t)) throw t
+                        refused = t
+                    }
+                }
+                throw refused ?: IllegalStateException("no connect host")
+            }.getOrNull()
+        }, "ldah-adb-service").apply { isDaemon = true }
+        thread.start()
+        runCatching { thread.join(SERVICE_TIMEOUT_MS) }
+        return reply
+    }
+
+    /** D119: the legacy TCP switch request `tcpip:<requestPort>` over the current ADB entry. */
+    fun tcpip(port: Int, requestPort: Int): String? = serviceRequest(port, "tcpip:$requestPort")
+
+    /** D119: read one Android property through a shell command on the ADB port. */
+    fun prop(port: Int, name: String): String? =
+        runCatching { exec(port, "getprop $name")?.output?.trim() }.getOrNull()
+
     private fun discoverConnectPort(timeoutMs: Long): Int? {
         val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return null
         val latch = CountDownLatch(1)
@@ -164,6 +203,7 @@ class SelfPairer(private val context: Context) {
     companion object {
         const val SERVICE_TYPE = "_adb-tls-connect._tcp"
         const val DISCOVERY_TIMEOUT_MS = 6_000L
+        const val SERVICE_TIMEOUT_MS = 4_000L
 
         /** D64 b: loopback first, then the wlan0 address (when there is one and it differs). */
         fun connectHostOrder(wlan0: String?): List<String> {

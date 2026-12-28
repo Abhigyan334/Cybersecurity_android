@@ -1243,6 +1243,124 @@ class RelayAudit(
         ),
     )
 
+    // ---------------------------------------------------------------------------------
+    // D118-D125 (Slice 24): ADB durability, post-boot shell truth and peer hand-off.
+    // All carry transport = p2p; command_family = enrollment.
+    // ---------------------------------------------------------------------------------
+
+    /** D118: `Settings.Global.ADB_ENABLED` set to 1 and read back (after the grant, and on boot). */
+    fun adbEnabled(enabled: Boolean, source: String): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "adb_enabled",
+            action = "onboarding.adb_enabled",
+            commandFamily = "enrollment",
+            actorId = actorId,
+            status = if (enabled) "success" else "failed",
+            errorCode = if (enabled) null else "adb_enabled_readback_failed",
+            transport = Transport.P2P,
+            after = linkedMapOf(
+                "adb_enabled" to JsonValue.Bool(enabled),
+                "source" to JsonValue.Str(source),
+            ),
+        ),
+    )
+
+    /** D120: the durable shell is not reachable after boot (for example no Wi-Fi to restore it). */
+    fun shellUnavailable(reason: String): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "shell_unavailable",
+            action = "onboarding.shell_unavailable",
+            commandFamily = "enrollment",
+            actorId = actorId,
+            status = "failed",
+            errorCode = reason,
+            reason = reason,
+            transport = Transport.P2P,
+            after = linkedMapOf("reason" to JsonValue.Str(reason)),
+        ),
+    )
+
+    /** D122: the hand-off share sheet was offered (exported installer + invite text). */
+    fun handoffOffered(
+        fileName: String,
+        label: String,
+        sha256: String,
+        bytes: Long,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "handoff_offered",
+            action = "handoff.offer",
+            commandFamily = "enrollment",
+            actorId = actorId,
+            status = "success",
+            transport = Transport.P2P,
+            after = linkedMapOf(
+                "file" to JsonValue.Str(fileName),
+                "label" to JsonValue.Str(label),
+                "sha256" to JsonValue.Str(sha256),
+                "bytes" to JsonValue.Num(bytes.toDouble()),
+                "type" to JsonValue.Str("application/vnd.android.package-archive"),
+            ),
+        ),
+    )
+
+    /** D122: the share chooser returned (target picked or dismissed). */
+    fun handoffShared(fileName: String?, result: String): JsonValue.Obj {
+        val after = linkedMapOf<String, JsonValue>(
+            "chooser_result" to JsonValue.Str(result),
+        )
+        fileName?.takeIf { it.isNotEmpty() }?.let { after["file"] = JsonValue.Str(it) }
+        return ledger.append(
+            AuditRows.build(
+                commandId = UUID.randomUUID().toString(),
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "handoff_shared",
+                action = "handoff.share",
+                commandFamily = "enrollment",
+                actorId = actorId,
+                status = "success",
+                transport = Transport.P2P,
+                after = after,
+            ),
+        )
+    }
+
+    /** D123: the one-time hand-off invitation was shown (count, window, max). */
+    fun handoffPrompted(
+        count: Int,
+        windowDays: Int,
+        maxShows: Int,
+        trigger: String,
+    ): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "handoff_prompted",
+            action = "handoff.prompt",
+            commandFamily = "enrollment",
+            actorId = actorId,
+            status = "success",
+            transport = Transport.P2P,
+            after = linkedMapOf(
+                "count" to JsonValue.Num(count.toDouble()),
+                "window_days" to JsonValue.Num(windowDays.toDouble()),
+                "max_shows" to JsonValue.Num(maxShows.toDouble()),
+                "trigger" to JsonValue.Str(trigger),
+            ),
+        ),
+    )
+
     companion object {
         /** D28 tunnel options object version sentinel: Slice 8 has no scrcpy-server yet (D55 C). */
         const val SCRCPY_SERVER_VERSION = "none"

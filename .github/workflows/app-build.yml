@@ -360,6 +360,11 @@ jobs:
             artifacts/unattended-curtain-after-dumps.txt
             artifacts/unattended-ss-fixed.txt
             artifacts/unattended-boot-logcat.txt
+            artifacts/unattended-first-run-logcat.txt
+            artifacts/unattended-handoff.txt
+            artifacts/unattended-handoff.txt.install
+            artifacts/unattended-boot-shell.txt
+            artifacts/unattended-boot-ss.txt
           if-no-files-found: warn
 
   # D102 (Slice 20): the v1.0 release gate. The blocking lifecycle run `p2p-control` runs

@@ -227,7 +227,17 @@ object OnboardingSupervisor {
                 attemptRunning.set(false)
             }
         } else if (probeDurable) {
-            runCatching { ShellTransportRuntime.probe(app) }
+            // D120 (Slice 24): a boot probes and, if the durable port is gone, restores it
+            // over the wireless-debugging TLS path (or audits shell_unavailable without
+            // Wi-Fi). Later triggers finish a pending restore once Wi-Fi is back.
+            runCatching {
+                if (triggerReason == "boot_completed") {
+                    ShellTransportRuntime.onBoot(app)
+                } else {
+                    ShellTransportRuntime.probe(app)
+                    ShellTransportRuntime.maybeRestoreAfterBoot(app, triggerReason)
+                }
+            }
         }
     }
 
@@ -340,6 +350,9 @@ object OnboardingSupervisor {
             Log.i(TAG, "LDAH_ONBOARD_WALK_OK port=$wirelessPort walk_ms=$walkMs curtain_ms=$curtainMs")
             // D114: post-pair privilege durability; a failed grant never fails the enrolment.
             privilege = grantWriteSecureSettings(app, guardrails.asset, wirelessPort)
+            // D118 (Slice 24): ADB_ENABLED=1 + readback, so adbd stays alive when Wireless
+            // debugging is switched off by the system (AOSP AdbService.stopAdbd).
+            ShellTransportRuntime.ensureAdbEnabled(app, "grant")
             // D115: shell transport that survives Wi-Fi changes and a reboot.
             val setting = HarnessSettingsStore.load(app).shellTransport
             val report = runCatching {

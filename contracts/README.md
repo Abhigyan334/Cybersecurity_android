@@ -1678,6 +1678,97 @@ attempt timestamp back, writes no `onboard_attempt`, and goes back to WAITING/BA
 | D116 Retry and backoff | Done | `SupervisorPolicy` (`nextAllowedAtMs`, `afterFailure`, `attemptsInWindow`), `onboard_attempt`/`onboard_backoff`; `SupervisorTest`; CI ledger `--expect-onboard` |
 | D117 Evidence | Done | `emulator-unattended.sh`, `verify_ledger.py --expect-onboard`, `audit.schema.json` draft 18; results in KNOWN_LIMITS §13 |
 
+## Slice 24 (D118–D125): shell truth after reboot + peer hand-off
+
+**Contract additions (draft 19).**
+- `contracts/schemas/audit.schema.json` draft 19 adds five event types, all requiring
+  `transport = p2p` and `command_family = enrollment`:
+  - `adb_enabled` — after_state `adb_enabled` (boolean), `source` (`grant` | `boot`);
+  - `shell_unavailable` — reason (for example `reboot_no_wifi`, `reboot_restore_failed`);
+  - `handoff_offered` — after_state `file`, `label`, `sha256` (64-hex), `bytes`,
+    `type = application/vnd.android.package-archive`;
+  - `handoff_shared` — after_state `chooser_result` (`ok` | `cancelled` | `launch_failed`),
+    `file`;
+  - `handoff_prompted` — after_state `count` (1..3), `window_days = 7`, `max_shows = 3`,
+    `trigger`.
+- Provisioning file (D124): two optional validated strings, `handoff_label` (1–64 chars
+  `[A-Za-z0-9][A-Za-z0-9._-]*`, default `dev.ldah.harness`) and `invite_text` (1–500
+  printable chars, default message). Invalid values fail closed with
+  `handoff_label_invalid` / `invite_text_invalid`. No other provisioning field changes.
+- `onboard_attempt.after_state` (successful fixed attempt) now also carries
+  `already_listening_5555`, `service_adb_tcp_port_before`, `service_adb_tcp_port_after`
+  (`empty` when the property is unset), `service_adb_tcp_port_spare`,
+  `service_adb_tcp_port_final`, `spare_port = 5557`, `spare_verified`, `back_on_fixed`, and
+  `transport_request = tcpip:5555`.
+- `verify_ledger.py --expect-onboard` additionally checks: `adb_enabled` true with source;
+  `shell_unavailable` reason when present; `handoff_offered` + `handoff_shared` (offered
+  before shared) + `handoff_prompted` (7-day window, max 3); and for the successful fixed
+  attempt the D119 switch proof (`spare_port=5557`, `spare_verified=true`,
+  `back_on_fixed=true`, `already_listening_5555` boolean, `service_adb_tcp_port_*` strings).
+- `state.json` gains optional `restore_pending: true` (D120) while a post-boot restore waits
+  for Wi-Fi. No wire-protocol, session, attended, seat, approval or release-code change.
+
+**Code.**
+- `app/.../onboarding/ShellTransportNegotiator.kt`: real `tcpip:5555` switch over the
+  wireless-debugging entry, before/after `service.adb.tcp.port` and already-listening
+  report, spare-port proof (5557 → uid 2000 → back to 5555), re-armed Wireless debugging
+  for experiment A; `TransportReport` carries the new evidence.
+- `app/.../pairing/SelfPairer.kt`: `serviceRequest(port, dest)` / `tcpip(port,
+  requestPort)` (ADB service request via `Kadb.open`), `prop(port, name)`.
+- `app/.../transport/ShellTransport.kt`: `ensureAdbEnabled` (D118), `setAdbWifiEnabled` /
+  `forceAdbWifiEnabled`, `onBoot` (D120 probe + restore), `maybeRestoreAfterBoot`,
+  `SPARE_PROOF_PORT = 5557`.
+- `app/.../onboarding/OnboardingSupervisor.kt`: calls `ensureAdbEnabled` after the grant;
+  DONE triggers use `onBoot` on `boot_completed` and `probe` + pending restore otherwise.
+- `app/.../onboarding/SupervisorState.kt`: `restorePending` (`restore_pending`).
+- `app/.../handoff/`: `HandoffExporter.kt` (self-export to `files/handoff/<label>.apk`
+  through FileProvider authority `dev.ldah.harness.handoff`), `HandoffShare.kt`
+  (ACTION_SEND, `application/vnd.android.package-archive`, EXTRA_STREAM + read grant,
+  EXTRA_TEXT, subject), `HandoffPrompt.kt` + `HandoffDismissReceiver` (notification after
+  the first successful session, 7-day window, max 3, dismissible).
+- `app/.../provisioning/Provisioning.kt`: `handoffLabel`, `inviteText` + validation.
+- `app/.../settings/SettingsActivity.kt`: "Hand off to another device" card (paragraph,
+  button, `handoff_result`; `handoff_offered` / `handoff_shared` audit rows) and the D125
+  first-run card (`first_run_card`, `first_run_open_accessibility`, `first_run_waiting`;
+  disappears when `HarnessAccessibilityService` binds; provisioned installs only).
+- `app/.../relay/RelayAudit.kt`: `adbEnabled`, `shellUnavailable`, `handoffOffered`,
+  `handoffShared`, `handoffPrompted`.
+- `app/.../transport/P2pTransport.kt`: triggers `HandoffPrompt.maybePrompt` on the first
+  session bound.
+- `app/src/main/AndroidManifest.xml`, `app/src/main/res/xml/file_paths.xml`: FileProvider
+  (non-exported, `grantUriPermissions="true"`) + `HandoffDismissReceiver` (non-exported).
+  `androidx.core:core:1.7.0` is declared on the app classpath for FileProvider (already in
+  the dependency graph).
+- Tests: `ProvisioningTest` (hand-off defaults/valid/invalid), `HandoffTest.kt`
+  (`HandoffIntentTest` share intent type/extras via Robolectric, `HandoffPromptPolicyTest`
+  7-day window / max 3 / dismissal), `ShellTransportTest` (spare port, report evidence,
+  `restore_pending` round trip), `ManifestAssertionsTest` (provider + dismiss receiver).
+- CI `.github/scripts/emulator-unattended.sh`: D125 first-run card before the negative
+  phases (card shown, button opens Accessibility settings, card gone when bound); D119
+  asserts `LDAH_TRANSPORT_BEFORE` / `SWITCH request=tcpip:5555` / `AFTER` / proof
+  `spare_port=5557 spare_verified=true back_on_fixed=true` and `LDAH_ADB_ENABLED
+  adb_enabled=true`; D121/D122 export + share chooser + return + `apksigner verify` +
+  sha256 equals installed `base.apk` + `adb install -r`; D123 `handoff_prompted` once after
+  the first session; D120 reboot with the persisted durable endpoint set to a closed spare
+  port (5557): no Wi-Fi → `shell_unavailable reason=reboot_no_wifi`; Wi-Fi up → boot restore
+  via TLS + `tcpip:5555`, time recorded, 0 new attempts, final ledger re-verified. New
+  artifacts: `unattended-first-run-logcat.txt`, `unattended-handoff.txt` (+ `.install`),
+  `unattended-boot-shell.txt`, `unattended-boot-ss.txt`.
+- Tags: `v1.3-contracts` (contracts). Audit schema draft 19.
+- Result: CI pending — filled in after the green run.
+
+| Decision | Status | Evidence |
+| --- | --- | --- |
+| D118 ADB_ENABLED durability | Done | `ShellTransportRuntime.ensureAdbEnabled`, `OnboardingSupervisor`, `ShellTransportRuntime.onBoot`, `RelayAudit.adbEnabled`; CI `LDAH_ADB_ENABLED` + ledger `adb_enabled` |
+| D119 Real TCP switch + spare-port proof | Done | `SelfPairer.serviceRequest/tcpip`, `ShellTransportNegotiator`; CI proof line `spare_port=5557 spare_verified=true back_on_fixed=true`, `service.adb.tcp.port` before/after |
+| D120 Post-boot restore path | Done | `ShellTransportRuntime.onBoot/maybeRestoreAfterBoot/restoreViaWifi`, `SupervisorState.restorePending`; CI reboot phases + `shell_unavailable` row |
+| D121 Self-export | Done | `handoff/HandoffExporter.kt`, FileProvider `dev.ldah.harness.handoff`, `res/xml/file_paths.xml`; CI sha256 + `apksigner verify` + `adb install -r` |
+| D122 Hand-off action | Done | `SettingsActivity` hand-off card, `HandoffShare`, `RelayAudit.handoffOffered/handoffShared`; `HandoffIntentTest`; CI chooser return |
+| D123 Hand-off invitation | Done | `HandoffPrompt`, `HandoffPromptPolicy`, `HandoffDismissReceiver`; `HandoffPromptPolicyTest`; CI `handoff_prompted` once |
+| D124 Provisioning additions | Done | `Provisioning.kt` `handoff_label` / `invite_text` + validation; `ProvisioningTest` |
+| D125 Receiver first-run card | Done | `SettingsActivity` first-run card; CI card shown → button → bound → card gone |
+| D126 Evidence | Done | schema draft 19, `verify_ledger.py --expect-onboard`, CI script; `KNOWN_LIMITS.md` §14 |
+
 ## CI traps (D44)
 
 Three runner facts learned on the way to the green CI gate:

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- D121 (Slice 24): FileProvider paths for the self-exported installer. -->
+<paths>
+    <files-path name="handoff" path="handoff/" />
+</paths>

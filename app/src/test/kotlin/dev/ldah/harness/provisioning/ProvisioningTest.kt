@@ -41,6 +41,48 @@ class ProvisioningTest {
     }
 
     @Test
+    fun handoffFieldsDefaultWhenAbsent() {
+        val prov = (ProvisioningStore.parse(good) as ProvisioningLoad.Valid).provisioning
+        assertEquals("dev.ldah.harness", prov.handoffLabel)
+        assertEquals(ProvisioningStore.DEFAULT_HANDOFF_LABEL, prov.handoffLabel)
+        assertEquals(ProvisioningStore.DEFAULT_INVITE_TEXT, prov.inviteText)
+        assertTrue(prov.inviteText.isNotBlank())
+    }
+
+    @Test
+    fun handoffFieldsParseWhenValid() {
+        val text =
+            """{"inventory_id":"aaaqeayeaudaocajbifqydiob4","mode":"unattended","signalling_url":"ws://127.0.0.1:8787/signal","handoff_label":"lab-phone-01","invite_text":"Install this on the new phone."}"""
+        val prov = (ProvisioningStore.parse(text) as ProvisioningLoad.Valid).provisioning
+        assertEquals("lab-phone-01", prov.handoffLabel)
+        assertEquals("Install this on the new phone.", prov.inviteText)
+        assertEquals("lab-phone-01.apk", dev.ldah.harness.handoff.HandoffExporter.fileName(prov.handoffLabel))
+    }
+
+    @Test
+    fun invalidHandoffFieldsFailClosed() {
+        val base =
+            "\"inventory_id\":\"aaaqeayeaudaocajbifqydiob4\",\"mode\":\"unattended\",\"signalling_url\":\"ws://127.0.0.1:8787/signal\""
+        val cases = listOf(
+            """{$base,"handoff_label":"../evil"}""" to "handoff_label_invalid",
+            """{$base,"handoff_label":".hidden"}""" to "handoff_label_invalid",
+            """{$base,"handoff_label":""}""" to "handoff_label_invalid",
+            """{$base,"handoff_label":"a${"b".repeat(64)}"}""" to "handoff_label_invalid",
+            """{$base,"handoff_label":7}""" to "handoff_label_invalid",
+            """{$base,"invite_text":""}""" to "invite_text_invalid",
+            """{$base,"invite_text":"   "}""" to "invite_text_invalid",
+            """{$base,"invite_text":"bad\u0007text"}""" to "invite_text_invalid",
+            """{$base,"invite_text":"${"x".repeat(501)}"}""" to "invite_text_invalid",
+            """{$base,"invite_text":42}""" to "invite_text_invalid",
+        )
+        for ((text, code) in cases) {
+            val load = ProvisioningStore.parse(text)
+            assertTrue("expected Invalid for $text, got $load", load is ProvisioningLoad.Invalid)
+            assertEquals("code for $text", code, (load as ProvisioningLoad.Invalid).code)
+        }
+    }
+
+    @Test
     fun invalidFilesFailClosedWithACode() {
         val cases = listOf(
             "not json" to "malformed",

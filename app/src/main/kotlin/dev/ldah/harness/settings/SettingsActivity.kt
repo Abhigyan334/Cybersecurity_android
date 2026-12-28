@@ -2,11 +2,13 @@ package dev.ldah.harness.settings
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
 import android.util.Log
@@ -21,10 +23,14 @@ import android.widget.TextView
 import dev.ldah.harness.HarnessGuardrails
 import dev.ldah.harness.campaign.ReleaseRuntime
 import dev.ldah.harness.campaign.ReleaseVerdict
+import dev.ldah.harness.enrollment.EnrollmentLoad
+import dev.ldah.harness.handoff.HandoffExporter
+import dev.ldah.harness.handoff.HandoffShare
 import dev.ldah.harness.p2p.P2pArmResult
 import dev.ldah.harness.p2p.P2pRuntime
 import dev.ldah.harness.p2p.PresenceRuntime
 import dev.ldah.harness.p2p.PresenceService
+import dev.ldah.harness.persistence.HarnessAccessibilityService
 import dev.ldah.harness.provisioning.ProvisioningLoad
 import dev.ldah.harness.provisioning.ProvisioningMode
 import dev.ldah.harness.provisioning.ProvisioningStore
@@ -78,6 +84,15 @@ class SettingsActivity : Activity() {
     private lateinit var seatResult: TextView
     private lateinit var seatList: TextView
 
+    // D122 (Slice 24): hand-off card.
+    private lateinit var handoffButton: Button
+    private lateinit var handoffResult: TextView
+    private var lastHandoffFile: String? = null
+
+    // D125 (Slice 24): receiver first-run card state.
+    private var showingFirstRun = false
+    private var firstRunPoll: Runnable? = null
+
     private var lastArmView = ""
 
     private val main = Handler(Looper.getMainLooper())
@@ -96,6 +111,85 @@ class SettingsActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
         }
 
+        render()
+    }
+
+    /**
+     * D125 (Slice 24): on a provisioned install (a receiving device, or a unit built with a
+     * provisioning file) the app shows a single first-run card while Accessibility is not
+     * bound: one paragraph, a button that opens the system Accessibility settings page, and
+     * "Waiting for accessibility". The card disappears when the service binds and is
+     * replaced by the normal Settings screen. Absent provisioning keeps the old behaviour.
+     */
+    private fun render() {
+        val provLoad = ProvisioningStore.load(applicationContext)
+        if (provLoad is ProvisioningLoad.Valid && HarnessAccessibilityService.instance == null) {
+            showFirstRun(provLoad)
+        } else {
+            showSettings(provLoad)
+        }
+    }
+
+    private fun showFirstRun(provLoad: ProvisioningLoad.Valid) {
+        showingFirstRun = true
+        Log.i(SETUP_TAG, "LDAH_FIRST_RUN_CARD shown=1 mode=${provLoad.provisioning.mode.wire}")
+        val density = resources.displayMetrics.density
+        fun dp(value: Int): Int = (value * density).toInt()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(32), dp(28), dp(32))
+        }
+        val title = TextView(this).apply {
+            text = "Finish setup"
+            textSize = 22f
+        }
+        val card = TextView(this).apply {
+            contentDescription = "first_run_card"
+            text = "Turn on Accessibility for LDAH\n\nLDAH needs the Accessibility service to finish setup on this device. Open Accessibility settings, select LDAH, and turn it on. This screen changes by itself when LDAH is on."
+            textSize = 16f
+            setPadding(0, dp(16), 0, dp(16))
+        }
+        val open = Button(this).apply {
+            text = "Open Accessibility settings"
+            contentDescription = "first_run_open_accessibility"
+            textSize = 14f
+            setOnClickListener {
+                runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            }
+        }
+        val waiting = TextView(this).apply {
+            text = "Waiting for accessibility"
+            contentDescription = "first_run_waiting"
+            textSize = 14f
+            setPadding(0, dp(16), 0, 0)
+        }
+        layout.addView(title)
+        layout.addView(card)
+        layout.addView(open)
+        layout.addView(waiting)
+        setContentView(layout)
+        val poll = object : Runnable {
+            override fun run() {
+                if (!showingFirstRun) return
+                if (HarnessAccessibilityService.instance != null) {
+                    Log.i(SETUP_TAG, "LDAH_FIRST_RUN_BOUND")
+                    showingFirstRun = false
+                    firstRunPoll = null
+                    render()
+                    return
+                }
+                main.postDelayed(this, 400L)
+            }
+        }
+        firstRunPoll = poll
+        main.postDelayed(poll, 400L)
+    }
+
+    private fun showSettings(provLoad: ProvisioningLoad) {
+        showingFirstRun = false
+        firstRunPoll?.let { main.removeCallbacks(it) }
+        firstRunPoll = null
         val guard = HarnessGuardrails.init(applicationContext)
         val controller = ReleaseRuntime.ensure(applicationContext)
         // D105/D111 (Slice 23): opening the harness screen on a provisioned unattended unit also
@@ -228,6 +322,20 @@ class SettingsActivity : Activity() {
             textSize = 13f
         }
 
+        // ---- D122 (Slice 24): hand-off card (export the installer, share sheet) ----
+        val handoffLabel = label("Hand off to another device", 18f)
+        val handoffInfo = TextView(this).apply {
+            contentDescription = "handoff_info"
+            text = "To install LDAH on another device, share this installer with it. The receiving device keeps this unit's provisioning (inventory and mode) and asks only for Accessibility."
+            textSize = 13f
+        }
+        handoffButton = button("handoff_button", "Hand off to another device") { onHandoff() }
+        handoffResult = TextView(this).apply {
+            text = "RESULT=idle"
+            contentDescription = "handoff_result"
+            textSize = 13f
+        }
+
         layout.addView(title)
         layout.addView(status)
         layout.addView(releaseLabel)
@@ -264,6 +372,10 @@ class SettingsActivity : Activity() {
         layout.addView(pendingView)
         layout.addView(seatResult)
         layout.addView(seatList)
+        layout.addView(handoffLabel)
+        layout.addView(handoffInfo)
+        layout.addView(handoffButton)
+        layout.addView(handoffResult)
 
         val scroll = ScrollView(this).apply {
             addView(layout)
@@ -273,7 +385,7 @@ class SettingsActivity : Activity() {
 
         // D104 (Slice 22): a present provisioning file is shown read-only here. An invalid
         // file fails closed with a clear message; absent keeps today's editable field.
-        when (val provLoad = ProvisioningStore.load(applicationContext)) {
+        when (provLoad) {
             is ProvisioningLoad.Valid -> {
                 val prov = provLoad.provisioning
                 urlInput.setText(prov.signallingUrl)
@@ -296,7 +408,8 @@ class SettingsActivity : Activity() {
         transportInput.setText(transportSetting.wire)
         transportResult.text = "RESULT=shell_transport ${transportSetting.wire}"
         refreshSeats()
-        if (intent?.getStringExtra("section") == "p2p") {
+        val section = intent?.getStringExtra("section")
+        if (section == "p2p" || section == "handoff") {
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
         }
         codeInput.requestFocus()
@@ -307,12 +420,78 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        main.post(ticker)
+        if (showingFirstRun) {
+            if (HarnessAccessibilityService.instance != null) {
+                showingFirstRun = false
+                firstRunPoll?.let { main.removeCallbacks(it) }
+                firstRunPoll = null
+                Log.i(SETUP_TAG, "LDAH_FIRST_RUN_BOUND")
+                render()
+            }
+            return
+        }
+        if (this::armCodeView.isInitialized) main.post(ticker)
     }
 
     override fun onPause() {
         main.removeCallbacks(ticker)
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        firstRunPoll?.let { main.removeCallbacks(it) }
+        firstRunPoll = null
+        super.onDestroy()
+    }
+
+    /** D122 (Slice 24): export the installer, audit `handoff_offered`, open the share sheet. */
+    private fun onHandoff() {
+        handoffResult.text = "RESULT=exporting"
+        Thread({
+            val exported = runCatching { HandoffExporter.export(applicationContext) }.getOrNull()
+            if (exported == null) {
+                Log.i(HANDOFF_TAG, "LDAH_HANDOFF_EXPORT ok=false")
+                runOnUiThread { handoffResult.text = "RESULT=refused:export_failed" }
+                return@Thread
+            }
+            runCatching {
+                audit().handoffOffered(exported.fileName, exported.label, exported.sha256, exported.bytes)
+            }
+            Log.i(
+                HANDOFF_TAG,
+                "LDAH_HANDOFF_OFFERED file=${exported.fileName} bytes=${exported.bytes} sha256=${exported.sha256}",
+            )
+            runOnUiThread {
+                handoffResult.text =
+                    "RESULT=offered file=${exported.fileName} bytes=${exported.bytes} sha256=${exported.sha256}"
+                lastHandoffFile = exported.fileName
+                val chooser = HandoffShare.chooser(this, exported)
+                runCatching { startActivityForResult(chooser, REQ_HANDOFF) }.onFailure {
+                    runCatching { audit().handoffShared(exported.fileName, "launch_failed") }
+                    Log.i(HANDOFF_TAG, "LDAH_HANDOFF_SHARED file=${exported.fileName} result=launch_failed")
+                    handoffResult.text = "RESULT=refused:chooser_unavailable"
+                }
+            }
+        }, "ldah-handoff").start()
+    }
+
+    /** D122: the share chooser returned; audit `handoff_shared`. */
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_HANDOFF) return
+        val outcome = if (resultCode == RESULT_OK) "ok" else "cancelled"
+        val file = lastHandoffFile
+        runCatching { audit().handoffShared(file, outcome) }
+        Log.i(HANDOFF_TAG, "LDAH_HANDOFF_SHARED file=${file ?: "none"} result=$outcome code=$resultCode")
+        if (this::handoffResult.isInitialized) {
+            handoffResult.text = "RESULT=shared_result=$outcome file=${file ?: "none"}"
+        }
+    }
+
+    private fun audit(): RelayAudit {
+        val guard = HarnessGuardrails.init(applicationContext)
+        val deviceId = (guard.enrollment as? EnrollmentLoad.Enrolled)?.record?.deviceId
+        return RelayAudit(guard.ledger, deviceId, guard.campaignId, guard.hostName)
     }
 
     private fun refreshArmState() {
@@ -510,6 +689,9 @@ class SettingsActivity : Activity() {
 
     private companion object {
         const val TAG = "LdahRelease"
+        const val SETUP_TAG = "LdahSetup"
+        const val HANDOFF_TAG = "LdahHandoff"
         const val REQ_POST_NOTIFICATIONS = 1
+        const val REQ_HANDOFF = 2
     }
 }
