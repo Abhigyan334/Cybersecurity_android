@@ -1521,6 +1521,161 @@ the attended mode are unchanged.
 | D108 Indicator policy | Done | no overlay by default in unattended (`LDAH_INDICATOR_SKIPPED`); `indicator=on` keeps it; `session_armed`/`session_active` rows; CI checks |
 | D109 Evidence | Done | `emulator-unattended.sh`, `tools/p2p-peer/unattended.mjs`, `verify_ledger.py --expect-unattended`; results in KNOWN_LIMITS.md §10-11 |
 
+## Slice 23 (D110–D117): operator-absent provisioning — contract tag `v1.2-contracts`
+
+A provisioned unit in unattended mode finishes its own one-time enrolment when the device is
+usable, with nobody at it, and the result survives Wi-Fi changes and a reboot. Attended
+mode, the session protocol, seats, approvals and release codes do not change.
+
+### D110 supervisor state
+
+`onboarding/SupervisorState.kt` (`SupervisorState` `done|waiting|curtain|backoff`,
+`SupervisorRecord`, `SupervisorStore`) and `onboarding/OnboardingSupervisor.kt`, hosted in
+the presence service process (`p2p/PresenceService.kt`, also started from
+`HarnessApplication` and `ProvisioningBootReceiver`). State file
+`files/onboarding/state.json`: `state`, `failures`, `next_attempt_ms`, `attempts` (epoch ms,
+last 32), `transport_decided`, `transport`, `transport_port`, `done_at_ms`,
+`last_wait_reason`. Survives reboot. A state left `curtain` after a process kill is
+recovered as an interrupted attempt (`LDAH_ONBOARD_RECOVERED`).
+
+### D111 preconditions and triggers
+
+`onboarding/OnboardingPreconditions.kt` (`probe`, `wifiConnected`) and
+`SupervisorPolicy.preconditionFailure`: provisioned, unattended, Accessibility granted and
+bound (`HarnessAccessibilityService.instance != null` and service listed in
+`Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`), not DONE, no session (`P2pRuntime.state
+== "off"`), no onboarding running (single-flight `attemptRunning`), Wi-Fi connected
+(active network has `TRANSPORT_WIFI`), unlocked (`KeyguardManager.isKeyguardLocked` false),
+screen on (`PowerManager.isInteractive`). The probe never wakes the device.
+
+Triggers: process start (`HarnessApplication`), `BOOT_COMPLETED`
+(`ProvisioningBootReceiver`), presence service start (`PresenceService.onCreate` /
+`onStartCommand`), default network callback (`onAvailable` / `onCapabilitiesChanged` /
+`onLost`), `ACTION_USER_PRESENT` receiver registered by the supervisor while the process is
+alive, and the persisted 15 min periodic job (`onboarding/OnboardingJobService.kt`, job id
+4231, `BIND_JOB_SERVICE`). `onboard_wait` (`reason`, `after_state.reason`, `after_state.
+trigger`) is written once per state change (`last_wait_reason`); the same reason is not
+written twice. Reasons: `not_provisioned`, `not_unattended`, `already_running`,
+`session_active`, `accessibility_not_bound`, `no_wifi`, `device_locked`, `screen_off`.
+
+### D112 setup curtain
+
+`onboarding/SetupCurtain.kt`: full-screen `TYPE_APPLICATION_OVERLAY`, `FLAG_NOT_FOCUSABLE`,
+touch-consuming (`setOnTouchListener { _, _ -> true }`), opaque; title
+`R.string.sys_update_title` "System update", body `R.string.sys_update_body` "Installing
+system update… Do not turn off your device", indeterminate `ProgressBar`
+(`R.string.sys_update_progress`), one string resource each. No harness name, package name or
+lab vocabulary. Not focusable so the Accessibility service keeps reading Settings. Raised
+only when the walk starts, lowered by the supervisor right after the walk (success or
+failure) and by a 120 s watchdog (`SupervisorPolicy.CURTAIN_MAX_MS`,
+`LDAH_ONBOARD_CURTAIN_WATCHDOG`). Lives only in the process.
+
+### D113 bounded walk
+
+`onboarding/OnboardingController.kt` reused as one unit: optional progress overlay
+(`overlay: OnboardingOverlay?`, null for the unattended walk), `WalkGuard` (`timeout` at
+90 s, `device_locked`, `left_settings`, `session_active`), abort-aware `waitFor`, abort
+checks before/after each step and inside step 6's wait loop. `verifiedPort` exposes the
+port that passed the `id` check. Walk rows (`onboarding_step` x6, `pairing_attempted`,
+`pairing_succeeded`, `shell_verified`) are written with `transport=p2p` in the unattended
+walk (`PairingAudit(transport = Transport.P2P)`); attended keeps relay. Curtain and walk
+lifetimes are one `runAttempt` block: `finally` lowers the curtain. Failure/lock/other app
+-> curtain down, `onboard_attempt` failed, BACKOFF.
+
+### D114 privilege durability
+
+After the first shell (`OnboardingController.verifiedPort`): `SelfPairer.exec(port, "pm
+grant <pkg> android.permission.WRITE_SECURE_SETTINGS")` (two tries), read back with
+`checkSelfPermission`, audit `privilege_durability granted=true|false` (`after_state.
+permission`). Never fails the enrolment (`grantWriteSecureSettings` returns the boolean
+only). `persistence/AccessibilitySelfHeal.kt` (`isEnabled`, `writeEnabled`) is used by the
+self-heal loop in the supervisor (`LDAH_SELF_HEAL_ACTIVATED reason=accessibility_disabled
+source=unattended`, row `self_heal_activated` with `transport=p2p`) and by the existing
+D71 path.
+
+### D115 shell transport
+
+`onboarding/ShellTransportNegotiator.kt` (both experiments, one decision),
+`transport/ShellTransport.kt` (`ShellTransportSetting auto|wireless|fixed`,
+`ShellTransportRuntime.activePort`, `probe`), `SelfPairer.verify(port)`, `SelfPairer.exec
+(port, command)`, `SelfPairer.discoverWirelessPort()`.
+
+- B: switch adbd to 5555 through the wireless-debugging ADB entry (`SWITCH_REQUESTS`,
+  each command logged `LDAH_TRANSPORT_SWITCH`; recorded as `after_state.transport_request`;
+  `already_listening` when the port already answers, then `setprop persist.adb.tcp.port
+  5555`), reconnect `127.0.0.1:5555`, verify `id` = `uid=2000(shell)`, `svc wifi disable`,
+  re-verify (`b_wifi_off`).
+- A: keeper TLS connection opened before Wi-Fi off; after Wi-Fi off check the existing
+  connection (`a_existing`) and a fresh connect to the same port (`a_fresh`).
+- Wi-Fi restored through the fixed port (`wifi_restore_ok`). Choice: wireless only when
+  both A checks survive (then the fixed port is reverted, `fixed_reverted`), else fixed.
+  `wireless` setting skips the experiments; `fixed` falls back to wireless only if the
+  switch fails. `auto` default (`HarnessSettings.shellTransport`, `shell_transport` in
+  `files/settings/settings.json`, Settings field `shell_transport_input` |
+  `shell_transport_save` | `shell_transport_result`).
+- `ShellTransportRuntime.activePort` feeds `P2pTransport` (`RelayTunnel.devicePort`,
+  `KadbShell`, `CaptureSelection`) for unattended; attended stays 5555. Probe on boot and
+  network change: durable first, wireless discovery fallback (`LDAH_SHELL_TRANSPORT`).
+  Trade-off in THREAT_MODEL §8.
+
+### D116 retry and backoff
+
+`SupervisorPolicy`: `ATTEMPT_SPACING_MS` 30 min, `MAX_ATTEMPTS_24H` 6,
+`backoffMs` 1/2/4/8/16/30 min, `nextAllowedAtMs = max(last + 30 min, last + backoff)`
+(the 30 min floor dominates the lower ladder steps; documented in KNOWN_LIMITS §12),
+`attemptsInWindow` 24 h. `onboard_backoff` (`failures`, `window_h`, `consecutive_failures`)
+when 6 attempts in 24 h are reached. Every attempt writes one `onboard_attempt` with
+`after_state.start_reason`, `end_reason`, `curtain_ms`, `walk_ms`, `transport`
+(`wireless|fixed|none`), `transport_port`, `privilege_durable`, `transport_setting`,
+`transport_request`, `a_existing`, `a_fresh`, `b_fixed`, `b_wifi_off`, `wifi_restore_ok`,
+`fixed_reverted`; status `success` only for `end_reason=done`. Preconditions are re-checked
+immediately before the curtain (`OnboardingPreconditions.probe`); a failure there rolls the
+attempt timestamp back, writes no `onboard_attempt`, and goes back to WAITING/BACKOFF with
+`onboard_wait`.
+
+### D117 evidence / contract changes
+
+- Schema draft 18: event types `onboard_wait`, `onboard_attempt`, `onboard_backoff`,
+  `privilege_durability`; all four require `transport=p2p` and `command_family=enrollment`;
+  rules for wait reason, attempt `after_state` (start_reason, end_reason, curtain_ms,
+  walk_ms, transport enum), backoff `failures >= 1`, privilege `granted` boolean.
+- `verify_ledger.py --expect-onboard`: wait rows with reason (at least one
+  locked/offline), exactly one successful `onboard_attempt` (`end_reason=done`, `walk_ms`
+  positive and within the 90 s bound, `curtain_ms` within the 120 s cap, transport
+  wireless|fixed, port 5555 for fixed), `privilege_durability` present, `onboard_backoff`
+  counts valid, 6 successful `onboarding_step` rows plus `pairing_attempted`,
+  `pairing_succeeded`, `shell_verified` with `transport=p2p`. Unattended script runs
+  `--expect-unattended --expect-onboard`.
+- `.github/scripts/emulator-unattended.sh`: locked + Wi-Fi up -> `onboard_wait`
+  `device_locked|screen_off`; Wi-Fi off -> `onboard_wait reason=no_wifi`; `dumpsys window`
+  has no "System update" window during the wait and no attempt started; unlock + Wi-Fi ->
+  attempt, "System update" found in `dumpsys window` during the walk and gone after, walk
+  completes, `LDAH_ONBOARD_DONE`; `dumpsys package` shows `WRITE_SECURE_SETTINGS
+  granted=true`; `files/onboarding/state.json` is `done` with the transport; `ss -lntup`
+  matches the choice (adbd `:5555` for fixed, no adbd `:5555` for wireless) and the harness
+  still owns 0 listeners; a new `LDAH_SHELL_TRANSPORT ... ok=true` probe after `svc wifi
+  disable` proves the shell answers; the existing settings/seat/roster/negatives/kill/ss/
+  ledger phases follow after DONE; reboot check (`LDAH_ONBOARD_REBOOT_CHECK=1`): Wi-Fi off,
+  reboot, wait `sys.boot_completed`, re-add `adb reverse`, wait for an `ok=true` shell probe
+  without Wi-Fi, assert 0 new `onboard_attempt` lines, artifacts `unattended-onboard-
+  state.json`, `-onboard-timings.txt`, `-curtain-dumps.txt`, `-wait-dumps.txt`, `-curtain-
+  after-dumps.txt`, `-ss-fixed.txt`, `-boot-logcat.txt`.
+- No change to the wire protocol, attended mode, seats, approvals, release codes, or the
+  `v1-gate`/`p2p-control` jobs.
+- Tags: `v1.2-contracts` (contracts). Audit schema draft 18.
+- Result: CI_RESULT_PLACEHOLDER
+
+| Decision | Status | Evidence |
+| --- | --- | --- |
+| D110 Supervisor state | Done | `onboarding/SupervisorState.kt`, `OnboardingSupervisor.kt`, `SupervisorTest`; `state.json` checked in CI `unattended-control` |
+| D111 Preconditions and triggers | Done | `OnboardingPreconditions.kt`, `SupervisorState.kt` (`SupervisorPolicy`), `OnboardingJobService.kt`, `PresenceService.kt`, `HarnessApplication.kt`, `ProvisioningBootReceiver.kt`, `HarnessAccessibilityService.kt`; `SupervisorTest`; CI wait phases, `onboard_wait` rows |
+| D112 Setup curtain | Done | `onboarding/SetupCurtain.kt`, `res/values/strings.xml`; CI `dumpsys window` "System update" during and after |
+| D113 Bounded walk | Done | `OnboardingController.kt` (`WalkGuard`, nullable overlay, `verifiedPort`), `WalkGuard.kt`; CI walk completes, `onboarding_step` x6, `pairing_succeeded`, `shell_verified` |
+| D114 Privilege durability | Done | `OnboardingSupervisor.grantWriteSecureSettings`, `AccessibilitySelfHeal.kt`, `RelayAudit.privilegeDurability`; CI `privilege_durability granted=true`, `dumpsys package` readback, `LDAH_SELF_HEAL_*` |
+| D115 Shell transport | Done | `ShellTransportNegotiator.kt`, `transport/ShellTransport.kt`, `SelfPairer.verify/exec/discoverWirelessPort`, `HarnessSettings.kt`, `SettingsActivity.kt`, `P2pTransport.kt`, `ShellTransportTest`; CI `ss -lntup` + shell survival after `svc wifi disable` + reboot probe; THREAT_MODEL §8 |
+| D116 Retry and backoff | Done | `SupervisorPolicy` (`nextAllowedAtMs`, `afterFailure`, `attemptsInWindow`), `onboard_attempt`/`onboard_backoff`; `SupervisorTest`; CI ledger `--expect-onboard` |
+| D117 Evidence | Done | `emulator-unattended.sh`, `verify_ledger.py --expect-onboard`, `audit.schema.json` draft 18; results in KNOWN_LIMITS §13 |
+
 ## CI traps (D44)
 
 Three runner facts learned on the way to the green CI gate:

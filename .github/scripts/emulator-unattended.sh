@@ -293,16 +293,20 @@ STATE_DONE="$(python3 -c "import json;print('yes' if json.load(open('$ONBOARD_ST
 echo "onboarding state: done=$STATE_DONE transported=$CHOSEN_TRANSPORT port=$CHOSEN_PORT"
 [ "$STATE_DONE" = "yes" ] || fail "onboarding state file is not done: $(cat "$ONBOARD_STATE" 2>/dev/null)"
 case "$CHOSEN_TRANSPORT" in wireless|fixed) ;; *) fail "onboarding transport choice is '${CHOSEN_TRANSPORT}'" ;; esac
-GRANT_DUMP="$(timeout 30 $ADB shell dumpsys package dev.ldah.harness 2>/dev/null | grep -m1 "WRITE_SECURE_SETTINGS" | tr -d '\r')"
+GRANT_DUMP="$(timeout 30 $ADB shell dumpsys package dev.ldah.harness 2>/dev/null | grep -m1 -E "WRITE_SECURE_SETTINGS: granted=" | tr -d '\r')"
 echo "package grant readback: ${GRANT_DUMP:-none}"
 echo "$GRANT_DUMP" | grep -q "granted=true" || fail "WRITE_SECURE_SETTINGS is not granted for dev.ldah.harness"
 timeout 30 $ADB shell ss -lntup > "$SS_FIXED" 2>&1 || true
+# uid 2000 gets no process column from ss on API 35 ("Cannot open netlink socket: Permission
+# denied"), so the fixed-transport assertion is on the listening socket 5555 itself and the
+# end-to-end proof is the shell answer over 127.0.0.1:5555 below.
 ADBD_5555=0
-if grep -E "LISTEN.*:5555 " "$SS_FIXED" 2>/dev/null | grep -q "adbd"; then ADBD_5555=1; fi
-echo "ss -lntup adbd on :5555 = $ADBD_5555 (chosen transport=$CHOSEN_TRANSPORT port=$CHOSEN_PORT)"
+if grep -E "LISTEN" "$SS_FIXED" 2>/dev/null | grep -q ":5555 "; then ADBD_5555=1; fi
+SS_5555="$(grep -E "LISTEN" "$SS_FIXED" 2>/dev/null | grep ":5555 " || true)"
+echo "ss -lntup listener on :5555 = $ADBD_5555 line=${SS_5555:-none} (chosen transport=$CHOSEN_TRANSPORT port=$CHOSEN_PORT)"
 if [ "$CHOSEN_TRANSPORT" = "fixed" ]; then
   [ "$CHOSEN_PORT" = "5555" ] || fail "fixed transport port is $CHOSEN_PORT (expected 5555)"
-  [ "$ADBD_5555" = "1" ] || fail "fixed transport chosen but ss -lntup shows no adbd listener on :5555"
+  [ "$ADBD_5555" = "1" ] || fail "fixed transport chosen but ss -lntup shows no LISTEN socket on :5555"
 else
   [ "$ADBD_5555" = "0" ] || fail "wireless transport chosen but adbd listens on :5555 (ss -lntup)"
 fi

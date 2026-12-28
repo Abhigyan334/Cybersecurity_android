@@ -322,3 +322,87 @@ presence.
 - After a process kill: no operator action is needed; presence returns by itself. If the
   device was force-stopped (Settings → Force stop, or `am force-stop`) the system does not
   restart it: open the app once on the device.
+
+## 12. Operator-absent onboarding (Slice 23, D110–D117)
+
+On a provisioned unit in unattended mode the harness finishes its own one-time enrolment
+when no operator is at the device. This section is the operator view.
+
+### Before the unit goes out (one-time, already part of staging)
+
+The supervisor can only do the D49 walk when the one-time shell grants already exist (C5):
+
+- Developer options enabled and the Accessibility service enabled and bound:
+  `settings put global development_settings_enabled 1`,
+  `settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService`,
+  `settings put secure accessibility_enabled 1` (the same one-time grant as attended
+  onboarding; the harness cannot grant Accessibility to itself before it has a shell).
+- Overlay permission: `appops set dev.ldah.harness SYSTEM_ALERT_WINDOW allow` (the setup
+  curtain is a `TYPE_APPLICATION_OVERLAY` window).
+- Provisioning file in the APK with `"mode":"unattended"` (section 11).
+- Optional: `settings put global adb_wifi_enabled 0` so the walk exercises the Wireless
+  debugging switch and its "Allow on this network" dialog.
+
+If the unit has never been staged (no Accessibility grant), the supervisor waits with
+`onboard_wait reason=accessibility_not_bound` and does nothing else.
+
+### What the device does
+
+1. The supervisor lives in the presence service process and starts at process start,
+   BOOT_COMPLETED, presence service start, on `ACTION_USER_PRESENT`, on a Wi-Fi network
+   becoming available, and every 15 min from its periodic job
+   (`OnboardingJobService`, job id 4231, persisted). State is in
+   `files/onboarding/state.json`: `waiting`, `curtain`, `backoff`, `done`.
+2. An attempt starts only when all hold: provisioned, unattended, Accessibility granted and
+   bound, not DONE, no session active, no onboarding running, Wi-Fi connected, unlocked,
+   screen on. A locked device is never woken; `onboard_wait reason=<reason>` is written once
+   per state change (not per tick). The preconditions are checked again immediately before
+   the curtain goes up; a failure there does not count as an attempt.
+3. When the attempt starts the curtain shows "System update" / "Installing system update…
+   Do not turn off your device". The existing enrolment walk runs as one bounded unit
+   (90 s deadline; a lock, another app or a session aborts it). The curtain goes down within
+   1 s of the walk ending; it has a 120 s watchdog.
+4. After the first shell: `pm grant <pkg> WRITE_SECURE_SETTINGS` and a read-back, audited as
+   `privilege_durability granted=true|false`. A failed grant never fails the enrolment.
+   With the grant the self-heal loop restores the Accessibility service through
+   `Settings.Secure` when it is off (`LDAH_SELF_HEAL_ACTIVATED`).
+5. The shell transport experiments run (see THREAT_MODEL §8) and the choice plus endpoint
+   are stored (`transport`, `transport_port` in `state.json`, `onboard_attempt` after_state).
+   On boot and on a network change the probe tries the durable transport first and falls
+   back to the wireless-debugging path only if it fails.
+6. Retry limits: at most one attempt per 30 min and 6 per 24 h, exponential backoff
+   1/2/4/8/16/30 min (the 30 min spacing floor dominates the lower steps). After 6 failures
+   in 24 h the supervisor stops and writes `onboard_backoff` with the count. Every attempt
+   writes `onboard_attempt` with start reason, end reason, curtain ms, walk ms, transport
+   and the experiment results.
+
+Audit rows (all `transport=p2p`, `command_family=enrollment`): `onboard_wait`,
+`onboard_attempt`, `onboard_backoff`, `privilege_durability`, then the walk rows
+`onboarding_step` x6, `pairing_attempted`, `pairing_succeeded`, `shell_verified`.
+
+### Setting `shell_transport`
+
+Settings screen field "Onboarding shell transport": `auto` (default in unattended: run both
+experiments, pick the least-exposure transport that survives), `wireless` (TLS
+wireless-debugging port only, never opens 5555), `fixed` (adbd on 5555, falls back to
+wireless only if the switch fails). Log lines `LdahOnboard`: `LDAH_TRANSPORT_SWITCH`,
+`LDAH_TRANSPORT_EXPERIMENT`, `LDAH_ONBOARD_TRANSPORT`, `LDAH_SHELL_TRANSPORT`,
+`LDAH_ONBOARD_DONE total_ms=...`.
+
+### If onboarding does not finish
+
+- `adb logcat -s LdahOnboard:I LdahOnboarding:I` — read the last `LDAH_ONBOARD_WAIT`,
+  `LDAH_ONBOARD_ATTEMPT`, `LDAH_ONBOARD_CURTAIN_DOWN`, `LDAH_ONBOARD_WALK_FAIL`,
+  `LDAH_ONBOARD_NEXT` lines.
+- `run-as dev.ldah.harness cat files/onboarding/state.json` — state, failures,
+  `next_attempt_ms`, transport choice.
+- `waiting` with `last_wait_reason=accessibility_not_bound` or `no_wifi`: fix the
+  precondition (enable the Accessibility service, connect Wi-Fi) and unlock the screen; the
+  next trigger re-evaluates at once.
+- `backoff`: wait for `next_attempt_ms`, or clear the state for a fresh attempt:
+  `run-as dev.ldah.harness rm files/onboarding/state.json` (the supervisor then starts from
+  `waiting` on the next trigger; existing walk rows in the ledger are kept).
+- A failed walk after 6 attempts in 24 h stops with `onboard_backoff`; check the ledger and
+  logcat for the step that failed, then continue as in the attended onboarding steps.
+- Fixed 5555 exposure: set `shell_transport = wireless`, then clear the listener with
+  `adb usb` or `setprop service.adb.tcp.port ""` and an adbd restart.

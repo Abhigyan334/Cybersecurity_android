@@ -200,10 +200,20 @@ object OnboardingSupervisor {
 
     private fun evaluateAndMaybeRun(app: Context, reason: String) {
         var startAttempt = false
+        var probeDurable = false
         var triggerReason = reason
         synchronized(lock) {
             if (attemptRunning.get()) return
             val record = store(app).load()
+            // D115/D117: once DONE, every trigger (boot, presence start, periodic job, network
+            // change) re-probes the durable shell endpoint, throttled to one probe per 3 s.
+            if (record.state == SupervisorState.DONE && record.transportDecided) {
+                val elapsed = SystemClock.elapsedRealtime()
+                if (elapsed - lastProbeElapsedMs > 3000L) {
+                    lastProbeElapsedMs = elapsed
+                    probeDurable = true
+                }
+            }
             val env = OnboardingPreconditions.probe(app, false)
             val decision = SupervisorPolicy.decide(System.currentTimeMillis(), env, record, reason)
             when (decision) {
@@ -231,6 +241,8 @@ object OnboardingSupervisor {
             } finally {
                 attemptRunning.set(false)
             }
+        } else if (probeDurable) {
+            runCatching { ShellTransportRuntime.probe(app) }
         }
     }
 

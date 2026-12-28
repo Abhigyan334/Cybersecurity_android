@@ -154,3 +154,67 @@ against a saved earlier copy.
 - Not in scope: a compromised browser, a malicious browser extension, a compromised
   operator workstation, collusion of two approvers, or an attacker with the phone's screen
   lock bypassed.
+
+## 8. Operator-absent onboarding and the shell transport trade-off (Slice 23, D110–D115)
+
+**Surface added.** On a unit in unattended mode the harness finishes its own one-time
+enrolment: the supervisor (`OnboardingSupervisor`, in the presence service process) waits
+for the D111 preconditions, raises the setup curtain ("System update") while the existing
+enrolment walk runs, lowers it when the walk ends, grants `WRITE_SECURE_SETTINGS` to its own
+package (D114), picks a durable shell transport (D115) and persists the state in
+`files/onboarding/state.json`. No new inbound listener is opened by the harness; the only
+new listening socket is `adbd` when the fixed transport is chosen (below).
+
+**Curtain.** The overlay is visible maintenance UI: title "System update", body
+"Installing system update… Do not turn off your device", indeterminate progress bar. It
+carries no harness name, package name, seat, arm code or credential. It is not focusable
+(so the Accessibility service keeps reading Settings underneath), consumes touches, is
+raised only while the walk runs, is lowered within 1 s of the walk ending and has a 120 s
+watchdog. It does not hide the walk from the system: the walk uses Developer options,
+Wireless debugging, the pairing dialog and a loopback ADB pairing — all visible to a person
+at the device and to adb logcat.
+
+**Transport trade-off (D115).**
+
+| | A: wireless-debugging TLS | B: fixed port 5555 |
+| --- | --- | --- |
+| Endpoint | `127.0.0.1:<ephemeral wireless-debugging port>` (or the wlan0 address if loopback is refused) | `127.0.0.1:5555`, adbd binds all interfaces |
+| Authentication | paired ADB key (the harness identity key / paired client) over TLS | **none** — any client that reaches the port gets the UID-2000 shell |
+| Exposure | loopback only while Wireless debugging is on; Android tears the port down when Wi-Fi changes or the device restarts | plaintext TCP on every interface: any app on the device and any host on the same network that can reach the device can obtain the shell |
+| Survival | breaks on `svc wifi disable` and on reboot | survives Wi-Fi changes; survives reboot because adbd reads `persist.adb.tcp.port` at boot |
+
+**Decision rule (`shell_transport = auto`, the unattended default).** The supervisor runs
+both experiments inside the first attempt, after the fixed port is verified (it is also the
+restore channel for Wi-Fi). It disables Wi-Fi, checks whether an existing wireless TLS
+connection and a fresh wireless connect still work, checks the fixed port, restores Wi-Fi
+through the fixed port, and chooses **wireless (TLS) only when both wireless checks
+survived** — the least-exposure transport that survives. Otherwise it chooses fixed 5555 and
+records that in the ledger and state. When wireless wins it reverts the fixed port.
+`shell_transport = wireless` skips the experiments and never opens 5555. `shell_transport =
+fixed` opens 5555 and falls back to wireless only when the switch fails. On boot and on a
+network change the probe tries the chosen durable transport first and falls back to the
+wireless-debugging discovery path only if it fails (`LDAH_SHELL_TRANSPORT ... durable=...
+fallback=...`).
+
+**Residual risk with fixed 5555.** With the fixed transport chosen, the harness has
+deliberately left an unauthenticated shell reachable on all interfaces of the fixture. This
+is the same UID-2000 shell the enrolment already requires; it cannot be root and the boot
+image's ADB authentication does not apply to a plain TCP listener. Mitigations: the choice
+is recorded (`onboard_attempt.after_state.transport`, `state.json`), an operator can pin
+`shell_transport = wireless` to refuse the fixed fallback, CI asserts `ss -lntup` evidence
+(0 harness listeners; adbd on :5555 for fixed) and that the shell still answers after
+`svc wifi disable`, and the fixed port is reverted when the wireless TLS path survives.
+Clearing the listener is `setprop service.adb.tcp.port ""` and restarting `adbd`, or a
+reboot after clearing `persist.adb.tcp.port`; `adb usb` also drops the TCP listener.
+
+**Privilege durability (D114).** `WRITE_SECURE_SETTINGS` is granted to the harness package
+only, over the shell obtained in the same attempt, read back in-app and audited
+(`privilege_durability granted=true|false`). It lets the harness restore its own
+Accessibility service through `Settings.Secure` after a reboot or when it was switched off
+(`LDAH_SELF_HEAL_ACTIVATED`). A failed grant does not fail the enrolment; the self-heal loop
+then logs `LDAH_SELF_HEAL_NO_PERMISSION` and stops trying.
+
+**Response.** Inspect `files/onboarding/state.json` and the `onboard_wait` / `onboard_attempt`
+/ `privilege_durability` ledger rows on the device; a unit that should not expose 5555 gets
+`shell_transport = wireless` on the Settings screen and an `adb usb` (or the revert commands
+above) from the operator workstation.
