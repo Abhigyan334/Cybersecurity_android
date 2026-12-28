@@ -640,7 +640,9 @@ ICE_IN_APK=0
 BAD_ICE_APK="$(unzip -p "$APK" 2>/dev/null | strings | grep -oE "(stuns?|turns?):[a-z0-9.-]+(:[0-9]+)?([?#][a-z0-9=&._-]*)?" | sort -u | grep -vE "^${ALLOWED_ICE}([?#].*)?$" || true)"
 [ -z "$BAD_ICE_APK" ] || ICE_IN_APK=1
 DEFAULT_STUN_IN_APK=0
-if unzip -p "$APK" 2>/dev/null | strings | grep -q "${ALLOWED_ICE}"; then DEFAULT_STUN_IN_APK=1; fi
+# grep -c (not grep -q): under pipefail an early grep exit sends SIGPIPE to unzip/strings.
+STUN_HITS="$(unzip -p "$APK" 2>/dev/null | strings | grep -c "${ALLOWED_ICE}" || true)"
+if [ "${STUN_HITS:-0}" -ge 1 ]; then DEFAULT_STUN_IN_APK=1; fi
 APK_BYTES="$(stat -c %s "$APK" 2>/dev/null || echo 0)"
 echo "provider_in_repo=$PROVIDER_IN_REPO ice_url_in_apk=$ICE_IN_APK default_stun_in_apk=$DEFAULT_STUN_IN_APK bad_ice_urls=$(echo "$BAD_ICE_URLS" | tr '\n' ',' | sed 's/,$//') apk_bytes=$APK_BYTES"
 [ "$PROVIDER_IN_REPO" = "0" ] || fail "ICE URL in repo sources other than the default public STUN: $(echo "$BAD_ICE_URLS" | tr '\n' ' ')"
