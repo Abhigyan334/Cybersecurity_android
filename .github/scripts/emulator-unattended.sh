@@ -246,10 +246,18 @@ timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es 
 timeout 30 $ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService || fail "enable accessibility service"
 timeout 30 $ADB shell settings put secure accessibility_enabled 1 || fail "accessibility_enabled 1"
 LOCKED_WAIT=0
-for _ in $(seq 1 120); do
-  if timeout 20 $ADB logcat -d -s LdahOnboard:I 2>/dev/null | grep -qE "LDAH_ONBOARD_WAIT reason=(device_locked|screen_off)"; then
+for _i in $(seq 1 120); do
+  LOCKED_HITS="$(timeout 20 $ADB logcat -d -s LdahOnboard:I 2>/dev/null | grep -cE "LDAH_ONBOARD_WAIT reason=(device_locked|screen_off)" || true)"
+  if [ "${LOCKED_HITS:-0}" -ge 1 ]; then
     LOCKED_WAIT=1
     break
+  fi
+  # The screen-off am start can be dropped on a slow emulator; retry the start and the
+  # Accessibility binding every ~6 s (the service start is what starts the app process).
+  if [ $((_i % 12)) = 0 ]; then
+    timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es section p2p >/dev/null 2>&1 || true
+    timeout 30 $ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService >/dev/null 2>&1 || true
+    timeout 30 $ADB shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
   fi
   sleep 0.5
 done
@@ -259,10 +267,14 @@ echo "onboard_wait device_locked/screen_off seen: $LOCKED_WAIT"
 say "unattended: onboarding negative (D111/D117) - Wi-Fi off while still locked: onboard_wait reason=no_wifi, no attempt, no curtain"
 timeout 30 $ADB shell svc wifi disable || fail "svc wifi disable (negative)"
 NO_WIFI_WAIT=0
-for _ in $(seq 1 120); do
-  if timeout 20 $ADB logcat -d -s LdahOnboard:I 2>/dev/null | grep -q "LDAH_ONBOARD_WAIT reason=no_wifi"; then
+for _i in $(seq 1 120); do
+  NOWIFI_HITS="$(timeout 20 $ADB logcat -d -s LdahOnboard:I 2>/dev/null | grep -c "LDAH_ONBOARD_WAIT reason=no_wifi" || true)"
+  if [ "${NOWIFI_HITS:-0}" -ge 1 ]; then
     NO_WIFI_WAIT=1
     break
+  fi
+  if [ $((_i % 12)) = 0 ]; then
+    timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es section p2p >/dev/null 2>&1 || true
   fi
   sleep 0.5
 done
