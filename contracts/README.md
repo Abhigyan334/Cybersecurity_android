@@ -1758,7 +1758,19 @@ attempt timestamp back, writes no `onboard_attempt`, and goes back to WAITING/BA
   artifacts: `unattended-first-run-logcat.txt`, `unattended-handoff.txt` (+ `.install`),
   `unattended-boot-shell.txt`, `unattended-boot-ss.txt`.
 - Tags: `v1.3-contracts` (contracts). Audit schema draft 19.
-- Result: CI pending — filled in after the green run.
+- Result: CI run 52237039830 on `8ca0a71` is green (build, p2p-control, unattended-control,
+  v1-gate; relay regression run 52237039858 green). Unattended evidence: D125 card shown →
+  button → Accessibility bound → card gone (`first_run_card_gone_after_bind=1`); D119
+  `already_listening_5555=true service_adb_tcp_port=empty -> 5555`, `request=tcpip:5555
+  reply=restarting in TCP mode port: 5555`, proof `spare_port=5557 spare_verified=true
+  back_on_fixed=true`; D121/D122 exported `dev.ldah.harness.apk` 36 764 453 B sha256
+  `980ddffd...d1b37e3` equals installed `base.apk` and built APK, `apksigner verify` OK,
+  `adb install -r` OK; D123 `handoff_prompted` x1; D120 reboot with durable 5557: Wi-Fi
+  off → `shell_unavailable reason=reboot_no_wifi`, Wi-Fi on → `LDAH_BOOT_SHELL mode=wifi
+  ok=true port=5555 restore_ms=40316`, boot-complete to restore 22 658 ms, 0 new attempts,
+  state back to 5555; ledger 45 → 47 rows, chain OK, `verify_ledger
+  --expect-unattended --expect-onboard` passes before and after reboot; `RESULT: 0 arm
+  codes across artifacts`; APK delta +246 B. Full numbers in KNOWN_LIMITS §14.
 
 | Decision | Status | Evidence |
 | --- | --- | --- |

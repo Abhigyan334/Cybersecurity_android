@@ -590,7 +590,54 @@ Android are not covered by this gate.
   accessibility", gone once the service binds (provisioned installs only; absent
   provisioning keeps attended behaviour).
 
-**CI results (Slice 24)**: pending — filled in after the green run.
+**CI results (Slice 24)** — run 52237039830 on code commit `8ca0a71` (build, p2p-control,
+unattended-control, v1-gate all success; relay regression run 52237039858 success).
+
+- D125 first-run card: card shown with "Turn on Accessibility for LDAH" and "Waiting for
+  accessibility"; button opened the system Accessibility settings page; after Accessibility
+  bound `LDAH_FIRST_RUN_BOUND` and the card was gone (`first_run_card_gone_after_bind=1`),
+  Settings screen shown.
+- D118: `LDAH_ADB_ENABLED adb_enabled=true source=grant` after the grant; `adb_enabled`
+  boot row in the ledger (`source=boot`).
+- D119: `LDAH_TRANSPORT_BEFORE already_listening_5555=true service_adb_tcp_port=empty`;
+  `LDAH_TRANSPORT_SWITCH request=tcpip:5555 reply=restarting in TCP mode port: 5555`;
+  `LDAH_TRANSPORT_AFTER request_ok=true ... service_adb_tcp_port=5555`; proof
+  `spare_port=5557 spare_verified=true back_on_fixed=true
+  service_adb_tcp_port_spare=5557 service_adb_tcp_port_final=5555`. `getprop
+  service.adb.tcp.port` after DONE: `5555`.
+- Onboarding: walk 10 323 ms, curtain 10 339 ms, trigger to DONE 24 965 ms, trigger to
+  attempt start 5 029 ms, transport fixed 5555, grant granted=true.
+- D121/D122: `LDAH_HANDOFF_OFFERED file=dev.ldah.harness.apk bytes=36764453
+  sha256=980ddffd834e3376f0a004fcdaf89a66fd975fc61033875eb02f0a1d8d1b37e3`; chooser
+  returned cancelled on the emulator and `LDAH_HANDOFF_SHARED file=dev.ldah.harness.apk
+  result=cancelled`; exported sha256 equals installed `base.apk` and built APK; `apksigner
+  verify` OK (v2, 1 signer); `adb install -r` OK (`install_r=OK`).
+- D123: `handoff_prompted` x1 (count=1, window_days=7, max_shows=3) after the first session;
+  no prompt on the second session.
+- D120 reboot: state before reboot set to durable endpoint 5557 (emulated real-device
+  condition); after reboot `getprop service.adb.tcp.port` empty and the emulator-default
+  listener on 5555 present (`emulator_default_listener_5555=1`, reported separately).
+  Wi-Fi off: `LDAH_SHELL_UNAVAILABLE reason=reboot_no_wifi` (durable ok=false, 1 line),
+  ledger `shell_unavailable` `reboot_no_wifi`. Wi-Fi on: `LDAH_BOOT_SHELL mode=wifi
+  ok=true port=5555 trigger=presence_service_start restore_ms=40316`, boot-complete to
+  restore 22 658 ms, state back to `transport_port:5555`, 0 new attempts, 1 presence
+  start.
+- Ledger: 45 rows before reboot, 47 after (adds `adb_enabled` boot and `shell_unavailable`);
+  chain OK; `verify_ledger --expect-unattended --expect-onboard` passes before and after
+  reboot; `RESULT: 0 arm codes across artifacts`; APK delta +246 B (unattended 36 764 453 B,
+  attended 36 764 207 B); no listening socket owned by the harness.
+- Iterations before green: `21830c6` first push (dependency verification failed:
+  `annotation-1.2.0.module` candidate not pinned); `cfe1e48` module+pom pinned
+  (`annotation-1.2.0.jar` then failed); `9c16067` jar pinned (compile failed:
+  `HandoffShare` called unresolved `inviteText`); `87ddb91` fixed to
+  `HandoffExporter.inviteText` (unit test failed: JUnit double `assertEquals` always
+  fails; `10d676b` compares the spare port as int); `163eb98` CI re-adds `adb reverse` for
+  the signalling stub after `tcpip` restarts drop it (roster saw no device before);
+  `8ca0a71` hand-off prompt only on provisioned installs (attended prompt interfered),
+  hand-off card moved before the armed window (the attended Settings scroll-to-bottom
+  layout was unchanged), CI waits on the `LDAH_HANDOFF_OFFERED` log instead of the
+  transient `RESULT=offered` text (the chooser returned cancelled at once on the emulator);
+  green.
 
 **Limits / not exercised.**
 - The boot restore path needs mDNS discovery of the wireless-debugging TLS port
