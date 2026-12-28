@@ -285,7 +285,15 @@ timeout 30 $ADB shell svc wifi enable || fail "svc wifi enable"
 if wait_wifi_up 60; then echo "wifi up after enable: 1"; else echo "wifi up after enable: 0"; fi
 WALK_START_MS=-1; CURTAIN_SEEN=0; ONBOARD_DONE=0; DONE_MS=-1; WALK_MS=""; CURTAIN_MS=""; PRIV_LINE=""; TRANSPORT_LINE=""
 ONBOARD_DEADLINE=$(( $(date +%s) + 360 ))
+ONBOARD_TICK=0
 while [ "$(date +%s)" -lt "$ONBOARD_DEADLINE" ]; do
+  # Dismiss a slow-emulator "Pixel Launcher isn't responding" dialog before the onboarding
+  # walk reads the screen (the helper only dumps the UI when an ANR dialog is present).
+  ONBOARD_TICK=$((ONBOARD_TICK + 1))
+  if [ $((ONBOARD_TICK % 8)) = 0 ]; then
+    ANR_OUT="$(timeout 20 python3 .github/scripts/anr_dismiss.py "$PRIMARY" 2>/dev/null || true)"
+    [ "$ANR_OUT" = "dismissed" ] && echo "dismissed a system ANR dialog during onboarding"
+  fi
   ONBOARD_LC="$(timeout 20 $ADB logcat -d -s LdahOnboard:I LdahOnboarding:I 2>/dev/null || true)"
   if [ "$WALK_START_MS" -lt 0 ] && echo "$ONBOARD_LC" | grep -q "LDAH_ONBOARD_ATTEMPT start reason="; then
     WALK_START_MS=$(( $(date +%s%3N) - T_TRIGGER ))
