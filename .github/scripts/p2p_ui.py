@@ -253,7 +253,7 @@ def dismiss_anrs(max_rounds=4):
 def set_field(desc, value):
     hide_ime()
     last = None
-    for attempt in range(6):
+    for attempt in range(10):
         dismiss_anrs()
         n = locate(desc)
         x, y = center(n)

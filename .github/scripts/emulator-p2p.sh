@@ -159,7 +159,7 @@ say "p2p: save the operator-editable signalling URL (validated ws://127.0.0.1 on
 # The CI emulator can show system ANR dialogs right after boot that steal focus from the
 # field; retry the whole set+save sequence instead of failing on the first try.
 URL_SAVED=0
-for _attempt in 1 2 3; do
+for _attempt in 1 2 3 4 5 6; do
   $UI dismiss || true
   if $UI set p2p_signalling_url_input "$SIGNAL_URL"; then
     $UI tap p2p_signalling_url_save || true
