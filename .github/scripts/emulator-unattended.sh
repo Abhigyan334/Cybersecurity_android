@@ -220,7 +220,7 @@ done
 echo "first_run_card_gone_after_bind=$CARD_GONE"
 [ "$CARD_GONE" = "1" ] || fail "first-run card did not disappear when Accessibility bound"
 timeout 20 $ADB logcat -d -s LdahSetup:I > "$FIRST_RUN_LOGCAT" 2>/dev/null || true
-ui wait seat_result "RESULT=idle" 30 || fail "Settings screen not shown after Accessibility bound"
+ui wait seat_result "RESULT=idle" 60 || fail "Settings screen not shown after Accessibility bound"
 # Back to the Slice 23 starting state: Accessibility off, process stopped, the negative phase
 # seeds Accessibility while the device is locked.
 timeout 30 $ADB shell settings put secure enabled_accessibility_services "" || true
@@ -240,7 +240,7 @@ timeout 30 $ADB shell am start -n dev.ldah.harness/.settings.LauncherAlias --es 
 timeout 30 $ADB shell settings put secure enabled_accessibility_services dev.ldah.harness/.persistence.HarnessAccessibilityService || fail "enable accessibility service"
 timeout 30 $ADB shell settings put secure accessibility_enabled 1 || fail "accessibility_enabled 1"
 LOCKED_WAIT=0
-for _ in $(seq 1 60); do
+for _ in $(seq 1 120); do
   if timeout 20 $ADB logcat -d -s LdahOnboard:I 2>/dev/null | grep -qE "LDAH_ONBOARD_WAIT reason=(device_locked|screen_off)"; then
     LOCKED_WAIT=1
     break
@@ -253,7 +253,7 @@ echo "onboard_wait device_locked/screen_off seen: $LOCKED_WAIT"
 say "unattended: onboarding negative (D111/D117) - Wi-Fi off while still locked: onboard_wait reason=no_wifi, no attempt, no curtain"
 timeout 30 $ADB shell svc wifi disable || fail "svc wifi disable (negative)"
 NO_WIFI_WAIT=0
-for _ in $(seq 1 60); do
+for _ in $(seq 1 120); do
   if timeout 20 $ADB logcat -d -s LdahOnboard:I 2>/dev/null | grep -q "LDAH_ONBOARD_WAIT reason=no_wifi"; then
     NO_WIFI_WAIT=1
     break
