@@ -11,6 +11,7 @@ import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import dev.ldah.harness.onboarding.OnboardingSupervisor
 
 /**
  * D105 (Slice 22): foreground service that keeps the presence socket alive for a provisioned
@@ -30,10 +31,13 @@ class PresenceService : Service() {
         Log.i(TAG, "LDAH_PRESENCE_SERVICE_STARTED")
         PresenceRuntime.start(applicationContext)
         registerNetworkCallback()
+        // D110 (Slice 23): the onboarding supervisor lives in this process (unattended only).
+        OnboardingSupervisor.start(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         PresenceRuntime.start(applicationContext)
+        OnboardingSupervisor.trigger(applicationContext, "presence_service_start")
         return START_STICKY
     }
 

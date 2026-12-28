@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.ldah.internal/audit.schema.json",
   "title": "LDAH Audit Row",
-  "description": "Append-only, hash-chained audit row. Draft 7 (Slice 10, baseline v0.7-contracts). Covers §0, §7, §11, D2, D8, D9, D11, D13, D14, D16, D18, D20, D21, D22, D23, D24, D28, D29, D30, D31, C1-C7, D50, D52, D54, D55, D58, D59. Draft 5 adds event types onboarding_step (with step and step_name) and audit_chain_broken. Draft 6 adds command_rejected (unsigned, wrongly signed, malformed, expired, unknown or scope-denied relay command) and the Slice 8 tunnel options object for options_hash. Draft 7 adds command_received and command_finished (D59 command path: command_finished requires duration_ms; denial writes command_rejected) and the scrcpy-server options object for options_hash (D58: args observed on the device and scrcpy_server_version). Draft 8 (D60/D61) requires session_id on session_started and session_ended (controller-initiated stream sessions; remote-initiated indicator rule) and records scrcpy_server_started/scrcpy_server_stopped rows emitted by the controller side (relay ADB poll). Draft 9 (D62/D63) adds no new event types or required fields: session_ended with reason device_disconnected (D62), and command_received/command_finished rows for the D63 commands state.get (state_inventory), app.list, app.action and perm.action (app_management) with after_state.implementation shell and options_hash of the argument object. Draft 10 (D66) adds approval flow rules: approval_requested rows (actor_type operator, command_family approval, approval_refs carries the approval request id), approval_granted/approval_denied rows (actor_type approver, command_family approval, approval_refs carries the approval request id), and destructive command rows (command_received/command_finished for app.uninstall) whose destructive_action requires two distinct approval_refs; a command_rejected row for a destructive action without two approval_refs (error_code approval_required) leaves destructive_action null and records the approval_refs the envelope actually carried. Draft 11 (D67/D68) adds no event types or required fields: hold_campaign / resume_campaign rows (command_family campaign, actor_type operator with operator_id, no approval_refs, D68 A), campaign_ended rows (command_family campaign, reason release or campaign_ends_at, after_state records enrollment_removed and the release effects for a release, D68 A/B), release_requested rows (command_family enrollment, two distinct approval_refs, after_state challenge_id/expires_at, written from the signed release.challenge, D68 B) and release_code_entered rows (command_family enrollment, action release.code, status success or failed with error_code wrong_code/code_expired and after_state.accepted/attempts/challenge_id; the typed digits are never stored or hashed, D68 B). Commands after release are denied with error_code campaign_released; during hold sessions and tunnel opens are denied with campaign_held; after campaign.ends_at every family except enrollment is denied with campaign_ended. Draft 12 (D69/D70) adds no new harness event types or required fields: app.install command_received/command_finished rows (action app.install, command_family app_management, implementation shell, after_state package/sha256/version/apk_id; the self-update recovery row carries after_state.recovered true; failed or rejected installs carry error_code install_sha_mismatch, install_package_mismatch, install_invalid_apk, install_download_failed, install_failed, install_stage_failed or install_shell_unavailable; install is not on the D8 destructive list, so destructive_action and approval_refs are not required). Queue and APK lifecycle rows (apk_uploaded, command_queued, command_delivered, command_expired) are relay-log rows, not harness ledger rows. Draft 13 (D71, Slice 16) adds the persistence-layer row rules on the persistence family: command_received/command_finished for persistence.privileges (after_state device_admin, write_secure_settings), persistence.keepalive, persistence.guard (guard_budget_ms, guard_max_blocks) and persistence.disarm (D8 destructive_action disarm_persistence with two approval_refs); keepalive_activated (after_state.reason); self_heal_activated; launcher_visibility_changed for app.display_mode (after_state.mode visible|hidden, enabled); uninstall-dialog guard rows block_budget_armed (block_expires_at and device_id), uninstall_prompt_blocked, block_budget_expired, block_budget_exhausted and device_admin_back_intercepted; and disarm_persistence (destructive_action disarm_persistence, two approval_refs, after_state enrollment_kept true). No new event types. Tag v0.13-contracts. Draft 16 (Slice 19, D91-D93): adds video_stream_started and video_stream_stopped (transport p2p, command_family screen; after_state carries capture_source, codec, width, height, and on stop frames_sent, bytes_sent, duration_ms, stop_reason). Draft 17 (D104-D109, Slice 22) adds session_armed and session_active (unattended mode: transport p2p, command_family session, initiator/indicator_location controller, after_state.mode unattended; session_armed records the console-supplied window length 1..30 minutes and the indicator policy; no arm code exists).",
+  "description": "Append-only, hash-chained audit row. Draft 7 (Slice 10, baseline v0.7-contracts). Covers §0, §7, §11, D2, D8, D9, D11, D13, D14, D16, D18, D20, D21, D22, D23, D24, D28, D29, D30, D31, C1-C7, D50, D52, D54, D55, D58, D59. Draft 5 adds event types onboarding_step (with step and step_name) and audit_chain_broken. Draft 6 adds command_rejected (unsigned, wrongly signed, malformed, expired, unknown or scope-denied relay command) and the Slice 8 tunnel options object for options_hash. Draft 7 adds command_received and command_finished (D59 command path: command_finished requires duration_ms; denial writes command_rejected) and the scrcpy-server options object for options_hash (D58: args observed on the device and scrcpy_server_version). Draft 8 (D60/D61) requires session_id on session_started and session_ended (controller-initiated stream sessions; remote-initiated indicator rule) and records scrcpy_server_started/scrcpy_server_stopped rows emitted by the controller side (relay ADB poll). Draft 9 (D62/D63) adds no new event types or required fields: session_ended with reason device_disconnected (D62), and command_received/command_finished rows for the D63 commands state.get (state_inventory), app.list, app.action and perm.action (app_management) with after_state.implementation shell and options_hash of the argument object. Draft 10 (D66) adds approval flow rules: approval_requested rows (actor_type operator, command_family approval, approval_refs carries the approval request id), approval_granted/approval_denied rows (actor_type approver, command_family approval, approval_refs carries the approval request id), and destructive command rows (command_received/command_finished for app.uninstall) whose destructive_action requires two distinct approval_refs; a command_rejected row for a destructive action without two approval_refs (error_code approval_required) leaves destructive_action null and records the approval_refs the envelope actually carried. Draft 11 (D67/D68) adds no event types or required fields: hold_campaign / resume_campaign rows (command_family campaign, actor_type operator with operator_id, no approval_refs, D68 A), campaign_ended rows (command_family campaign, reason release or campaign_ends_at, after_state records enrollment_removed and the release effects for a release, D68 A/B), release_requested rows (command_family enrollment, two distinct approval_refs, after_state challenge_id/expires_at, written from the signed release.challenge, D68 B) and release_code_entered rows (command_family enrollment, action release.code, status success or failed with error_code wrong_code/code_expired and after_state.accepted/attempts/challenge_id; the typed digits are never stored or hashed, D68 B). Commands after release are denied with error_code campaign_released; during hold sessions and tunnel opens are denied with campaign_held; after campaign.ends_at every family except enrollment is denied with campaign_ended. Draft 12 (D69/D70) adds no new harness event types or required fields: app.install command_received/command_finished rows (action app.install, command_family app_management, implementation shell, after_state package/sha256/version/apk_id; the self-update recovery row carries after_state.recovered true; failed or rejected installs carry error_code install_sha_mismatch, install_package_mismatch, install_invalid_apk, install_download_failed, install_failed, install_stage_failed or install_shell_unavailable; install is not on the D8 destructive list, so destructive_action and approval_refs are not required). Queue and APK lifecycle rows (apk_uploaded, command_queued, command_delivered, command_expired) are relay-log rows, not harness ledger rows. Draft 13 (D71, Slice 16) adds the persistence-layer row rules on the persistence family: command_received/command_finished for persistence.privileges (after_state device_admin, write_secure_settings), persistence.keepalive, persistence.guard (guard_budget_ms, guard_max_blocks) and persistence.disarm (D8 destructive_action disarm_persistence with two approval_refs); keepalive_activated (after_state.reason); self_heal_activated; launcher_visibility_changed for app.display_mode (after_state.mode visible|hidden, enabled); uninstall-dialog guard rows block_budget_armed (block_expires_at and device_id), uninstall_prompt_blocked, block_budget_expired, block_budget_exhausted and device_admin_back_intercepted; and disarm_persistence (destructive_action disarm_persistence, two approval_refs, after_state enrollment_kept true). No new event types. Tag v0.13-contracts. Draft 16 (Slice 19, D91-D93): adds video_stream_started and video_stream_stopped (transport p2p, command_family screen; after_state carries capture_source, codec, width, height, and on stop frames_sent, bytes_sent, duration_ms, stop_reason). Draft 17 (D104-D109, Slice 22) adds session_armed and session_active (unattended mode: transport p2p, command_family session, initiator/indicator_location controller, after_state.mode unattended; session_armed records the console-supplied window length 1..30 minutes and the indicator policy; no arm code exists). Draft 18 (D110-D117, Slice 23) adds the onboarding supervisor rows: `onboard_wait` (reason, written once per state change), `onboard_attempt` (after_state start_reason, end_reason, curtain_ms, walk_ms, transport wireless|fixed|none, plus the D115 experiment fields), `onboard_backoff` (after_state failures, 24 h cap) and `privilege_durability` (after_state granted); all four require transport p2p and command_family enrollment.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -153,7 +153,11 @@
         "video_stream_started",
         "video_stream_stopped",
         "session_armed",
-        "session_active"
+        "session_active",
+        "onboard_wait",
+        "onboard_attempt",
+        "onboard_backoff",
+        "privilege_durability"
       ]
     },
     "action": {
@@ -1236,6 +1240,177 @@
             "properties": {
               "mode": {
                 "const": "unattended"
+              }
+            }
+          }
+        },
+        "required": [
+          "after_state"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "enum": [
+              "onboard_wait",
+              "onboard_attempt",
+              "onboard_backoff",
+              "privilege_durability"
+            ]
+          }
+        },
+        "required": [
+          "event_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "transport": {
+            "const": "p2p"
+          },
+          "command_family": {
+            "const": "enrollment"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "onboard_wait"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "onboard_attempt"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "after_state": {
+            "type": "object",
+            "required": [
+              "start_reason",
+              "end_reason",
+              "curtain_ms",
+              "walk_ms",
+              "transport"
+            ],
+            "properties": {
+              "start_reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "end_reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "curtain_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "walk_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "transport": {
+                "type": "string",
+                "enum": [
+                  "wireless",
+                  "fixed",
+                  "none"
+                ]
+              }
+            }
+          }
+        },
+        "required": [
+          "reason",
+          "after_state"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "onboard_backoff"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "after_state": {
+            "type": "object",
+            "required": [
+              "failures"
+            ],
+            "properties": {
+              "failures": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "required": [
+          "after_state"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "privilege_durability"
+          }
+        },
+        "required": [
+          "event_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "after_state": {
+            "type": "object",
+            "required": [
+              "granted"
+            ],
+            "properties": {
+              "granted": {
+                "type": "boolean"
               }
             }
           }

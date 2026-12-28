@@ -24,12 +24,14 @@ import dev.ldah.harness.campaign.ReleaseVerdict
 import dev.ldah.harness.p2p.P2pArmResult
 import dev.ldah.harness.p2p.P2pRuntime
 import dev.ldah.harness.p2p.PresenceRuntime
+import dev.ldah.harness.p2p.PresenceService
 import dev.ldah.harness.provisioning.ProvisioningLoad
 import dev.ldah.harness.provisioning.ProvisioningMode
 import dev.ldah.harness.provisioning.ProvisioningStore
 import dev.ldah.harness.relay.RelayAudit
 import dev.ldah.harness.seats.SeatEnrollment
 import dev.ldah.harness.seats.SeatStore
+import dev.ldah.harness.transport.ShellTransportSetting
 
 /**
  * Harness Settings screen (D22: reachable in every state). Shows the current enrollment and
@@ -53,6 +55,10 @@ class SettingsActivity : Activity() {
     private lateinit var urlInput: EditText
     private lateinit var urlSave: Button
     private lateinit var urlResult: TextView
+
+    private lateinit var transportInput: EditText
+    private lateinit var transportSave: Button
+    private lateinit var transportResult: TextView
 
     private lateinit var armSecondsInput: EditText
     private lateinit var armSeatInput: EditText
@@ -92,6 +98,14 @@ class SettingsActivity : Activity() {
 
         val guard = HarnessGuardrails.init(applicationContext)
         val controller = ReleaseRuntime.ensure(applicationContext)
+        // D105/D111 (Slice 23): opening the harness screen on a provisioned unattended unit also
+        // starts the presence service and the onboarding supervisor (foreground FGS start).
+        runCatching {
+            val prov = ProvisioningStore.load(applicationContext)
+            if (prov is ProvisioningLoad.Valid && prov.provisioning.mode == ProvisioningMode.UNATTENDED) {
+                PresenceService.start(applicationContext)
+            }
+        }
         val density = resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).toInt()
 
@@ -155,6 +169,15 @@ class SettingsActivity : Activity() {
             contentDescription = "p2p_signalling_url_result"
             textSize = 13f
         }
+        // ---- D115 (Slice 23): shell transport for operator-absent onboarding ----
+        val transportLabel = label("Onboarding shell transport (unattended: auto | wireless | fixed)", 13f)
+        transportInput = field("shell_transport_input", "auto | wireless | fixed")
+        transportSave = button("shell_transport_save", "Save shell transport") { onSaveTransport() }
+        transportResult = TextView(this).apply {
+            text = "RESULT=idle"
+            contentDescription = "shell_transport_result"
+            textSize = 13f
+        }
 
         // ---- D83/D84: armed window ----
         val armLabel = label("P2P armed window (ends with the session; max 5 minutes)", 13f)
@@ -216,6 +239,10 @@ class SettingsActivity : Activity() {
         layout.addView(urlInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         layout.addView(urlSave)
         layout.addView(urlResult)
+        layout.addView(transportLabel)
+        layout.addView(transportInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        layout.addView(transportSave)
+        layout.addView(transportResult)
         layout.addView(armLabel)
         layout.addView(armSecondsInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         layout.addView(armSeatInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -265,6 +292,9 @@ class SettingsActivity : Activity() {
                 urlInput.setText(HarnessSettingsStore.load(applicationContext).signallingUrl.orEmpty())
             }
         }
+        val transportSetting = HarnessSettingsStore.load(applicationContext).shellTransport
+        transportInput.setText(transportSetting.wire)
+        transportResult.text = "RESULT=shell_transport ${transportSetting.wire}"
         refreshSeats()
         if (intent?.getStringExtra("section") == "p2p") {
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
@@ -331,10 +361,11 @@ class SettingsActivity : Activity() {
     )
 
     private fun onSaveUrl() {
+        val currentTransport = HarnessSettingsStore.load(applicationContext).shellTransport
         val raw = urlInput.text.toString()
         when (val check = SignallingUrl.validate(raw)) {
             is SignallingUrlCheck.Empty -> {
-                HarnessSettingsStore(HarnessSettingsStore.file(applicationContext)).save(HarnessSettings(null))
+                HarnessSettingsStore(HarnessSettingsStore.file(applicationContext)).save(HarnessSettings(null, currentTransport))
                 urlInput.setText("")
                 urlResult.text = "RESULT=cleared"
             }
@@ -343,12 +374,28 @@ class SettingsActivity : Activity() {
                 Log.i(TAG, "LDAH_P2P_URL_REJECTED reason=${check.code}")
             }
             is SignallingUrlCheck.Valid -> {
-                HarnessSettingsStore(HarnessSettingsStore.file(applicationContext)).save(HarnessSettings(check.url))
+                HarnessSettingsStore(HarnessSettingsStore.file(applicationContext)).save(HarnessSettings(check.url, currentTransport))
                 urlInput.setText(check.url)
                 urlResult.text = "RESULT=saved"
                 Log.i(TAG, "LDAH_P2P_URL_SAVED scheme=${check.url.substringBefore("://")}")
             }
         }
+    }
+
+    /** D115 (Slice 23): stores `shell_transport = auto | wireless | fixed` (default auto). */
+    private fun onSaveTransport() {
+        val raw = transportInput.text.toString().trim().lowercase()
+        val setting = ShellTransportSetting.fromWire(raw)
+        if (setting == null) {
+            transportResult.text = "RESULT=refused:shell_transport"
+            Log.i(TAG, "LDAH_SHELL_TRANSPORT_SETTING_REJECTED")
+            return
+        }
+        val currentUrl = HarnessSettingsStore.load(applicationContext).signallingUrl
+        HarnessSettingsStore(HarnessSettingsStore.file(applicationContext)).save(HarnessSettings(currentUrl, setting))
+        transportInput.setText(setting.wire)
+        transportResult.text = "RESULT=shell_transport ${setting.wire}"
+        Log.i(TAG, "LDAH_SHELL_TRANSPORT_SETTING value=${setting.wire}")
     }
 
     private fun onArm() {

@@ -202,6 +202,15 @@ class ManifestAssertionsTest {
     }
 
     @Test
+    fun onboardingJobServiceIsBound() {
+        val job = services.single {
+            attrOf(it, "name") == "dev.ldah.harness.onboarding.OnboardingJobService"
+        }
+        assertEquals("false", attrOf(job, "exported"))
+        assertEquals("android.permission.BIND_JOB_SERVICE", attrOf(job, "permission"))
+    }
+
+    @Test
     fun allowBackupIsFalse() {
         assertEquals("false", attrOf(application, "allowBackup"))
     }

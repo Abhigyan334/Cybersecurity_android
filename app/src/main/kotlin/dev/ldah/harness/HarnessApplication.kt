@@ -2,6 +2,7 @@ package dev.ldah.harness
 
 import android.app.Application
 import dev.ldah.harness.commands.PendingInstallStore
+import dev.ldah.harness.onboarding.OnboardingSupervisor
 import dev.ldah.harness.p2p.PresenceService
 import dev.ldah.harness.provisioning.ProvisioningLoad
 import dev.ldah.harness.provisioning.ProvisioningMode
@@ -27,6 +28,8 @@ class HarnessApplication : Application() {
             val load = ProvisioningStore.load(this)
             if (load is ProvisioningLoad.Valid && load.provisioning.mode == ProvisioningMode.UNATTENDED) {
                 PresenceService.start(this)
+                // D110/D111 (Slice 23): process-start trigger for the onboarding supervisor.
+                OnboardingSupervisor.start(this)
             }
         }
     }

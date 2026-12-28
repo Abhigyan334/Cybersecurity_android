@@ -4,6 +4,7 @@ import android.content.Context
 import dev.ldah.harness.audit.JsonParser
 import dev.ldah.harness.audit.JsonValue
 import dev.ldah.harness.audit.Rfc8785
+import dev.ldah.harness.transport.ShellTransportSetting
 import java.io.File
 
 /**
@@ -14,6 +15,8 @@ import java.io.File
  */
 data class HarnessSettings(
     val signallingUrl: String? = null,
+    // D115 (Slice 23): shell transport for unattended onboarding: auto | wireless | fixed (default auto).
+    val shellTransport: ShellTransportSetting = ShellTransportSetting.AUTO,
 )
 
 sealed interface SignallingUrlCheck {
@@ -72,7 +75,10 @@ class HarnessSettingsStore(private val file: File) {
         val text = runCatching { file.readText() }.getOrNull() ?: return HarnessSettings()
         val obj = runCatching { JsonParser.parse(text) as? JsonValue.Obj }.getOrNull() ?: return HarnessSettings()
         val url = (obj.fields["signalling_url"] as? JsonValue.Str)?.value?.takeIf { it.isNotBlank() }
-        return HarnessSettings(signallingUrl = url)
+        val transport =
+            ShellTransportSetting.fromWire((obj.fields["shell_transport"] as? JsonValue.Str)?.value)
+                ?: ShellTransportSetting.AUTO
+        return HarnessSettings(signallingUrl = url, shellTransport = transport)
     }
 
     fun save(settings: HarnessSettings) {
@@ -80,6 +86,7 @@ class HarnessSettingsStore(private val file: File) {
             file.parentFile?.mkdirs()
             val fields = linkedMapOf<String, JsonValue>()
             settings.signallingUrl?.let { fields["signalling_url"] = JsonValue.Str(it) }
+            fields["shell_transport"] = JsonValue.Str(settings.shellTransport.wire)
             file.writeText(Rfc8785.canonicalize(JsonValue.Obj(fields)))
         }
     }

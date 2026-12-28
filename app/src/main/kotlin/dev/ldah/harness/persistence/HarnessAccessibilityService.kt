@@ -41,6 +41,8 @@ class HarnessAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         Log.i(TAG, "LDAH_A11Y_CONNECTED")
+        // D111 (Slice 23): the service binding completes the `accessibility_bound` precondition.
+        runCatching { dev.ldah.harness.onboarding.OnboardingSupervisor.trigger(applicationContext, "accessibility_bound") }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

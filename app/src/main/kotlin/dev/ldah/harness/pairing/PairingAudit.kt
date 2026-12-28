@@ -3,6 +3,7 @@ package dev.ldah.harness.pairing
 import dev.ldah.harness.audit.AuditLedger
 import dev.ldah.harness.audit.AuditRows
 import dev.ldah.harness.audit.JsonValue
+import dev.ldah.harness.transport.Transport
 
 /**
  * Writes the pairing and onboarding audit rows. Every attempt writes rows, failures
@@ -16,6 +17,8 @@ class PairingAudit(
     private val asset: String,
     private val hostName: String,
     private val campaignId: String = SPIKE_CAMPAIGN_ID,
+    // D113 (Slice 23): the unattended walk writes its rows with transport = p2p; attended keeps relay.
+    private val transport: String = Transport.RELAY,
 ) {
     fun record(
         eventType: String,
@@ -39,6 +42,7 @@ class PairingAudit(
             errorCode = errorCode,
             after = after,
             reason = reason,
+            transport = transport,
             extra = extraFields,
         ),
     )

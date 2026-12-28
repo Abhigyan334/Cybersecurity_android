@@ -102,6 +102,13 @@ Exit code 0 only when the chain verifies, and:
   --expect-queue-replay ID  D70 B: the queued command ID was replayed and executed: the same
                        checks as --expect-tool-command (command_received then command_finished,
                        status success, implementation shell)
+  --expect-onboard     D110-D117 (Slice 23): onboarding supervisor rows: onboard_wait
+                       (reason, once per state change; locked/offline reason present), exactly
+                       one successful onboard_attempt (end_reason=done, walk_ms within the 90 s
+                       bound, curtain_ms within the 120 s cap, transport wireless|fixed with
+                       port 5555 for fixed), privilege_durability granted=true, onboard_backoff
+                       failures count when present, and the walk rows onboarding_step x6 +
+                       pairing_attempted/pairing_succeeded/shell_verified all transport=p2p.
 """
 import hashlib
 import json
@@ -1160,6 +1167,107 @@ def check_p2p(rows):
     )
 
 
+def check_onboard(rows):
+    """D110-D117 (Slice 23): operator-absent onboarding on a provisioned unattended unit.
+
+    New rows (all transport=p2p, family enrollment): onboard_wait (reason, once per state
+    change; at least one locked/offline reason), onboard_attempt (start_reason, end_reason,
+    curtain_ms, walk_ms, transport wireless|fixed|none; exactly one success with
+    end_reason=done, walk within the 90 s bound), privilege_durability (granted) and
+    onboard_backoff (failures count, only when the 24 h cap is hit). The walk itself wrote
+    onboarding_step x6, pairing_attempted, pairing_succeeded and shell_verified (p2p).
+    """
+    problems = []
+
+    def after(r):
+        return r.get("after_state") or {}
+
+    new_events = {"onboard_wait", "onboard_attempt", "onboard_backoff", "privilege_durability"}
+    for r in rows:
+        if r.get("event_type") in new_events:
+            if r.get("transport") != "p2p":
+                problems.append(f"seq {r.get('seq')} {r.get('event_type')} transport is {r.get('transport')!r}")
+            if r.get("command_family") != "enrollment":
+                problems.append(f"seq {r.get('seq')} {r.get('event_type')} family is {r.get('command_family')!r}")
+
+    waits = [r for r in rows if r.get("event_type") == "onboard_wait"]
+    if not waits:
+        problems.append("no onboard_wait row")
+    for w in waits:
+        if not w.get("reason"):
+            problems.append(f"seq {w.get('seq')} onboard_wait has no reason")
+    wait_reasons = [w.get("reason") for w in waits]
+    if waits and not any(reason in ("device_locked", "screen_off", "no_wifi") for reason in wait_reasons):
+        problems.append(f"onboard_wait has no locked/offline reason: {wait_reasons}")
+
+    attempts = [r for r in rows if r.get("event_type") == "onboard_attempt"]
+    if not attempts:
+        problems.append("no onboard_attempt row")
+    ok_attempts = [
+        a for a in attempts
+        if result_status(a) == "success" and after(a).get("end_reason") == "done"
+    ]
+    if len(ok_attempts) != 1:
+        problems.append(f"expected 1 successful onboard_attempt (end_reason=done), got {len(ok_attempts)} of {len(attempts)}")
+    for a in attempts:
+        a2 = after(a)
+        for field in ("start_reason", "end_reason"):
+            if not isinstance(a2.get(field), str) or not a2[field]:
+                problems.append(f"seq {a.get('seq')} onboard_attempt misses after_state.{field}")
+        for field in ("curtain_ms", "walk_ms"):
+            value = a2.get(field)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+                problems.append(f"seq {a.get('seq')} onboard_attempt misses after_state.{field}: {value!r}")
+        if a2.get("transport") not in ("wireless", "fixed", "none"):
+            problems.append(f"seq {a.get('seq')} onboard_attempt transport is {a2.get('transport')!r}")
+        if result_status(a) == "success":
+            if a2.get("end_reason") != "done":
+                problems.append(f"seq {a.get('seq')} successful attempt end_reason {a2.get('end_reason')!r}")
+            if (a2.get("walk_ms") or 0) <= 0:
+                problems.append(f"seq {a.get('seq')} successful attempt walk_ms is not positive")
+            if a2.get("transport") not in ("wireless", "fixed"):
+                problems.append(f"seq {a.get('seq')} successful attempt transport is {a2.get('transport')!r}")
+            if a2.get("transport") == "fixed" and a2.get("transport_port") != 5555:
+                problems.append(f"seq {a.get('seq')} fixed transport port is {a2.get('transport_port')!r}")
+            if (a2.get("walk_ms") or 0) > 95000:
+                problems.append(f"seq {a.get('seq')} walk_ms {a2.get('walk_ms')} exceeds the 90 s bound")
+            if (a2.get("curtain_ms") or 0) > 125000:
+                problems.append(f"seq {a.get('seq')} curtain_ms {a2.get('curtain_ms')} exceeds the 120 s cap")
+
+    priv = [r for r in rows if r.get("event_type") == "privilege_durability"]
+    if not priv:
+        problems.append("no privilege_durability row")
+    elif not any(after(p).get("granted") is True for p in priv):
+        problems.append(f"privilege_durability granted: {[after(p).get('granted') for p in priv]}")
+    for b in [r for r in rows if r.get("event_type") == "onboard_backoff"]:
+        failures = after(b).get("failures")
+        if not isinstance(failures, (int, float)) or isinstance(failures, bool) or failures < 1:
+            problems.append(f"seq {b.get('seq')} onboard_backoff has no failures count")
+
+    steps = [r for r in rows if r.get("event_type") == "onboarding_step" and result_status(r) == "success"]
+    if len(steps) < 6:
+        problems.append(f"expected 6 successful onboarding_step rows from the walk, got {len(steps)}")
+    for event in ("pairing_attempted", "pairing_succeeded", "shell_verified"):
+        found = [r for r in rows if r.get("event_type") == event and result_status(r) == "success"]
+        if not found:
+            problems.append(f"no successful {event} row from the walk")
+        for r in found:
+            if r.get("transport") != "p2p":
+                problems.append(f"seq {r.get('seq')} {event} transport is {r.get('transport')!r} (walk rows are p2p)")
+
+    if problems:
+        return False, "; ".join(problems)
+    chosen = after(ok_attempts[0])
+    return True, (
+        f"onboard_wait reasons={sorted(set(map(str, wait_reasons)))}; onboard_attempt x{len(attempts)} "
+        f"(1 success end_reason=done walk_ms={chosen.get('walk_ms')} curtain_ms={chosen.get('curtain_ms')} "
+        f"transport={chosen.get('transport')} port={chosen.get('transport_port')}); "
+        f"privilege_durability granted={after(priv[-1]).get('granted')}; onboarding_step x{len(steps)}; "
+        f"a_existing={chosen.get('a_existing')} a_fresh={chosen.get('a_fresh')} "
+        f"b_fixed={chosen.get('b_fixed')} b_wifi_off={chosen.get('b_wifi_off')}"
+    )
+
+
 def check_unattended(rows):
     """D104-D109 (Slice 22): unattended operation on a provisioned unit.
 
@@ -1270,6 +1378,7 @@ def main():
     expect_d71 = "--expect-d71" in args
     expect_p2p = "--expect-p2p" in args
     expect_unattended = "--expect-unattended" in args
+    expect_onboard = "--expect-onboard" in args
     expect_installs = []
     expect_install_sha_mismatches = []
     expect_queue_replays = []
@@ -1479,6 +1588,12 @@ def main():
         print(f"unattended ledger: {'OK' if ok23 else 'MISMATCH'} - {msg23}")
         if not ok23:
             print(f"LEDGER VERIFY FAIL: {msg23}")
+            return 1
+    if expect_onboard:
+        ok24, msg24 = check_onboard(rows)
+        print(f"onboard ledger: {'OK' if ok24 else 'MISMATCH'} - {msg24}")
+        if not ok24:
+            print(f"LEDGER VERIFY FAIL: {msg24}")
             return 1
     if expect_campaign_end:
         ok17, msg17 = check_campaign_end(rows)

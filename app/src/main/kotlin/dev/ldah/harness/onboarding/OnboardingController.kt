@@ -23,6 +23,10 @@ import java.util.UUID
  *   result). `pairing_attempted` is kept for the Kadb.pair call only. On success the
  *   ledger reads: 6 onboarding_step rows, then pairing_attempted, pairing_succeeded,
  *   shell_verified. A failed step writes its row and stops.
+ * - D113 (Slice 23): the same walk runs as one bounded unit for the unattended supervisor:
+ *   the progress overlay is optional (the setup curtain replaces it), [guard] aborts the
+ *   walk on the 90 s deadline, a lock or leaving Settings, and [verifiedPort] exposes the
+ *   connect port that passed the `id` check for D114/D115.
  */
 class OnboardingController(
     private val app: Context,
@@ -30,11 +34,16 @@ class OnboardingController(
     private val pb: Phrasebook,
     private val pairer: SelfPairer,
     private val audit: PairingAudit,
-    private val overlay: OnboardingOverlay,
+    private val overlay: OnboardingOverlay?,
     private val asset: String,
     private val hostName: String,
     private val commandId: String = UUID.randomUUID().toString(),
+    private val guard: WalkGuard = WalkGuard.NEVER,
 ) {
+    /** D113: connect port that passed the `id` check in step 6 (0 until then). */
+    @Volatile
+    var verifiedPort: Int = 0
+        private set
     private data class Outcome(
         val ok: Boolean,
         val error: String? = null,
@@ -58,24 +67,43 @@ class OnboardingController(
             if (!step(4, "open_pairing_dialog") { openPairingDialog() }) return false
             if (!step(5, "read_pairing_dialog_and_pair") { readAndPair() }) return false
             if (!step(6, "connect_and_verify_shell") { connectAndVerify() }) return false
+            if (guard.abortReason() != null) return false
             finalizeSuccess()
             return true
         } catch (t: Throwable) {
             Log.i(TAG, "${OnboardingLauncher.MARKER_FAIL} step=uncaught error=${t.javaClass.simpleName}")
             return false
         } finally {
-            overlay.close()
+            overlay?.close()
         }
     }
 
-    private fun step(n: Int, name: String, block: () -> Outcome): Boolean {
-        overlay.show("LDAH setup: $n/7")
-        Log.i(TAG, "LDAH_ONBOARD_STEP n=$n name=$name")
-        val outcome = try {
-            block()
-        } catch (t: Throwable) {
-            Outcome.fail(t.javaClass.simpleName)
+    /** D113: abort-aware wait: the condition is polled until it holds, the timeout, or an abort. */
+    private fun waitFor(timeoutMs: Long, intervalMs: Long, cond: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (guard.abortReason() != null) return false
+            if (cond()) return true
+            Thread.sleep(intervalMs)
         }
+        return guard.abortReason() == null && cond()
+    }
+
+    private fun step(n: Int, name: String, block: () -> Outcome): Boolean {
+        overlay?.show("LDAH setup: $n/7")
+        Log.i(TAG, "LDAH_ONBOARD_STEP n=$n name=$name")
+        val preAbort = guard.abortReason()
+        val raw = if (preAbort != null) {
+            Outcome.fail(preAbort)
+        } else {
+            try {
+                block()
+            } catch (t: Throwable) {
+                Outcome.fail(t.javaClass.simpleName)
+            }
+        }
+        val postAbort = if (raw.ok) guard.abortReason() else null
+        val outcome = if (postAbort != null) Outcome.fail(postAbort) else raw
         val after = LinkedHashMap<String, JsonValue>()
         outcome.detail?.takeIf { it.isNotBlank() }?.let { after["detail"] = JsonValue.Str(it) }
         after.putAll(outcome.extras)
@@ -106,7 +134,7 @@ class OnboardingController(
      * screen left open by the probe) so Developer options is the visible screen.
      */
     private fun openDeveloperOptions(): Outcome {
-        overlay.show("LDAH setup: 1/7")
+        overlay?.show("LDAH setup: 1/7")
         val base = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
             .setPackage(pb.settingsPackage)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -119,7 +147,7 @@ class OnboardingController(
                 )
             }
         }
-        val shown = ui.waitFor(20_000, 400) { ui.isDeveloperOptionsScreen() }
+        val shown = waitFor(20_000, 400) { ui.isDeveloperOptionsScreen() }
         if (!shown) {
             val root = ui.root()
             val preview = root?.let { ui.allTexts(it).take(4).joinToString("|") } ?: ""
@@ -134,11 +162,12 @@ class OnboardingController(
     /** Step 2: click "Wireless debugging" (exact text) through its first clickable ancestor. */
     private fun openWirelessDebugging(): Outcome {
         repeat(3) {
+            if (guard.abortReason() != null) return Outcome.fail(guard.abortReason() ?: "aborted")
             ui.scrollToTop()
             val node = ui.findExactWithScroll(pb.label(Phrasebook.LABEL_WIRELESS_DEBUGGING), scrolls = 4)
             if (node != null) {
                 ui.click(node)
-                if (ui.waitFor(6_000, 400) { ui.isWirelessDebuggingScreen() }) return Outcome.ok()
+                if (waitFor(6_000, 400) { ui.isWirelessDebuggingScreen() }) return Outcome.ok()
             }
             Thread.sleep(800)
         }
@@ -151,13 +180,13 @@ class OnboardingController(
      * on this network", then Allow.
      */
     private fun enableWirelessDebugging(): Outcome {
-        if (!ui.waitFor(10_000, 400) { ui.isWirelessDebuggingScreen() }) {
+        if (!waitFor(10_000, 400) { ui.isWirelessDebuggingScreen() }) {
             return Outcome.fail("wireless_debugging_screen_missing")
         }
         if (ui.isWirelessSwitchChecked()) return Outcome.ok(detail = "already_enabled")
         if (!ui.clickSwitchBar()) return Outcome.fail("switch_click_refused")
 
-        val dialog = ui.waitFor(8_000, 350) {
+        val dialog = waitFor(8_000, 350) {
             val root = ui.root()
             root != null && ui.findExact(root, pb.label(Phrasebook.LABEL_ALLOW_DIALOG_TITLE)) != null
         }
@@ -173,7 +202,7 @@ class OnboardingController(
             if (!ui.click(allow)) return Outcome.fail("allow_click_refused")
         }
 
-        val enabled = ui.waitFor(20_000, 500) {
+        val enabled = waitFor(20_000, 500) {
             val root = ui.root()
             root != null &&
                 ui.findExact(root, pb.label(Phrasebook.LABEL_ALLOW_DIALOG_TITLE)) == null &&
@@ -186,14 +215,15 @@ class OnboardingController(
 
     /** Step 4: click "Pair device with pairing code" (exact text; never the QR row). */
     private fun openPairingDialog(): Outcome {
-        if (!ui.waitFor(8_000, 400) { ui.isWirelessDebuggingScreen() }) {
+        if (!waitFor(8_000, 400) { ui.isWirelessDebuggingScreen() }) {
             return Outcome.fail("wireless_debugging_screen_missing")
         }
         repeat(3) {
+            if (guard.abortReason() != null) return Outcome.fail(guard.abortReason() ?: "aborted")
             val row = ui.findExactWithScroll(pb.label(Phrasebook.LABEL_PAIR_WITH_CODE), scrolls = 4)
             if (row != null) {
                 ui.click(row)
-                if (ui.waitFor(8_000, 400) { ui.isPairingDialogOpen() }) return Outcome.ok()
+                if (waitFor(8_000, 400) { ui.isPairingDialogOpen() }) return Outcome.ok()
             }
             Thread.sleep(600)
         }
@@ -208,11 +238,12 @@ class OnboardingController(
     private fun readAndPair(): Outcome {
         var dialog: PairingDialogValues? = null
         val deadline = System.currentTimeMillis() + 12_000
-        while (System.currentTimeMillis() < deadline) {
+        while (System.currentTimeMillis() < deadline && guard.abortReason() == null) {
             dialog = ui.readPairingDialog()
             if (dialog != null) break
             Thread.sleep(400)
         }
+        guard.abortReason()?.let { return Outcome.fail(it) }
         val v = dialog ?: return Outcome.fail("pairing_dialog_values_missing")
         Log.i(TAG, "LDAH_ONBOARD_PAIRING host=${v.host} pairing_port=${v.pairingPort}")
         return try {
@@ -237,7 +268,7 @@ class OnboardingController(
     private fun connectAndVerify(): Outcome {
         var screenPort: HostPort? = null
         val screenDeadline = System.currentTimeMillis() + 25_000
-        while (System.currentTimeMillis() < screenDeadline && screenPort == null) {
+        while (System.currentTimeMillis() < screenDeadline && screenPort == null && guard.abortReason() == null) {
             if (ui.isWirelessDebuggingScreen()) {
                 screenPort = ui.findHostPortOnWirelessScreen()
                 if (screenPort == null) ui.scrollForward()
@@ -250,7 +281,7 @@ class OnboardingController(
         var lastError = "no_connect_port"
         var uidOk = false
         val deadline = System.currentTimeMillis() + 30_000
-        while (System.currentTimeMillis() < deadline && !uidOk) {
+        while (System.currentTimeMillis() < deadline && !uidOk && guard.abortReason() == null) {
             if (port == null || port <= 0) {
                 port = pairer.connectPort(screenPort?.port)
                 source = if (screenPort != null) "summary_row" else "nsd"
@@ -284,11 +315,16 @@ class OnboardingController(
             Thread.sleep(1000)
         }
 
+        guard.abortReason()?.let {
+            audit.record("shell_verified", "pairing.shell_verify", commandId, "failed", errorCode = it)
+            return Outcome.fail(it, "connect_port_source=$source")
+        }
         if (!uidOk) {
             audit.record("shell_verified", "pairing.shell_verify", commandId, "failed", errorCode = lastError)
             return Outcome.fail(lastError, "connect_port_source=$source")
         }
         val verifiedPort = port ?: 0
+        this.verifiedPort = verifiedPort
         return Outcome.ok(
             detail = "connect_port=$verifiedPort connect_port_source=$source",
             extras = mapOf(
@@ -307,7 +343,7 @@ class OnboardingController(
      * 6 onboarding_step rows, then pairing_attempted, pairing_succeeded, shell_verified.
      */
     private fun finalizeSuccess() {
-        overlay.show("LDAH setup complete")
+        overlay?.show("LDAH setup complete")
         audit.record(
             eventType = "pairing_attempted",
             action = "pairing.pair",

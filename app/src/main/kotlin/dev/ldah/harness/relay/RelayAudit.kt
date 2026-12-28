@@ -576,8 +576,8 @@ class RelayAudit(
         )
     }
 
-    /** D71 C: `self_heal_activated` when the accessibility service was re-enabled. */
-    fun selfHealActivated(reason: String): JsonValue.Obj = ledger.append(
+    /** D71 C / D114: `self_heal_activated` when the accessibility service was re-enabled. */
+    fun selfHealActivated(reason: String, transport: String = Transport.RELAY): JsonValue.Obj = ledger.append(
         AuditRows.build(
             commandId = UUID.randomUUID().toString(),
             deviceId = deviceId,
@@ -587,6 +587,7 @@ class RelayAudit(
             commandFamily = "persistence",
             actorId = actorId,
             status = "success",
+            transport = transport,
             reason = reason,
             after = linkedMapOf(
                 "service" to JsonValue.Str("dev.ldah.harness/.persistence.HarnessAccessibilityService"),
@@ -1130,6 +1131,115 @@ class RelayAudit(
             ).also { m ->
                 keyChecksum?.takeIf { it.isNotEmpty() }?.let { m["key_checksum"] = JsonValue.Str(it) }
             },
+        ),
+    )
+
+    // ---------------------------------------------------------------------------------
+    // D110-D117 (Slice 23): operator-absent onboarding rows. All carry transport = p2p
+    // (the provisioned unattended unit has no relay channel; presence is its doorbell).
+    // ---------------------------------------------------------------------------------
+
+    /** D111/D116: onboarding waiting for a precondition; written once per state change. */
+    fun onboardWait(reason: String, trigger: String): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "onboard_wait",
+            action = "onboard.wait",
+            commandFamily = "enrollment",
+            actorId = actorId,
+            status = "success",
+            reason = reason,
+            transport = Transport.P2P,
+            after = linkedMapOf(
+                "reason" to JsonValue.Str(reason),
+                "trigger" to JsonValue.Str(trigger),
+            ),
+        ),
+    )
+
+    /**
+     * D116: one onboarding attempt. Carries the start reason, the end reason, the curtain
+     * duration, the walk duration and the transport chosen (D115), plus the experiment
+     * evidence in `detail`.
+     */
+    fun onboardAttempt(
+        startReason: String,
+        endReason: String,
+        ok: Boolean,
+        curtainMs: Long,
+        walkMs: Long,
+        transport: String,
+        transportPort: Int,
+        privilegeGranted: Boolean?,
+        detail: Map<String, JsonValue>,
+    ): JsonValue.Obj {
+        val after = linkedMapOf<String, JsonValue>(
+            "start_reason" to JsonValue.Str(startReason),
+            "end_reason" to JsonValue.Str(endReason),
+            "curtain_ms" to JsonValue.Num(curtainMs.toDouble()),
+            "walk_ms" to JsonValue.Num(walkMs.toDouble()),
+            "transport" to JsonValue.Str(transport),
+            "transport_port" to JsonValue.Num(transportPort.toDouble()),
+        )
+        privilegeGranted?.let { after["privilege_durable"] = JsonValue.Bool(it) }
+        detail.forEach { (key, value) -> after[key] = value }
+        return ledger.append(
+            AuditRows.build(
+                commandId = UUID.randomUUID().toString(),
+                deviceId = deviceId,
+                campaignId = campaignId,
+                eventType = "onboard_attempt",
+                action = "onboard.attempt",
+                commandFamily = "enrollment",
+                actorId = actorId,
+                status = if (ok) "success" else "failed",
+                errorCode = if (ok) null else endReason,
+                reason = endReason,
+                transport = Transport.P2P,
+                after = after,
+            ),
+        )
+    }
+
+    /** D116: the 24 h attempt cap is reached (6 attempts in 24 h); onboarding stops until the window frees. */
+    fun onboardBackoff(count: Int, consecutiveFailures: Int): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "onboard_backoff",
+            action = "onboard.backoff",
+            commandFamily = "enrollment",
+            actorId = actorId,
+            status = "success",
+            reason = "attempts_24h",
+            transport = Transport.P2P,
+            after = linkedMapOf(
+                "failures" to JsonValue.Num(count.toDouble()),
+                "window_h" to JsonValue.Num(24.0),
+                "consecutive_failures" to JsonValue.Num(consecutiveFailures.toDouble()),
+            ),
+        ),
+    )
+
+    /** D114: `WRITE_SECURE_SETTINGS` grant result after the first shell was available. */
+    fun privilegeDurability(granted: Boolean): JsonValue.Obj = ledger.append(
+        AuditRows.build(
+            commandId = UUID.randomUUID().toString(),
+            deviceId = deviceId,
+            campaignId = campaignId,
+            eventType = "privilege_durability",
+            action = "onboarding.privilege",
+            commandFamily = "enrollment",
+            actorId = actorId,
+            status = "success",
+            transport = Transport.P2P,
+            after = linkedMapOf(
+                "granted" to JsonValue.Bool(granted),
+                "permission" to JsonValue.Str("android.permission.WRITE_SECURE_SETTINGS"),
+            ),
         ),
     )
 

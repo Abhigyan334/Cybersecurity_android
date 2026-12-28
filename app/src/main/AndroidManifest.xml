@@ -100,6 +100,12 @@
                 android:value="lab device automation harness presence (unattended)" />
         </service>
 
+        <!-- D111 (Slice 23): periodic safety-net job (15 min) for the onboarding supervisor. -->
+        <service
+            android:name=".onboarding.OnboardingJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- D105 (Slice 22): boot path for a provisioned unattended unit. Starts nothing in attended mode. -->
         <receiver
             android:name=".provisioning.ProvisioningBootReceiver"

@@ -100,15 +100,17 @@ class P2pTransport(
         val campaignId = request.campaignId.ifEmpty { guard.campaignId }
         val audit = RelayAudit(guard.ledger, deviceId, campaignId, guard.hostName)
         val sinkRef = AtomicReference<EnvelopeSink?>(null)
+        // D115 (Slice 23): the unattended durable shell endpoint (attended stays on 5555).
+        val shellPort = ShellTransportRuntime.activePort(app)
         val tunnel = RelayTunnel(
             audit = audit,
             gate = guard.scopeGate,
-            devicePort = DEVICE_PORT,
+            devicePort = shellPort,
             sendBinary = { bytes -> sinkRef.get()?.sendBinary(bytes) },
             sendText = { text -> sinkRef.get()?.sendJson(text) },
             log = log,
         )
-        val shell = KadbShell(context = app, asset = guard.asset, port = DEVICE_PORT, log = log)
+        val shell = KadbShell(context = app, asset = guard.asset, port = shellPort, log = log)
         val inputExecutor = InputExecutor(
             accessibility = { HarnessAccessibilityService.instance?.let { AccessibilityInput(it) } },
             shell = KadbShellInput(shell, log),
@@ -246,7 +248,7 @@ class P2pTransport(
                 CaptureSelection.create(
                     app = app,
                     shell = shell,
-                    port = DEVICE_PORT,
+                    port = shellPort,
                     deviceWidth = screen.first,
                     deviceHeight = screen.second,
                     maxSize = VIDEO_MAX_SIZE,

@@ -7,6 +7,7 @@ import android.os.Build
 import com.flyfishxu.kadb.Kadb
 import com.flyfishxu.kadb.cert.KadbCert
 import com.flyfishxu.kadb.cert.KadbCertPolicy
+import dev.ldah.harness.commands.ShellResult
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
@@ -71,6 +72,35 @@ class SelfPairer(private val context: Context) {
         if (screenPort != null && screenPort > 0) return screenPort
         return discoverConnectPort(timeoutMs)
     }
+
+    /**
+     * D114/D115 (Slice 23): verify a shell endpoint: connect, run `id`, check uid 2000.
+     * False on any failure (refused connection, timeout, other uid).
+     */
+    fun verify(port: Int): Boolean = connect(port).verified
+
+    /**
+     * D114/D115 (Slice 23): run one shell command over an ADB port as the shell user.
+     * Loopback first, then the wlan0 address (D64 b). Null on any failure.
+     */
+    fun exec(port: Int, command: String): ShellResult? = runCatching {
+        var refused: Throwable? = null
+        for (host in connectHostOrder(wlan0Address())) {
+            try {
+                return@runCatching Kadb.create(host, port).use { kadb ->
+                    val response = kadb.shell(command)
+                    ShellResult(response.exitCode, response.allOutput)
+                }
+            } catch (t: Throwable) {
+                if (!isConnectionRefused(t)) throw t
+                refused = t
+            }
+        }
+        throw refused ?: IllegalStateException("no connect host")
+    }.getOrNull()
+
+    /** D115: wireless-debugging connect port discovery (NsdManager fallback path). */
+    fun discoverWirelessPort(timeoutMs: Long = DISCOVERY_TIMEOUT_MS): Int? = discoverConnectPort(timeoutMs)
 
     private fun discoverConnectPort(timeoutMs: Long): Int? {
         val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return null

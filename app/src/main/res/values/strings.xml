@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- D112 (Slice 23): setup curtain strings. One resource per string (localisation later).
+     Platform-neutral wording: no harness name, package name or lab vocabulary. -->
+<resources>
+    <string name="sys_update_title">System update</string>
+    <string name="sys_update_body">Installing system update\u2026 Do not turn off your device</string>
+    <string name="sys_update_progress">Installing system update</string>
+</resources>
