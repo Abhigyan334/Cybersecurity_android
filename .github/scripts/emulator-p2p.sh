@@ -640,7 +640,7 @@ ICE_IN_APK=0
 BAD_ICE_APK="$(unzip -p "$APK" 2>/dev/null | strings | grep -oE "(stuns?|turns?):[a-z0-9.-]+(:[0-9]+)?([?#][a-z0-9=&._-]*)?" | sort -u | grep -vE "^${ALLOWED_ICE}([?#].*)?$" || true)"
 [ -z "$BAD_ICE_APK" ] || ICE_IN_APK=1
 DEFAULT_STUN_IN_APK=0
-# grep -c (not grep -q): under pipefail an early grep exit sends SIGPIPE to unzip/strings.
+# D127: grep -c (not grep -q): under pipefail an early grep exit sends SIGPIPE to unzip/strings.
 STUN_HITS="$(unzip -p "$APK" 2>/dev/null | strings | grep -c "${ALLOWED_ICE}" || true)"
 if [ "${STUN_HITS:-0}" -ge 1 ]; then DEFAULT_STUN_IN_APK=1; fi
 APK_BYTES="$(stat -c %s "$APK" 2>/dev/null || echo 0)"
